@@ -31,14 +31,10 @@
 #endif
 #define SESSION_APP_RESTORE_WORKSPACE() netchesszx_save_meta_t session_app_meta
 #define SESSION_APP_RESTORE_DECODE_VALID() \
-    (spectrum_restore_decode(restore_b64_pending, &restore_snapshot, &session_app_meta) && \
-     restore_host_color_ok(&session_app_meta))
-/* The peer's snapshot arrives without history: restart ours as partial
-   before apply, so a staged local body is not painted as this position. */
+    restore_decode_session(&session_app_meta)
+/* The apply marks remote history partial only after BOARD succeeds. */
 #define SESSION_APP_RESTORE_APPLY() \
-    (spectrum_journal_remote_restore(), \
-     saveload_apply_snapshot(&session_app_meta, \
-                             spectrum_gui_is_board_flipped()))
+    saveload_apply_snapshot(&session_app_meta, spectrum_gui_is_board_flipped())
 #define SESSION_APP_RESTORE_CACHE() \
     spectrum_restore_build_b64(&restore_snapshot, &session_app_meta, \
                                restore_b64_pending)
@@ -146,21 +142,17 @@
 #define SESSION_APP_APPLY_PENDING_MOVE(notation) apply_pending_local_move(notation)
 #define SESSION_APP_CLEAR_PENDING_MOVE() pending_local_clear()
 #define SESSION_APP_REJECT_MOVE() notify_move_rejected()
+#define SESSION_APP_REJECT_LOCAL_MOVE() notify_local_move_rejected()
 #define SESSION_APP_WAIT_FOR_ACK() notify_wait_opponent_ack()
 #define SESSION_APP_OPPONENT_TURN() notify_error_msg(SPECTRUM_GUI_MSG_OPPONENT_TURN)
 #define SESSION_APP_GAME_NOT_STARTED() notify_error_msg(SPECTRUM_GUI_MSG_GAME_NOT_STARTED)
 #define SESSION_APP_SEND_BUSY_MOVE_REPLY(ply, control) send_busy_move_reply((ply), (control))
 #define SESSION_APP_MOVE_IS_LEGAL(move) spectrum_board_is_legal_move(move)
-#define SESSION_APP_SHOW_LOCAL_MOVE(move) do { \
-    char session_app_san[SPECTRUM_SAN_TEXT_MAX]; \
-    const char *session_app_notice = move_san_or_fallback((move), "", \
-                                                          session_app_san); \
-    spectrum_gui_notify_persistent(session_app_notice); \
-} while (0)
+#define SESSION_APP_SHOW_LOCAL_MOVE(move) GAME_MOVE_NOTICE(move)
 #define SESSION_APP_CLEAR_MOVE_HINTS() movement_hints_clear()
 #define SESSION_APP_SHOW_LOCAL_RESIGN() spectrum_gui_notify_persistent(msg_resignation_lost)
 #define SESSION_APP_SHOW_WAITING_RESIGN_ACK() \
-    spectrum_gui_notify_persistent(msg_waiting_resign_ack)
+    notify_wait_msg(SPECTRUM_GUI_MSG_WAITING_RESIGN_ACK)
 #define SESSION_APP_NOTICE_LOAD_CANCELLED() notify_info(msg_load_cancelled)
 #define SESSION_APP_STOP_INPUT_SHOW_CURSOR() input_stop_and_show_cursor()
 #define SESSION_APP_STOP_EDIT_CLEAR() edit_stop_clear()
@@ -169,17 +161,9 @@
 /* A remote MOVE is committed, ACKed by the transitions code, then finished:
    the peer's wait for ACK covers the source flash and the board apply, not
    the move log, the destination flash or the journal/checkpoint I/O. */
-#define SESSION_APP_REMOTE_MOVE_WORKSPACE() \
-    char session_app_san[SPECTRUM_SAN_TEXT_MAX]; \
-    const char *session_app_display; \
-    uint8_t session_app_san_ready
+#define SESSION_APP_REMOTE_MOVE_WORKSPACE() GAME_MOVE_TEXT_WORKSPACE()
 #define SESSION_APP_APPLY_REMOTE_MOVE(incoming_ply, move, notation, applied) do { \
-    session_app_san_ready = move_san_prepare((move), session_app_san); \
-    if (session_app_san_ready) { \
-        session_app_display = session_app_san; \
-    } else { \
-        session_app_display = move_display_text((move), (notation)); \
-    } \
+    GAME_MOVE_TEXT_PREPARE((move), (notation)); \
     spectrum_gui_prepare_move(move); \
     if (spectrum_board_apply_trusted_move_with_undo((move), &spectrum_stats_undo)) { \
         takeback_snapshot_save((incoming_ply), 0u); \
@@ -193,7 +177,6 @@
     } \
 } while (0)
 #define SESSION_APP_FINISH_REMOTE_MOVE(ply_text, move) \
-    finish_applied_move((ply_text), (move), session_app_san, \
-                        session_app_san_ready, session_app_display, 1u)
+    GAME_MOVE_FINISH((ply_text), (move), 1u)
 
 #endif

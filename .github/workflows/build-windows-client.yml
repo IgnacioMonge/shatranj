@@ -55,7 +55,7 @@ jobs:
           if (-not (Test-Path "$app/assets/pc-client/about/about-shatranj.png")) {
               throw "Packaged About asset is missing"
           }
-          foreach ($language in @("en", "es")) {
+          foreach ($language in @("en", "es", "fr", "de", "zh-CN", "ja")) {
               if (-not (Test-Path "$app/assets/pc-client/manual/manual.$language.md")) {
                   throw "Packaged $language manual is missing"
               }

@@ -62,6 +62,7 @@ def violations(root: Path) -> list[str]:
             errors.extend(visibility_accesses(rel, path.read_text(encoding="utf-8")))
     owners = [root / "src/spectrum/ui/gui.c",
               root / "src/spectrum/ui/chess_move_view.inc",
+              root / "src/spectrum/ui/chess_promotion.inc",
               root / "src/spectrum/ui/board_interaction.c",
               root / "src/spectrum/ui/chess_navigation.c",
               root / "src/spectrum/ui/cell_cursor.c",
@@ -76,6 +77,9 @@ def violations(root: Path) -> list[str]:
             # Palette application is a render operation, not board/domain mutation.
             if match[0] == "netchesszx_board_theme_apply":
                 continue
+            if (path.name == "chess_promotion.inc" and
+                    match[0] == "spectrum_board_view_flipped"):
+                continue  # Existing read-only presentation alias, no domain access.
             errors.append(f"{path.relative_to(root)}: domain access {match[0]}")
         if re.search(r"\bspectrum_(?:gui_poll_key|key_poll|input_poll_event)\b", text):
             errors.append(f"{path.relative_to(root)}: physical polling belongs to platform/application")

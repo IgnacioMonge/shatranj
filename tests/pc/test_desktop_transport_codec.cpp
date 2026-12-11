@@ -151,6 +151,143 @@ bool testMqttFramingAndDecode()
     return ok;
 }
 
+// A QoS 1 PUBLISH too large to decode still yields its packet id for PUBACK.
+bool testQos1PublishId()
+{
+    const QByteArray topic("NC1234/x");
+    const QByteArray payload(300, 'p');
+    const int remaining = 2 + topic.size() + 2 + payload.size();
+    QByteArray big;
+    big.append(char(0x32));
+    big.append(char(0x80 | (remaining & 0x7f)));
+    big.append(char(remaining >> 7));
+    big.append(char(0x00));
+    big.append(char(topic.size()));
+    big.append(topic);
+    big.append(char(0x12));
+    big.append(char(0x34));
+    big.append(payload);
+    const QByteArray qos0("\x30\x05\x00\x01" "a" "zz", 7);
+
+    DesktopTransportCodec::MqttPacket packet;
+    bool ok = check(big.size() < 512, "oversized payload still fits a frame");
+    ok = check(!DesktopTransportCodec::decodeMqttPacket(big, &packet), "oversized payload does not decode") && ok;
+    ok = check(DesktopTransportCodec::mqttQos1PublishId(big) == 0x1234u, "raw QoS1 id recovered") && ok;
+    ok = check(DesktopTransportCodec::mqttQos1PublishId(qos0) == 0u, "QoS0 has no id") && ok;
+    ok = check(DesktopTransportCodec::mqttQos1PublishId(big.left(12)) == 0u, "truncated before id") && ok;
+    ok = check(DesktopTransportCodec::mqttQos1PublishId(QByteArray("\x90\x03\x00\x01\x00", 5)) == 0u, "SUBACK is not PUBLISH") && ok;
+    return ok;
+}
+
+QByteArray largePublish(int remaining, char header = char(0x33),
+                          const QByteArray &topic = QByteArrayLiteral("a"),
+                          uint16_t packetId = 0x1234u)
+{
+    QByteArray frame;
+    frame.append(header);
+    int val = remaining;
+    do {
+        uint8_t byte = static_cast<uint8_t>(val & 0x7f);
+        val >>= 7;
+        if (val != 0) byte |= 0x80u;
+        frame.append(static_cast<char>(byte));
+    } while (val != 0);
+    frame.append(static_cast<char>(topic.size() >> 8));
+    frame.append(static_cast<char>(topic.size() & 0xff));
+    frame.append(topic);
+    const bool qos1 = ((static_cast<uint8_t>(header) >> 1) & 0x03u) == 1u;
+    const int headerFields = 2 + topic.size() + (qos1 ? 2 : 0);
+    if (qos1) {
+        frame.append(static_cast<char>(packetId >> 8));
+        frame.append(static_cast<char>(packetId & 0xff));
+    }
+    frame.append(QByteArray(remaining - headerFields, 'p'));
+    return frame;
+}
+
+bool testOversizedMqttDiscard()
+{
+    const QByteArray ping = QByteArray::fromHex("d000");
+    const QByteArray publish = DesktopTransportCodec::encodeMqttPublish(
+        17u, QByteArray("topic"), QByteArray("MOVE"), false);
+    bool ok = true;
+    bool malformed = false;
+    for (const int remaining : {300, 509, 510, 16383, 16384, 70000}) {
+        DesktopTransportCodec codec;
+        const QByteArray large = largePublish(remaining, char(0x33),
+                                              QByteArray("netchesszx/v1/ROOM/w2b"),
+                                              0x1234u);
+        QVector<QByteArray> packets;
+        QVector<uint16_t> discardedIds;
+        for (qsizetype pos = 0; pos < large.size(); pos += 37) {
+            packets += codec.feedMqtt(large.mid(pos, 37), &malformed, &discardedIds);
+            ok = check(!malformed, "fragmented retained PUBLISH preserves connection") && ok;
+        }
+        if (large.size() <= 512) {
+            ok = check(packets == QVector<QByteArray>({large}) &&
+                           discardedIds.isEmpty() &&
+                           DesktopTransportCodec::mqttQos1PublishId(packets.first()) == 0x1234u,
+                       "bounded QoS1 PUBLISH retains its exact PUBACK ID") && ok;
+        } else {
+            ok = check(packets.isEmpty() &&
+                           discardedIds == QVector<uint16_t>({0x1234u}),
+                       "oversized QoS1 is discarded and reports exact PUBACK ID") && ok;
+        }
+        packets = codec.feedMqtt(ping + publish, &malformed, &discardedIds);
+        ok = check(!malformed && packets == QVector<QByteArray>({ping, publish}),
+                   "large retained PUBLISH preserves following frames") && ok;
+    }
+
+    // 1-byte chunking across varint, topic length, topic, and packet id.
+    {
+        DesktopTransportCodec byteCodec;
+        const QByteArray large = largePublish(
+            20000, char(0x32), QByteArray("netchesszx/v1/ABCDEF/b2w"), 0xbeefu);
+        QVector<QByteArray> packets;
+        QVector<uint16_t> discardedIds;
+        for (qsizetype pos = 0; pos < large.size(); ++pos) {
+            packets += byteCodec.feedMqtt(large.mid(pos, 1), &malformed, &discardedIds);
+            ok = check(!malformed, "1-byte chunking >=16 KiB PUBLISH stays valid") && ok;
+        }
+        ok = check(packets.isEmpty() &&
+                       discardedIds == QVector<uint16_t>({0xbeefu}),
+                   "1-byte chunked >=16 KiB QoS1 recovers packet ID") && ok;
+    }
+
+    DesktopTransportCodec codec;
+    const QByteArray largest = largePublish(16384, char(0x31));
+    QVector<uint16_t> qos0Discarded;
+    auto packets = codec.feedMqtt(largest + ping + publish, &malformed, &qos0Discarded);
+    ok = check(!malformed && packets == QVector<QByteArray>({ping, publish}) &&
+                   qos0Discarded.isEmpty(),
+               "coalesced oversized QoS0 >=16 KiB preserves following frames without PUBACK") && ok;
+
+    // 3-byte varint prefix waits cleanly without false malformed error.
+    codec.clearMqtt();
+    packets = codec.feedMqtt(QByteArray::fromHex("318080"), &malformed);
+    ok = check(!malformed && packets.isEmpty(),
+               "incomplete 3+ byte varint prefix waits for remaining bytes") && ok;
+
+    codec.feedMqtt(largest.left(11), &malformed);
+    codec.clearMqtt();
+    packets = codec.feedMqtt(ping, &malformed);
+    ok = check(!malformed && packets == QVector<QByteArray>({ping}),
+               "clearMqtt resets a partial discard") && ok;
+    codec.feedMqtt(largest.left(11), &malformed);
+    codec.clear();
+    packets = codec.feedMqtt(publish, &malformed);
+    ok = check(!malformed && packets == QVector<QByteArray>({publish}),
+               "clear resets a partial discard") && ok;
+    for (const QByteArray &bad : {QByteArray::fromHex("3180808080"),
+                                largePublish(600, char(0x90))}) {
+        codec.clearMqtt();
+        packets = codec.feedMqtt(ping + bad, &malformed);
+        ok = check(malformed && packets == QVector<QByteArray>({ping}),
+                   "malformed >4-byte varint and oversized control packets remain errors") && ok;
+    }
+    return ok;
+}
+
 bool testMqttControlEncoding()
 {
     return check(!DesktopTransportCodec::encodeMqttConnect(
@@ -165,12 +302,55 @@ bool testMqttControlEncoding()
                  "PINGREQ encoding");
 }
 
+bool testEndpointSyntax()
+{
+    bool ok = true;
+    ok = check(DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NC12AF")),
+               "six-character room syntax") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NC12A")),
+               "short room syntax") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NC12AF0")),
+               "overlong room syntax") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NC12AG")),
+               "non-hexadecimal room syntax") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("AB12AF")),
+               "room prefix syntax") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("nc12af")),
+               "lowercase room syntax") && ok;
+    ok = check(DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("ND12AF")) &&
+                   DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NE12AF")),
+               "broker letters D and E") && ok;
+    ok = check(!DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NB12AF")) &&
+                   !DesktopTransportCodec::isMqttRoomSyntaxOk(QStringLiteral("NF12AF")),
+               "unknown broker letters") && ok;
+    ok = check(DesktopTransportCodec::mqttBrokerForRoom(QStringLiteral("NC12AF")) ==
+                       QStringLiteral("broker.hivemq.com") &&
+                   DesktopTransportCodec::mqttBrokerForRoom(QStringLiteral("ND12AF")) ==
+                       QStringLiteral("test.mosquitto.org") &&
+                   DesktopTransportCodec::mqttBrokerForRoom(QStringLiteral("NE12AF")) ==
+                       QStringLiteral("broker.emqx.io") &&
+                   DesktopTransportCodec::mqttBrokerForRoom(QStringLiteral("NF12AF")).isEmpty(),
+               "room letter to broker") && ok;
+    ok = check(DesktopTransportCodec::mqttRoomLetterForBroker(
+                       QStringLiteral("broker.emqx.io")) == QLatin1Char('E') &&
+                   DesktopTransportCodec::mqttRoomLetterForBroker(
+                       QStringLiteral("127.0.0.1")).isNull(),
+               "broker to room letter") && ok;
+    ok = check(DesktopTransportCodec::isDirectIpSyntaxOk(QStringLiteral("127.0.0.1")),
+               "IPv4 syntax") && ok;
+    ok = check(!DesktopTransportCodec::isDirectIpSyntaxOk(QStringLiteral("localhost")),
+               "hostname is not direct IPv4") && ok;
+
+    return ok;
+}
+
 } // namespace
 
 int main()
 {
-    return testDirectFraming() && testMqttFramingAndDecode() &&
-                   testMqttControlEncoding()
+    return testEndpointSyntax() && testDirectFraming() &&
+                   testMqttFramingAndDecode() &&
+                   testQos1PublishId() && testOversizedMqttDiscard() && testMqttControlEncoding()
                ? 0
                : 1;
 }

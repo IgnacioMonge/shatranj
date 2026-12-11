@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Assemble Shatranj overlays incrementally and optionally check one overlay's size.
 
-The overlay recipe used to live in tools/build_overlays.sh because a Make
+The overlay recipe used to live in a shell script because a Make
 recipe is one Windows command line (8191 characters). This file keeps that
-work off the Make command line and skips overlays whose outputs are newer
-than their inputs. C overlays also watch src/common and src/spectrum headers
-and this builder. `make overlay-size OVERLAY=SETUP` refreshes the config
-stamp, rebuilds one overlay against an existing map, and refuses a stamp
-newer than that map.
+work off the Make command line. Objects are rebuilt only when their sources
+change; a moved resident symbol (overlay_defs.asm) only relinks. C overlays also
+watch src/common and src/spectrum headers and this builder.
+`make overlay-size OVERLAY=SETUP` refreshes the config stamp, rebuilds one
+overlay against an existing map, and refuses a stamp newer than that map.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import os
 import shlex
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,8 +30,12 @@ _TOOLS = Path(__file__).resolve().parent
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 
-from gen_overlay_atlas import BLOCK_SIZE, replace_if_changed  # noqa: E402
+from gen_overlay_atlas import (  # noqa: E402
+    BLOCK_SIZE, ORDER, PAGE_SIZE, pack_pages, paged_overlay_path, replace_if_changed,
+)
 from gen_overlay_defs import EDITOR_PRIVATE_SYMBOLS, SETUP_PRIVATE_SYMBOLS, parse_map  # noqa: E402
+from gen_xfs_overlay_adapters import OVERLAY_ENTRIES as XFS_OVERLAY_ENTRIES  # noqa: E402
+from gen_xfs_overlay_adapters import overlay_adapter_path  # noqa: E402
 
 ROOT = _TOOLS.parent
 BUILDER_PATH = Path(__file__).resolve()
@@ -44,6 +50,8 @@ class OverlaySpec:
     local_symbols: tuple[str, ...] = ()
     # Extra z80asm -D flags for this overlay's ASM objects only.
     asm_defines: tuple[str, ...] = ()
+    # Resolve new cold-only runtime helpers locally, without pulling them resident.
+    link_libc: bool = False
 
     def excluded_resident_symbols(self) -> tuple[str, ...]:
         return self.local_symbols + (
@@ -53,15 +61,6 @@ class OverlaySpec:
             else SETUP_PRIVATE_SYMBOLS
         )
 
-
-# RECOVERY's adapter copy keeps only read, write-truncate, close, seek, unlink,
-# rename and mkdir; the Makefile already drops esx_freplace everywhere.
-SPXN_XFS_RECOVERY_DEFINES = (
-    "-DSPXN_XFS_NO_DIR",
-    "-DSPXN_XFS_NO_CREATE",
-    "-DSPXN_XFS_NO_UPDATE",
-    "-DSPXN_XFS_NO_COMMIT",
-)
 
 SPXN_XFS_LOCAL_SYMBOLS = (
     "_esx_fopen",
@@ -75,6 +74,12 @@ SPXN_XFS_LOCAL_SYMBOLS = (
     "_esx_count",
     "_esx_result",
 )
+
+
+# SDCC's allocator explodes on study_ovl.c above budget 10000 and the code is
+# not smaller: 3000 built 1547 B in 4 s, 50000 built 1572 B in 382 s (Classic;
+# Next and SpectraNext also lose 25 B). Later flags win. Re-measure if it grows.
+STUDY_C_FLAGS = ("-Cs--max-allocs-per-node3000",)
 
 
 def env_value(env: dict[str, str], name: str) -> str:
@@ -101,9 +106,19 @@ def overlay_size_limit(env: dict[str, str], block_size: int) -> int:
     return size
 
 
+def xfs_adapter(xfs_overlay: tuple[str, ...], name: str) -> tuple[str, ...]:
+    """The XFS adapter NAME links: its own aggregate of the entries it calls
+    (tools/gen_xfs_overlay_adapters.py), else the driver's whole adapter."""
+    if not xfs_overlay or name not in XFS_OVERLAY_ENTRIES:
+        return xfs_overlay
+    return (overlay_adapter_path(Path(xfs_overlay[0]), name).as_posix(),)
+
+
 def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
     next_ui = "-DNETCHESSZX_NEXT" in shlex.split(env_value(env, "ZX_OVL_CFLAGS"))
     spectranext = "-DNETCHESSZX_SPECTRANEXT" in shlex.split(env_value(env, "ZX_OVL_CFLAGS"))
+    next_flow = ("asm/uart/next_flow.asm",) if next_ui else ()
+    next_flow_inputs = ("asm/vendor/uartzx/src/next_flow.inc",) if next_ui else ()
     layout_inputs = (
         (Path(env_value(env, "BUILD_DIR") or "build") / "ui_layout.inc").as_posix(),
         f"src/spectrum/ui/layout_{'next' if next_ui else 'zx'}.h",
@@ -164,7 +179,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         (
             *recovery_store,
             "asm/overlay/recovery/rcv_resume.asm",
-            *recovery_fs,
+            *(esx_saveload or xfs_adapter(xfs_overlay, "CONTROL")),
         )
         if recovery_extra and recovery_fs and journal_hook
         else ()
@@ -181,7 +196,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         "asm/overlay/recovery/entry_recovery.asm",
         *recovery_store,
         *recovery_replay,
-        *recovery_fs,
+        *(esx_saveload or xfs_adapter(xfs_overlay, "RECOVERY")),
         *(() if xfs_overlay else ("asm/esxdos/esx_fsync.asm",)),
     )
     recovery_c = (
@@ -207,9 +222,17 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         ),
         OverlaySpec(
             "BOARD",
-            ("asm/overlay/board/entry_board.asm", "asm/overlay/board/helpers.asm"),
-            (("src/spectrum/overlay/board_apply_ovl.c", ()),),
+            ("asm/overlay/board/entry_board.asm", "asm/overlay/board/helpers.asm",
+             "asm/overlay/review_io/file_ports.asm", *(
+                 xfs_adapter(xfs_overlay, "BOARD")
+                 or ("asm/esxdos/esx_fileio_spectalk.asm",))),
+            (("src/spectrum/overlay/board_apply_ovl.c", ()),
+             ("src/spectrum/overlay/review_notes_ovl.c", ())),
             ("src/spectrum/board/board_apply_impl.h",),
+            SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+            ("-DSTUDY_NOTES_IO",) + (() if xfs_overlay else
+                ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR")),
+            link_libc=True,
         ),
         OverlaySpec(
             "GUI_LOG",
@@ -218,12 +241,18 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         ),
         OverlaySpec(
             "MQTT_CONNECT",
-            ("asm/overlay/mqtt_connect/entry_mqtt_connect.asm",),
+            ("asm/overlay/mqtt_connect/entry_mqtt_connect.asm",) + next_flow,
             (
                 ("src/spectrum/overlay/mqtt_connect_ovl.c", mqtt_flags),
                 *((src, ()) for src in resolve_c),
             ),
-            ("src/spectrum/session/mqtt_connect_actions_ovl.c",),
+            ("src/spectrum/session/mqtt_connect_actions_ovl.c",
+             "src/spectrum/session/mqtt_presence_ovl.c",
+             "src/spectrum/transport/mqtt_build.inc") + next_flow_inputs + (
+                ("src/spectrum/transport/esp_prompt.inc",
+                 "src/spectrum/transport/mqtt_stream_mode.inc",
+                 "src/spectrum/platform/uart_flush.inc")
+             ),
         ),
         OverlaySpec(
             "MQTT_TX",
@@ -233,19 +262,17 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             ),
             ("src/spectrum/session/mqtt_tx_actions_ovl.c",),
         ),
+        # SpectraNext DIRECT keeps only the data phase; LINK below sets the
+        # link up.
         OverlaySpec(
             "DIRECT",
             ("asm/overlay/direct/entry_direct_spectranext.asm" if spectranext
-             else "asm/overlay/direct/entry_direct.asm",)
-            + (("asm/overlay/direct/match_picker.asm",) if spectranext else ()),
-            (
-                ("src/spectrum/overlay/direct_ovl.c", ()),
-                *((src, ()) for src in resolve_c),
-                *((src, ("-DSPXINFO_STRING_ONLY",) if Path(src).name == "spxinfo.c" else ())
-                  for src in match_c),
-            ),
-            (("src/spectrum/overlay/match_picker.inc",)
-             + tuple(str(Path(src).with_suffix(".h")) for src in match_c)) if spectranext else (),
+             else "asm/overlay/direct/entry_direct.asm",) + next_flow,
+            (("src/spectrum/overlay/direct_ovl.c",
+              ("-DDIRECT_OVL_DATA",) if spectranext else ()),),
+            tuple(str(Path(src).with_suffix(".h")) for src in match_c) if spectranext
+            else ("src/spectrum/overlay/direct_passive.inc",
+                  "src/spectrum/session/direct_handshake_ovl.c") + next_flow_inputs,
         ),
         OverlaySpec(
             "MENU_CONFIG",
@@ -258,6 +285,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             "MENU_LOGIC",
             ("asm/overlay/menu_logic/entry_menu_logic.asm",),
             (("src/spectrum/overlay/status_ovl.c", ()),),
+            ("asm/overlay/menu_logic/changelog.asm",
+             "asm/overlay/menu_logic/help_render.asm"),
         ),
         OverlaySpec(
             "SETUP",
@@ -271,6 +300,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 "asm/overlay/input_edit/setup_edit_line.asm",
             ),
             (("src/spectrum/overlay/input_edit_ovl.c", ()),),
+            ("src/spectrum/ui/chess_promotion.inc", "src/spectrum/ui/editor.h"),
         ),
         OverlaySpec(
             "SAVELOAD",
@@ -282,7 +312,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 *saveload_journal,
                 *saveload_stj,
                 *saveload_esxdos,
-                *xfs_overlay,
+                *xfs_adapter(xfs_overlay, "SAVELOAD"),
             ),
             (
                 ("src/spectrum/overlay/saveload_ovl.c", saveload_c_flags),
@@ -295,25 +325,28 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         OverlaySpec(
             "RESTORE",
             ("asm/overlay/restore/entry_restore.asm",),
-            (("src/spectrum/overlay/restore_ovl.c", ()),),
+            (("src/spectrum/overlay/restore_ovl.c", ()),
+             ("src/spectrum/overlay/review_info_ovl.c", ())),
+            ("src/spectrum/overlay/restore_codec.inc",),
         ),
+        # ABOUT borrows the retained DAT through the resident seam; a local XFS
+        # adapter would VCLOSE it on close and break the next borrow.
         OverlaySpec(
             "ABOUT",
-            ("asm/overlay/about/entry_about.asm", *xfs_overlay),
+            ("asm/overlay/about/entry_about.asm",),
             (),
-            (),
-            SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
         ),
         OverlaySpec(
             "FILEUI",
             (
                 "asm/overlay/fileui/entry_fileui.asm",
                 *esx_fileui,
-                *xfs_overlay,
+                *xfs_adapter(xfs_overlay, "FILEUI"),
             ),
             (("src/spectrum/overlay/fileui_ovl.c", ()),),
             esx_common,
             SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+            link_libc=bool(xfs_overlay),
         ),
         OverlaySpec(
             "CONTROL",
@@ -328,20 +361,21 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             (esx_common + ("asm/overlay/recovery/rcv_layout.inc",))
             if control_resume else (),
             xfs_locals if control_resume else (),
+            asm_defines=() if xfs_overlay else ("-DESX_NO_CREATE_NEW",),
         ),
         OverlaySpec(
             "CONFIG",
             (
                 "asm/overlay/config/entry_config.asm",
                 *esx_saveload,
-                *xfs_overlay,
+                *xfs_adapter(xfs_overlay, "CONFIG"),
             ),
             (
                 ("src/spectrum/overlay/config_ovl.c", config_flags),
-                *((src, ()) for src in atomic),
             ),
             esx_common,
             SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+            asm_defines=() if xfs_overlay else ("-DESX_NO_CREATE", "-DESX_NO_MKDIR"),
         ),
         OverlaySpec(
             "TIME_CONFIG",
@@ -367,7 +401,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
             )
         )
-    # SpectraNext keeps TIME at id 17 (ATLAS_EXTRA="TIME RECOVERY").
+    # SpectraNext keeps TIME at id 17 and LINK at 18 (ATLAS_EXTRA="TIME LINK
+    # RECOVERY").
     if clock_c:
         specs.append(
             OverlaySpec(
@@ -381,18 +416,90 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 clock_headers,
             )
         )
+    if spectranext:
+        # DIRECT's link setup: TCP listen, connect and accept, MATCH lobby and
+        # picker.
+        specs.append(
+            OverlaySpec(
+                "LINK",
+                ("asm/overlay/direct/entry_link_spectranext.asm",
+                 "asm/overlay/direct/match_picker.asm"),
+                (
+                    ("src/spectrum/overlay/direct_ovl.c", ("-DDIRECT_OVL_LINK",)),
+                    *((src, ()) for src in resolve_c),
+                    # Channel 1: Setup's XFS and DNS calls cannot take a lobby reply.
+                    *((src, ("-DSPXINFO_STRING_ONLY",) if Path(src).name == "spxinfo.c"
+                       else ("-DSPXMATCH_CHANNEL1",))
+                      for src in match_c),
+                ),
+                ("src/spectrum/overlay/match_picker.inc",)
+                + tuple(str(Path(src).with_suffix(".h")) for src in match_c),
+            )
+        )
     if recovery_extra:
         specs.append(
             OverlaySpec(
                 "RECOVERY",
                 recovery_asm,
                 recovery_c,
-                esx_common + ("asm/overlay/recovery/rcv_layout.inc",)
+                esx_common + ("asm/overlay/recovery/rcv_layout.inc",
+                              "src/spectrum/overlay/restore_codec.inc")
                 + (journal_replay if recovery_replay else ()),
                 xfs_locals,
-                SPXN_XFS_RECOVERY_DEFINES if xfs_overlay else (),
+                () if xfs_overlay else ("-DESX_NO_CREATE_NEW",),
             )
         )
+    study_extra = set(env_value(env, "ATLAS_EXTRA").split())
+    for name, stem in (("REVIEW_IO", "review_io"), ("REVIEW", "review"),
+                       ("STUDY", "study"), ("REVIEW_PGN", "review_pgn")):
+        if name not in study_extra:
+            continue
+        specs.append(OverlaySpec(
+            name,
+            (f"asm/overlay/{stem}/entry_{stem}.asm",) + (
+                ("asm/overlay/review_io/file_ports.asm", *(
+                    xfs_adapter(xfs_overlay, "REVIEW_IO")
+                    or ("asm/esxdos/esx_fileio_spectalk.asm",)))
+                if name == "REVIEW_IO" else ()),
+            ((f"src/spectrum/overlay/{stem}_ovl.c",
+              STUDY_C_FLAGS if name == "STUDY" else ()),) + (
+                (("src/common/savegame/journal.c", ("-DNETCHESSZX_JOURNAL_CRC_ONLY",)),)
+                if name == "REVIEW" else ()),
+            (),
+            SPXN_XFS_LOCAL_SYMBOLS if name == "REVIEW_IO" and xfs_overlay else (),
+            ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR")
+            if name == "REVIEW_IO" and not xfs_overlay else (),
+            link_libc=True,
+        ))
+    for name, stem, sources in (
+        ("PGN_TEXT", "pgn_text", (("src/common/chess/pgn.c", ("-DNETCHESSZX_PGN_LEX_ONLY",)),)),
+        ("PGN_TAG", "pgn_tag", (("src/common/chess/pgn_tags.c", ()),)),
+        ("PGN_SAN", "pgn_san", (("src/common/chess/pgn_san.c", ()),)),
+    ):
+        if name in study_extra:
+            specs.append(OverlaySpec(
+                name, (f"asm/overlay/{stem}/entry_{stem}.asm",) + (
+                    ("asm/overlay/storage/overwrite.asm",
+                     *(esx_saveload or xfs_adapter(xfs_overlay, "PGN_TEXT")),
+                     *(() if xfs_overlay else ("asm/esxdos/esx_fsync.asm",
+                                               "asm/esxdos/esx_frename.asm")))
+                    if name == "PGN_TEXT" else ()),
+                sources + ((f"src/spectrum/overlay/{stem}_ovl.c", ()),),
+                ("src/common/chess/pgn_tokens.inc",),
+                SPXN_XFS_LOCAL_SYMBOLS if name == "PGN_TEXT" and xfs_overlay else (),
+                link_libc=True,
+            ))
+    if "REVIEW_FILES" in study_extra:
+        # The FILE browser again, built for Setup review (see fileui_ovl.c).
+        specs.append(OverlaySpec(
+            "REVIEW_FILES",
+            ("asm/overlay/review_files/entry_review_files.asm", *esx_fileui,
+             *xfs_adapter(xfs_overlay, "REVIEW_FILES")),
+            (("src/spectrum/overlay/fileui_ovl.c", ("-DFILEUI_REVIEW",)),),
+            esx_common,
+            SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+            link_libc=True,
+        ))
     return specs
 
 
@@ -477,7 +584,14 @@ def spec_inputs(
         [path if path.is_absolute() else ROOT / path
          for path in (Path(item) for item in spec.asm)],
         search))
-    inputs.extend(Path(path) for path, _flags in spec.c_sources)
+    for path, _flags in spec.c_sources:
+        source = Path(path)
+        inputs.append(source)
+        if source.is_absolute() and source.suffix == ".c":
+            # SpectraNext's C entry files include their archive members.
+            members = source.parent / "lib" / source.stem
+            inputs.extend(members.glob("*.c"))
+            inputs.extend(members.glob("*.h"))
     inputs.extend(Path(path) for path in spec.extra_inputs)
     if spec.c_sources:
         inputs.append(_TOOLS / "netchesszx_overlay_copt")
@@ -597,27 +711,27 @@ def assemble_asm(z80asm: list[str], work_dir: Path, source: Path) -> Path:
     return z80asm_object(work_dir, source)
 
 
+def rooted_cflags(env: dict[str, str]) -> list[str]:
+    """ZX_OVL_CFLAGS for a compile outside BUILD_DIR, which it is relative to."""
+    build_dir_up = env_value(env, "BUILD_DIR_UP") or "../"
+    return [flag.replace(build_dir_up, f"{ROOT.as_posix()}/")
+            for flag in shlex.split(env_value(env, "ZX_OVL_CFLAGS"))]
+
+
 def compile_c(
     zcc: list[str],
     cflags: list[str],
     extra: tuple[str, ...],
-    build_dir: Path,
-    build_dir_up: str,
     source: Path,
     output: Path,
 ) -> None:
+    """Compile in the object's directory: zcc rewrites zcc_opt.def in its cwd,
+    which concurrent overlays must not share."""
     output.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_absolute():
-        src_arg = source.as_posix()
-    else:
-        src_arg = (Path(build_dir_up) / source).as_posix()
-    try:
-        out_arg = output.relative_to(build_dir).as_posix()
-    except ValueError:
-        out_arg = output.as_posix()
     run_cmd(
-        [*zcc, "+z80", *cflags, *extra, "-c", src_arg, "-o", out_arg],
-        cwd=build_dir,
+        [*zcc, "+z80", *cflags, *extra, "-c", (ROOT / source).as_posix(),
+         "-o", output.resolve().as_posix()],
+        cwd=output.parent,
     )
 
 
@@ -677,55 +791,36 @@ def build_one_overlay(
     inputs = spec_inputs(spec, overlay_defs, stamp, headers=headers,
                          build_dir=build_dir)
     manifest = deps_manifest(build_dir, spec)
-    if (not force and not is_stale(output, inputs) and
-            not deps_changed(manifest, inputs)):
+    work_dir = build_dir / "ovl" / spec.name
+    # overlay_defs.asm only reaches the link: a moved resident symbol relinks
+    # every overlay and recompiles none. The manifest's date is the objects'.
+    compile_needed = (
+        force or deps_changed(manifest, inputs)
+        or is_stale(manifest, [path for path in inputs if path != overlay_defs])
+        or objects_missing(spec, work_dir))
+    if not compile_needed and not is_stale(output, [overlay_defs, manifest]):
         print(f"  skip {spec.name} ({output.stat().st_size} bytes)")
         return output
 
-    work_dir = build_dir / "ovl" / spec.name
-    work_dir.mkdir(parents=True, exist_ok=True)
-    z80asm = [*split_cmd(env_value(env, "ZX_Z80ASM") or "z80asm"),
-              f"-I={build_dir.as_posix()}"]
-    zcc = split_cmd(env_value(env, "ZCC") or "zcc")
-    cflags = shlex.split(env_value(env, "ZX_OVL_CFLAGS"))
-    build_dir_up = env_value(env, "BUILD_DIR_UP") or "../"
+    if compile_needed:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        z80asm = [*split_cmd(env_value(env, "ZX_Z80ASM") or "z80asm"),
+                  f"-I={build_dir.as_posix()}"]
+        zcc = split_cmd(env_value(env, "ZCC") or "zcc")
+        cflags = rooted_cflags(env)
+        started = time.time()
+        for asm in spec.asm:
+            assemble_asm([*z80asm, *spec.asm_defines], work_dir, Path(asm))
+        for index, (source, extra) in enumerate(spec.c_sources):
+            obj = work_dir / f"{Path(source).stem}_{index}.o"
+            compile_c(zcc, cflags, extra, Path(source), obj)
+        write_deps(manifest, inputs)
+        # A source saved during the compile stays newer than these objects.
+        os.utime(manifest, (started, started))
 
-    objects: list[Path] = []
-    for asm in spec.asm:
-        objects.append(assemble_asm([*z80asm, *spec.asm_defines], work_dir,
-                                    Path(asm)))
-    for index, (source, extra) in enumerate(spec.c_sources):
-        obj = work_dir / f"{Path(source).stem}_{index}.o"
-        compile_c(zcc, cflags, extra, build_dir, build_dir_up, Path(source), obj)
-        objects.append(obj)
-
-    link_defs = filter_local_symbols(
-        overlay_defs, work_dir / "overlay_defs_local.asm",
-        spec.excluded_resident_symbols(),
-    )
-    defs_o = work_dir / link_defs.with_suffix(".o").name
-    defs_o.unlink(missing_ok=True)
-    (work_dir / f"{link_defs.stem}.o~").unlink(missing_ok=True)
-    binary_name = output.name
-    run_cmd(
-        [
-            *z80asm,
-            f"-O={work_dir.as_posix()}",
-            "-b",
-            "-m",
-            f"-r0x{slot:04X}",
-            f"-o={binary_name}",
-            *(path.as_posix() for path in objects),
-            link_defs.as_posix(),
-        ]
-    )
-    produced = work_dir / binary_name
-    if not produced.exists():
-        nested = work_dir / "build" / binary_name
-        if nested.exists():
-            produced = nested
-    if not produced.exists():
-        raise SystemExit(f"[ERR] z80asm did not write {binary_name} in {work_dir}")
+    produced = link_overlay(spec, env=env, build_dir=build_dir,
+                            overlay_defs=overlay_defs, origin=slot,
+                            binary_name=output.name)
     if produced.resolve() != output.resolve():
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(produced.read_bytes())
@@ -734,9 +829,121 @@ def build_one_overlay(
         raise SystemExit(
             f"[ERR] {spec.name} overlay too large: {size} bytes (max {size_limit})"
         )
-    write_deps(manifest, inputs)
-    print(f"  built {spec.name}: {size}/{size_limit} bytes")
+    action = "built" if compile_needed else "relinked"
+    print(f"  {action} {spec.name}: {size}/{size_limit} bytes")
     return output
+
+
+def overlay_objects(spec: OverlaySpec, work_dir: Path) -> list[Path]:
+    return [z80asm_object(work_dir, Path(asm)) for asm in spec.asm] + [
+        work_dir / f"{Path(source).stem}_{index}.o"
+        for index, (source, _extra) in enumerate(spec.c_sources)
+    ]
+
+
+def objects_missing(spec: OverlaySpec, work_dir: Path) -> bool:
+    try:
+        return not all(path.exists() for path in overlay_objects(spec, work_dir))
+    except SystemExit:
+        return True
+
+
+def link_overlay(
+    spec: OverlaySpec,
+    *,
+    env: dict[str, str],
+    build_dir: Path,
+    overlay_defs: Path,
+    origin: int,
+    binary_name: str,
+) -> Path:
+    """Link the overlay's compiled objects at ORIGIN; return the binary path."""
+    work_dir = build_dir / "ovl" / spec.name
+    z80asm = [*split_cmd(env_value(env, "ZX_Z80ASM") or "z80asm"),
+              f"-I={build_dir.as_posix()}"]
+    objects = overlay_objects(spec, work_dir)
+    link_defs = filter_local_symbols(
+        overlay_defs, work_dir / "overlay_defs_local.asm",
+        spec.excluded_resident_symbols(),
+    )
+    defs_o = work_dir / link_defs.with_suffix(".o").name
+    defs_o.unlink(missing_ok=True)
+    (work_dir / f"{link_defs.stem}.o~").unlink(missing_ok=True)
+    if spec.link_libc:
+        zcc = split_cmd(env_value(env, "ZCC") or "zcc")
+        cflags = shlex.split(env_value(env, "ZX_OVL_CFLAGS"))
+        defs_object = assemble_asm(z80asm, work_dir, link_defs)
+        clib = next((flag for flag in cflags if flag.startswith("-clib=")), "-clib=sdcc_iy")
+        run_cmd([
+            *zcc, "+zx", "-vn", clib, "--no-crt", "-m", f"-Cl-r0x{origin:04X}",
+            *(path.resolve().as_posix() for path in objects),
+            defs_object.resolve().as_posix(),
+            "-o", (work_dir / binary_name).resolve().as_posix(),
+        ], cwd=work_dir)
+    else:
+        run_cmd(
+            [
+                *z80asm,
+                f"-O={work_dir.as_posix()}",
+                "-b",
+                "-m",
+                f"-r0x{origin:04X}",
+                f"-o={binary_name}",
+                *(path.as_posix() for path in objects),
+                link_defs.as_posix(),
+            ]
+        )
+    produced = work_dir / binary_name
+    if not produced.exists():
+        nested = work_dir / "build" / binary_name
+        if nested.exists():
+            produced = nested
+    if not produced.exists():
+        raise SystemExit(f"[ERR] linker did not write {binary_name} in {work_dir}")
+    return produced
+
+
+def relink_paged(
+    specs: list[OverlaySpec],
+    *,
+    env: dict[str, str],
+    build_dir: Path,
+    zx_name: str,
+    overlay_defs: Path,
+    slot: int,
+    force: bool,
+) -> None:
+    """Pass 2 for Spectranext: relink each overlay at its logical-page offset.
+
+    Placement comes from the pass-1 sizes in atlas order, the same packing
+    gen_overlay_atlas.py repeats and validates. Pass-1 binaries stay at the
+    page base for the host Z80 tests.
+    """
+    by_name = {spec.name: spec for spec in specs}
+    order = ORDER + env_value(env, "ATLAS_EXTRA").split()
+    ordered = [by_name[name] for name in order]
+    flats = [overlay_output(build_dir, zx_name, spec) for spec in ordered]
+    placement = pack_pages([flat.stat().st_size for flat in flats])
+    for spec, flat, (_page, offset) in zip(ordered, flats, placement):
+        target = paged_overlay_path(build_dir, zx_name, spec.name)
+        note = target.with_suffix(".origin")
+        origin = f"{slot + offset:#06x}\n"
+        if (not force and target.exists() and note.exists()
+                and note.read_text(encoding="ascii") == origin
+                and target.stat().st_mtime >= flat.stat().st_mtime):
+            continue
+        if offset:
+            produced = link_overlay(spec, env=env, build_dir=build_dir,
+                                    overlay_defs=overlay_defs, origin=slot + offset,
+                                    binary_name=target.name)
+            data = produced.read_bytes()
+        else:
+            data = flat.read_bytes()
+        if len(data) != flat.stat().st_size:
+            raise SystemExit(f"[ERR] {spec.name} changed size when relinked at {origin.strip()}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        note.write_text(origin, encoding="ascii")
 
 
 def pack_atlas(env: dict[str, str], python: str) -> None:
@@ -747,6 +954,7 @@ def pack_atlas(env: dict[str, str], python: str) -> None:
         env_value(env, "OVL_ATLAS_TABLE") or str(build_dir / "overlay_atlas_table.asm")
     )
     extra_args = shlex.split(env_value(env, "ATLAS_EXTRA_ARGS"))
+    extra_args += shlex.split(env_value(env, "ATLAS_TAIL_ARGS"))
     binding_args = shlex.split(env_value(env, "ATLAS_BINDING_ARGS"))
     cmd = [
         python,
@@ -924,10 +1132,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if "-DNETCHESSZX_NEXT" not in shlex.split(env_value(environ, "ZX_OVL_CFLAGS")):
         headers = [p for p in headers if p.name not in ("layout_next.h", "presentation_next.h")]
 
-    built: list[Path] = []
-    for spec in selected:
-        built.append(
-            build_one_overlay(
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        built = list(pool.map(
+            lambda spec: build_one_overlay(
                 spec,
                 env=environ,
                 build_dir=build_dir,
@@ -937,8 +1144,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
                 size_limit=size_limit,
                 force=args.force,
                 headers=headers,
-            )
-        )
+            ),
+            selected,
+        ))
 
     if args.size_check:
         if len(selected) != 1:
@@ -965,6 +1173,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if only:
         return 0
 
+    if block_size == PAGE_SIZE:
+        relink_paged(specs, env=environ, build_dir=build_dir, zx_name=zx_name,
+                     overlay_defs=overlay_defs, slot=slot, force=args.force)
     pack_atlas(environ, python)
     maybe_rebuild_resident(environ)
     zx_ovl = Path(env_value(environ, "ZX_OVL") or f"release/{zx_name}.OVL")

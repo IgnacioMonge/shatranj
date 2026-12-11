@@ -49,7 +49,7 @@ Before a release date is known, keep the changes under `Unreleased`, set
 
 ```sh
 make spectranext-port-build spectranext-direct SPXN_DIR=/path/to/SpectraNext/driver
-python3 tools/build_spectranext_pages.py --preview-codename "Open Match"
+python3 tools/build_spectranext_pages.py --preview-codename "Move by Move"
 python3 tests/tools/test_spectranext_pages.py
 ```
 
@@ -66,7 +66,8 @@ firmware returns carry: startup stops with a red border and
 `FIRMWARE OUTDATED: SEE README`. Both manifests declare
 `minimum_firmware` 1.0.
 
-MATCH additionally needs firmware 1.2 or later. On older supported firmware,
+MATCH additionally needs firmware 1.2 or later (1.4 recommended: its mailbox
+channel 1 is reviewed only there). On older supported firmware,
 the game offers DIRECT and MQTT; the resource minimum remains 1.0.
 
 ## Launch

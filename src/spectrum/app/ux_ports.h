@@ -8,7 +8,7 @@
 uint8_t spectrum_ux_can_navigate(void);
 uint8_t spectrum_ux_local_turn(void);
 uint16_t spectrum_ux_move_pending(void);
-uint8_t spectrum_ux_selectable(uint8_t row, uint8_t col);
+uint8_t spectrum_ux_selectable(uint16_t square) NETCHESSZX_FASTCALL;
 void spectrum_ux_selection_notice(uint16_t square) NETCHESSZX_FASTCALL;
 void movement_hints_clear(void);
 /* Row in low byte, column in high byte; passed in HL on Z80. */

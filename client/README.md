@@ -2,7 +2,7 @@
 
 [Español](README.es.md) · [Project documentation](../docs/README.md)
 
-Qt desktop client for Shatranj 1.4. Windows, macOS, and Linux use the same
+Qt desktop client for Shatranj 1.5. Windows, macOS, and Linux use the same
 implementation and support both transports:
 
 - **Direct TCP**: a host listens for one guest; the guest connects to the
@@ -17,11 +17,20 @@ adapter.
 
 ## Using the Qt client
 
-The complete user manual, in English and Spanish, ships with the client:
-press **?** or F1 in the program, or read
-[`manual.en.md`](../assets/pc-client/manual/manual.en.md). It covers
-Preferences and playing with the Stockfish engine. The notes below are a
-short summary.
+Press **?** or **F1** for the complete offline manual. Choose English,
+Spanish, French, German, Simplified Chinese or Japanese at the top
+of the window. Switching languages keeps your place in the index.
+[Read the English manual](../assets/pc-client/manual/manual.en.md).
+
+For a larger board, press **F11**. The move list and chat stay beside it.
+The **3D** button at the top right changes perspective. Enable the star to
+orbit by dragging or zoom with the wheel. The home button resets the camera.
+Press F11 or Esc to leave full screen.
+
+To study a game, disconnect and choose **Review**. Open a PGN or a Spectrum
+STJ with a complete move history and use Left/Right or Home/End. STJ2 can
+also show private notes written on the Spectrum. A save made by Qt stores
+the current position and game information. [Read the 1.5 release notes](../docs/releases/1.5.md).
 
 The **Game stats** toggle (the bar-chart icon between Load game and **Log**)
 shows the statistics over the board, during a game and after checkmate,
@@ -51,8 +60,10 @@ loads/restores start an empty partial sample.
    Either linked peer may initiate the explicit restore exchange; the other
    peer must accept before the snapshot is sent or applied, and the save's host
    colour must match the current seating. MQTT retained state is not a
-   substitute for the restore protocol. The Qt client asks for a promotion
-   piece; Spectrum clients currently auto-promote to a queen.
+   substitute for the restore protocol. When a pawn reaches its last rank,
+   the board offers four pieces next to the destination. Click a piece to
+   send the move, or preview with Q/R/B/N or the arrows and press Enter.
+   Esc or the close button cancels.
 
 The client remembers connection settings and recent Direct guest addresses,
 shows turn/game/move clocks, and exposes an RX/TX log. Once a Direct or MQTT
@@ -62,16 +73,20 @@ appear as `VS ?`. A hardware Spectrum host can be tested with the steps in
 
 ## Architecture
 
-```text
-portable common C -> desktop core -> shared Widgets UI -> application/package
-```
+The reusable `shatranj-common-core` and `shatranj-desktop-core` targets own
+protocol/session handling, TCP/MQTT framing and timing without linking chess
+rules or save codecs. `shatranj-desktop-widgets` supplies command input, theme
+and native window chrome independently of the game.
 
-The common layer owns chess rules, protocol parsing/building, MQTT grammar,
-session reducers, and the save-game wire format. The desktop core adapts those
-contracts to TCP/MQTT, timing, persistence, and Qt helpers. The shared Widgets
-target owns presentation and is compiled once for the application and its
-integration test; the final executable owns the entrypoint and OS packaging.
-CMake target boundaries prevent a platform-specific client fork.
+`shatranj-common` and `shatranj-desktop-game` own chess, saves, PGN review,
+preferences and Stockfish helpers. `shatranj-client-ui` composes them into the
+Shatranj window/board/dialogs, compiled once for the application and integration
+tests. The executable owns its entrypoint and OS packaging. All platforms use
+the same source and target boundaries.
+
+A game uses the existing session callbacks and links the targets it needs. The
+[Qt Core/Game contract](../docs/qt-game-ports.md) describes those ports, the
+unchanged wire limits and a core-only counter-game regression test.
 
 ## Build and test
 

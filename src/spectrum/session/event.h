@@ -98,6 +98,10 @@ uint8_t netchesszx_session_peer_ready(void);
 uint8_t netchesszx_session_mqtt_can_accept_game_start(void);
 uint8_t netchesszx_session_event_ignores_retained(netchesszx_session_event_t event,
                                                   uint8_t retained);
+/* Next firmware: MQTT_CONNECT runs both (resident elsewhere). */
+netchesszx_session_event_t netchesszx_session_mqtt_classify(const char *payload,
+                                                            uint8_t retained,
+                                                            uint8_t is_host);
 uint8_t netchesszx_session_mqtt_host_flags(const char *payload,
                                            uint8_t game_active,
                                            uint8_t retained,

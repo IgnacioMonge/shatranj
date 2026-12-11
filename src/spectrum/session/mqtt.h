@@ -13,12 +13,5 @@
 #define NETCHESSZX_SESSION_MQTT_SIDE_REMOTE 0x02u
 #define NETCHESSZX_SESSION_MQTT_SIDE_CURRENT 0x04u
 uint8_t netchesszx_session_mqtt_side_relation(const char *payload, char verb);
-uint8_t netchesszx_session_mqtt_payload_is_foreign_host(const char *payload);
-uint8_t netchesszx_session_mqtt_payload_marks_peer_ready(const char *payload,
-                                                         uint8_t is_host);
-uint8_t netchesszx_session_mqtt_apply_host_color(const char *payload,
-                                                 uint8_t game_active,
-                                                 uint8_t *color_changed,
-                                                 uint8_t *new_live_session);
 
 #endif

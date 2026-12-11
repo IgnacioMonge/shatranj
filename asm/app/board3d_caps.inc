@@ -1,0 +1,20 @@
+; Board VIEW 2D/3D capability; mirrors src/spectrum/board3d_caps.h.
+; NETCHESSZX_BOARD_3D: SETUP and THEME offer VIEW 2D/3D (Next, Classic,
+; Spectranext).
+; NETCHESSZX_ULA_3D: the 3D board shares the ULA screen with the 2D paint,
+; so 2D board drawing is suppressed while it is shown (asm/ula3d: a divMMC
+; bank on Classic, two cartridge pages on Spectranext).
+IFNDEF NETCHESSZX_BOARD3D_CAPS
+DEFINE NETCHESSZX_BOARD3D_CAPS
+IFDEF NETCHESSZX_NEXT_BANKING
+DEFINE NETCHESSZX_BOARD_3D
+ENDIF
+IFDEF NETCHESSZX_CLASSIC_BOOT
+DEFINE NETCHESSZX_BOARD_3D
+DEFINE NETCHESSZX_ULA_3D
+ENDIF
+IFDEF NETCHESSZX_SPECTRANEXT
+DEFINE NETCHESSZX_BOARD_3D
+DEFINE NETCHESSZX_ULA_3D
+ENDIF
+ENDIF

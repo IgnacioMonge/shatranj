@@ -8,23 +8,22 @@ _spectrum_render_status_error:
 render_status_common:
     ; Caller pads the text with spaces to the full left width; ikkle drawing
     ; self-clears each cell, so no destructive pre-clear (avoids flash).
-    ld (status_ptr), hl
-    ld (current_attr), a
-    ld b, NETCHESSZX_STATUS_ROW
     ld c, NETCHESSZX_STATUS_TEXT_COL
-    ld d, NETCHESSZX_STATUS_SCAN
-    call store_tmp_rcs
-    ld hl, (status_ptr)
+; A = attribute, C = half-column, HL = text (kept for draw_ikkle_text_at).
+render_status_at:
+    ld (current_attr), a
+    ld a, c
+    ld (tmp_col), a
+    ld a, NETCHESSZX_STATUS_ROW
+    ld (tmp_row), a
+    ld a, NETCHESSZX_STATUS_SCAN
+    ld (tmp_scan), a
     jp draw_ikkle_text_at
 
 _spectrum_render_clock:
     ld a, ATTR_STATUS
-    ld (current_attr), a
-    ld b, NETCHESSZX_STATUS_ROW
     ld c, NETCHESSZX_STATUS_CLOCK_COL
-    ld d, NETCHESSZX_STATUS_SCAN
-    call store_tmp_rcs
-    jp draw_ikkle_text_at
+    jr render_status_at
 
 _spectrum_render_game_timer_clear:
     ; The 23-character line self-clears half-columns 41-63; a blank cell at
@@ -80,21 +79,9 @@ srtl_draw:
     jp draw_ikkle_text_at
 
 clear_turn_strip:
-    ld hl, ula_screen_top_turn + NETCHESSZX_TOP_TURN_BYTE_COL
-    ld c, 8
-cts_scan:
-    ld b, NETCHESSZX_TOP_TURN_WIDTH_BYTES
-    push hl
-    xor a
-cts_fill:
-    ld (hl), a
-    inc hl
-    djnz cts_fill
-    pop hl
-    inc h
-    dec c
-    jr nz, cts_scan
-    ret
+    ld de, ula_screen_top_turn + NETCHESSZX_TOP_TURN_BYTE_COL
+    ld c, NETCHESSZX_TOP_TURN_WIDTH_BYTES - 1
+    jp clear_pixels_8
 
 _spectrum_render_notice:
     ld a, ATTR_NOTICE
@@ -144,8 +131,13 @@ _spectrum_render_menu:
     jp draw_menu
 
 _spectrum_info_show_game:
+    push hl
     call clear_right_panel_rows
-    jp draw_static_panels
+    call draw_moves_header
+    pop hl
+    dec l                       ; 0 = full-height moves, 1 = CHAT, 2 = INFO
+    ret m
+    jp draw_game_panel_title
 
 ; Classic calls these only inside MENU_CONFIG; other targets keep their owner.
 ; The Next extension also receives the outer Classic assembler flags.
@@ -158,19 +150,7 @@ IFNDEF setup_headers_in_menu_config
 INCLUDE "asm/overlay/menu_config/setup_headers.inc"
 ENDIF
 
-store_tmp_rcs:
-    ld a, b
-    ld (tmp_row), a
-    ld a, c
-    ld (tmp_col), a
-    ld a, d
-    ld (tmp_scan), a
-    ret
-
-; CALL is followed by row, half-column, attribute and a text pointer. Replace
-; the return address with the byte after that five-byte descriptor.
-draw_ikkle_inline:
-    pop hl
+load_ikkle_header:
     ld a, (hl)
     ld (tmp_row), a
     inc hl
@@ -180,6 +160,13 @@ draw_ikkle_inline:
     ld a, (hl)
     ld (current_attr), a
     inc hl
+    ret
+
+; CALL is followed by row, half-column, attribute and a text pointer. Replace
+; the return address with the byte after that five-byte descriptor.
+draw_ikkle_inline:
+    pop hl
+    call load_ikkle_header
     ld e, (hl)
     inc hl
     ld d, (hl)
@@ -192,15 +179,7 @@ PUBLIC _spectrum_render_ikkle_at
 PUBLIC _spectrum_render_ikkle_abs_at
 ; HL -> spec: row cell, ikkle half-column (0-63), attr, NUL-terminated text.
 _spectrum_render_ikkle_at:
-    ld a, (hl)
-    ld (tmp_row), a
-    inc hl
-    ld a, (hl)
-    ld (tmp_col), a
-    inc hl
-    ld a, (hl)
-    ld (current_attr), a
-    inc hl
+    call load_ikkle_header
 render_ikkle_text_at:
     ld a, 2
     ld (tmp_scan), a
@@ -221,8 +200,9 @@ _spectrum_render_ikkle_abs_at:
 
 PUBLIC _spectrum_render_fileui_select
 EXTERN _spectrum_fileui_count
-; L = list slot (0-9), H = 1 select / 0 deselect. Paints the item's 12
-; attribute cells (items at ikkle half-col 4, rows 9-18): normal ink for
+EXTERN _spectrum_fileui_review
+; L = list slot (0-9), H = 1 select / 0 deselect. Paints 12 attribute
+; cells in FILE or 14 in REVIEW (ikkle half-col 4, rows 9-18): normal ink for
 ; deselect, inverted (taboption-style) for select; saved rows cyan, free
 ; rows white.
 _spectrum_render_fileui_select:
@@ -248,6 +228,13 @@ srfs_saved:
     ld l, a
     ld a, d
     ld b, NETCHESSZX_FILEUI_ITEM_WIDTH_BYTES
+    push af
+    ld a, (_spectrum_fileui_review)
+    or a
+    jr z, srfs_width
+    ld b, NETCHESSZX_FILEUI_REVIEW_LINE_WIDTH / 2
+srfs_width:
+    pop af
 srfs_loop:
     ld (hl), a
     inc l
@@ -262,23 +249,15 @@ _spectrum_render_fileui_frame:
     ld c, NETCHESSZX_GAME_BOARD_TOP_ROW
 srff_row:
     ld a, c
-    call compute_screen_base_de8
-srff_scan:
-    ld h, d
-    ld l, e
+    call compute_screen_base
     ld a, NETCHESSZX_GAME_BOARD_LEFT_COL
     add a, l
-    ld l, a
+    ld e, a
+    ld d, h
     push bc
-    ld b, 16
-    xor a
-srff_px:
-    ld (hl), a
-    inc l
-    djnz srff_px
+    ld c, 15
+    call clear_pixels_8
     pop bc
-    inc d
-    djnz srff_scan
     ld a, c
     call compute_attr_base
     ld a, NETCHESSZX_GAME_BOARD_LEFT_COL

@@ -5,15 +5,23 @@ PUBLIC test_done
 PUBLIC test_result
 PUBLIC _gui_log_add_move_ovl
 PUBLIC _gui_log_remove_last_move_ovl
+PUBLIC _gui_log_animate_board_ovl
+PUBLIC _gui_log_morph_board_ovl
+PUBLIC _gui_log_restore_side_panels_ovl
 PUBLIC _spectrum_gui_notify
 PUBLIC _spectrum_gui_notify_persistent
-PUBLIC _spectrum_gui_notify_success
-PUBLIC _spectrum_render_chat_at
+PUBLIC _notify_internal
+PUBLIC clear_right_pixel_band_abs
+PUBLIC render_current_log_line
+PUBLIC move_ptr
+PUBLIC render_skip_clear
 PUBLIC _chat_line_count
 PUBLIC compute_pixel_base
 PUBLIC pixel_down_hl
 PUBLIC tmp_scan
 PUBLIC piece_scan
+PUBLIC _spectrum_audio_cue
+PUBLIC _netchesszx_local_color
 
 EXTERN _gui_log_add_chat_ovl_entry
 EXTERN _gui_log_copy_move
@@ -129,7 +137,9 @@ test_log_byte:
     pop hl
     ret
 
-_spectrum_render_chat_at:
+; GUI_LOG's render_log_at keeps the row in move_ptr and jumps here.
+render_current_log_line:
+    ld hl, (move_ptr)
     ld a, 'L'
     call test_log_byte
     ld a, l
@@ -159,17 +169,31 @@ test_pixel_row:
     ld hl, test_pixels
     ret
 
+; A cue logs 'A' and its id (L) before the chat row work.
+_spectrum_audio_cue:
+    ld a, 'A'
+    call test_log_byte
+    ld a, l
+    jp test_log_byte
+
 _gui_log_add_move_ovl:
 _gui_log_remove_last_move_ovl:
+_gui_log_animate_board_ovl:
+_gui_log_morph_board_ovl:
+_gui_log_restore_side_panels_ovl:
 _spectrum_gui_notify:
 _spectrum_gui_notify_persistent:
-_spectrum_gui_notify_success:
+_notify_internal:
+clear_right_pixel_band_abs:
 pixel_down_hl:
     ret
 
 tmp_scan: DEFB 0
+move_ptr: DEFW 0
+render_skip_clear: DEFB 0
 piece_scan: DEFB 0
 _chat_line_count: DEFB 0
+_netchesszx_local_color: DEFB 0  ; White: the peer is 'B'
 test_context: DEFB 0, 0, 0, 0x77, 0
 test_event_ptr: DEFW 0
 test_result: DEFB 0xff

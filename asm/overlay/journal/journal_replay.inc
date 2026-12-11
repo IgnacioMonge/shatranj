@@ -25,29 +25,13 @@ ja_replay_visible:
     jp nz, ja_replay_marker
     ld iy, 0x5c3a
     call _spectrum_net_background_drain
-    xor a
-    ld (_move_line_count), a
-    ld h, a
-    ld l, a
-    ld (_last_ply_seen), hl
-    ld (ja_replay_ply), hl
-    ld (ja_replay_base), hl
-    ld (ja_replay_pass), a
-    ld hl, 0x5cb6
-    ld de, 0x5cb7
-    ld bc, 223
-    ld (hl), 0
-    ldir
+    call ja_replay_init_log
 IFDEF NETCHESSZX_SPECTRANEXT
     ld hl, 0
     ld (ja_off), hl             ; each chunk read reopens NEW at ja_off
 ELSE
-    ld hl, ja_new
-    call _esx_fopen
-    ld a, (_esx_handle)
-    or a
+    call ja_open_src
     jp z, ja_replay_marker
-    ld (ja_src), a
 ENDIF
     ld c, 0                    ; records remaining in the scratch chunk
 ja_replay_loop:
@@ -88,11 +72,7 @@ ja_replay_close:
 IFDEF NETCHESSZX_SPECTRANEXT
     ld l, 0                    ; no handle outlives a chunk read
 ELSE
-    ld a, (ja_src)
-    ld (_esx_handle), a
-    call _esx_fclose
-    xor a
-    ld (ja_src), a
+    call ja_close_src
 ENDIF
     pop af
     or l                       ; a failed close also discards the visible prefix
@@ -133,12 +113,8 @@ ja_replay_window_set:
 IFDEF NETCHESSZX_SPECTRANEXT
     ld (ja_off), hl             ; HL = 0: the render pass rereads NEW
 ELSE
-    ld hl, ja_new
-    call _esx_fopen
-    ld a, (_esx_handle)
-    or a
+    call ja_open_src
     jp z, ja_replay_marker
-    ld (ja_src), a
 ENDIF
     ld c, 0
     jp ja_replay_loop
@@ -152,19 +128,24 @@ ja_replay_done:
 ja_replay_quiet:
     jp ja_apply_consume         ; the painted body becomes the live TMP
 
-ja_replay_marker:
+ja_replay_init_log:
     xor a
     ld (_move_line_count), a
     ld h, a
     ld l, a
     ld (_last_ply_seen), hl
+    ld (ja_replay_ply), hl
+    ld (ja_replay_base), hl
+    ld (ja_replay_pass), a
     ld hl, 0x5cb6
-    ld d, h
-    ld e, l
-    inc de
+    ld de, 0x5cb7
     ld bc, 223
     ld (hl), 0
     ldir
+    ret
+
+ja_replay_marker:
+    call ja_replay_init_log
     ld hl, (NETCHESSZX_OVERLAY_CONTEXT)
     bit 1, l
     jr z, ja_replay_marker_black
@@ -192,8 +173,16 @@ ja_replay_marker_text:
     ldir
     ret
 
-; DE is the record, also saved in ja_rec for the text renderer.
+; DE is the record, also saved in ja_rec for the text renderer. Only MOVE
+; (bit 15 clear) and UNDO_ONE (0x8000) change the ply; every other bit-15
+; word (STJ2 note start/text, reserved controls) is skipped.
 ja_replay_record:
+    ld a, d
+    add a, a
+    jr nc, ja_replay_counted    ; MOVE
+    or e
+    ret nz                      ; not UNDO_ONE
+ja_replay_counted:
     ld a, (ja_replay_pass)
     or a
     jr nz, ja_replay_render

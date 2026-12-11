@@ -2,6 +2,7 @@
 ; rcv_store.asm). RCV_REC holds the record being written or the selected
 ; one; RCV_TMP is the scan/readback buffer. Both live in the overlay scratch.
 
+INCLUDE "asm/app/overlay_layout.inc"
 IFDEF NETCHESSZX_NEXT_BANKING
 ; Next: every esxDOS RST 8 runs with MMU1 = ROM and DivMMC paged over
 ; 0x0000..0x3FFF, so the 0x3C78 overlay scratch cannot be a file buffer.
@@ -11,7 +12,7 @@ EXTERN rcv_io
 ENDIF
 RCV_SCRATCH EQU rcv_io
 ELSE
-RCV_SCRATCH EQU 0x672b
+RCV_SCRATCH EQU OVL_SCRATCH
 ENDIF
 
 RCV_SIZE       EQU 73
@@ -35,7 +36,6 @@ ASSERT 2 * RCV_SIZE < 160
 RCV_PATH       EQU RCV_TMP
 RCV_PATH2      EQU RCV_TMP + 24
 XFS_ENOENT     EQU 2
-XFS_EIO        EQU 3
 XFS_ERR_EOF    EQU 0x21
 
 ; Flags byte (offset 70). Written by the RECOVERY capture entry.
@@ -45,7 +45,7 @@ RCV_F_HOST     EQU 0x04        ; writer was the session host
 RCV_F_BLACK    EQU 0x08        ; writer played black
 RCV_F_PLAYED   EQU 0x10        ; snapshot ply is not zero
 
-RECOVERY_CTX        EQU 0x5fe0
+RECOVERY_CTX        EQU OVL_CONTEXT
 RECOVERY_CTX_BUF    EQU RECOVERY_CTX + 2
 RECOVERY_CTX_RESULT EQU RECOVERY_CTX + 4
 RECOVERY_CTX_LINK   EQU RECOVERY_CTX + 6

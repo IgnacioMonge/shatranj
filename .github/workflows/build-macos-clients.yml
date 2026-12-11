@@ -53,8 +53,9 @@ jobs:
           test -f "$app_dir/Shatranj.app/Contents/Resources/LICENSE"
           test -f "$app_dir/Shatranj.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
           test -f "$app_dir/Shatranj.app/Contents/Resources/licenses/LICENSE.lichess-AGPL-3.0.txt"
-          test -f "$app_dir/Shatranj.app/Contents/Resources/assets/pc-client/manual/manual.en.md"
-          test -f "$app_dir/Shatranj.app/Contents/Resources/assets/pc-client/manual/manual.es.md"
+          for language in en es fr de zh-CN ja; do
+            test -f "$app_dir/Shatranj.app/Contents/Resources/assets/pc-client/manual/manual.$language.md"
+          done
           test -f "$app_dir/Shatranj.app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
           mkdir -p release/Qt
           ditto -c -k --sequesterRsrc --keepParent "$app_dir/Shatranj.app" "$archive"

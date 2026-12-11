@@ -56,6 +56,7 @@ PreferencesDialog::PreferencesDialog(const ClientPreferences &prefs, bool sessio
 
     auto *buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Help, this);
+    ok_ = buttons->button(QDialogButtonBox::Ok);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::helpRequested, this, [this]() {
@@ -126,9 +127,13 @@ QWidget *PreferencesDialog::buildBoardTab(const ClientPreferences &prefs)
     hints_ = new QCheckBox(QStringLiteral("Highlight legal moves"), page);
     hints_->setChecked(prefs.showHints);
 
+    view3d_ = new QCheckBox(QStringLiteral("3D board"), page);
+    view3d_->setChecked(prefs.view3d);
+
     form->addRow(QStringLiteral("Chessboard"), board_);
     form->addRow(QStringLiteral("Piece set"), pieces_);
     form->addRow(QStringLiteral("Hints"), hints_);
+    form->addRow(QStringLiteral("View"), view3d_);
     return page;
 }
 
@@ -166,7 +171,8 @@ QWidget *PreferencesDialog::buildEngineTab(const ClientPreferences &prefs)
 
     enginePath_ = QFileInfo::exists(prefs.enginePath) ? prefs.enginePath
                                                       : EngineInstaller::installedBinary();
-    engineName_ = enginePath_.isEmpty() ? QString() : EnginePlayer::probeName(enginePath_);
+    engineName_.clear();
+    probing_ = !enginePath_.isEmpty();
 
     engineStatus_ = new QLabel(page);
     engineStatus_->setWordWrap(true);
@@ -226,6 +232,13 @@ QWidget *PreferencesDialog::buildEngineTab(const ClientPreferences &prefs)
     });
     layout->addWidget(help);
     layout->addStretch(1);
+    if (probing_) {
+        EnginePlayer::probeNameAsync(enginePath_, this, [this](const QString &name) {
+            probing_ = false;
+            engineName_ = name;
+            refreshEngine();
+        });
+    }
     return page;
 }
 
@@ -233,7 +246,8 @@ void PreferencesDialog::refreshEngine(const QString &message)
 {
     const bool installed = !enginePath_.isEmpty() && QFileInfo::exists(enginePath_);
     const bool managed = EngineInstaller::isManaged(enginePath_);
-    QString status = installed
+    QString status = probing_ ? QStringLiteral("Checking Stockfish...")
+        : installed
         ? QStringLiteral("%1 is installed.").arg(engineName_.isEmpty()
                                                      ? QStringLiteral("Stockfish")
                                                      : engineName_)
@@ -243,15 +257,16 @@ void PreferencesDialog::refreshEngine(const QString &message)
     }
     engineStatus_->setText(status);
     progress_->setVisible(busy_);
+    if (ok_) ok_->setEnabled(!adopting_);
 
     const bool editable = !sessionLocked_ && !busy_;
     install_->setText(installed && managed ? QStringLiteral("Update to latest")
                                            : QStringLiteral("Install latest"));
     uninstall_->setText(installed && !managed ? QStringLiteral("Forget")
                                               : QStringLiteral("Uninstall"));
-    install_->setEnabled(editable);
-    uninstall_->setEnabled(editable && installed);
-    locate_->setEnabled(editable);
+    install_->setEnabled(editable && !probing_);
+    uninstall_->setEnabled(editable && !probing_ && installed);
+    locate_->setEnabled(editable && !probing_);
     if (!installed) {
         shown_->setChecked(false);
     }
@@ -304,15 +319,22 @@ void PreferencesDialog::locateEngine()
 
 void PreferencesDialog::adoptEngine(const QString &path)
 {
-    const QString name = EnginePlayer::probeName(path);
-    if (!name.startsWith(QStringLiteral("Stockfish"), Qt::CaseInsensitive)) {
-        refreshEngine(QStringLiteral("That program is not a Stockfish engine."));
-        return;
-    }
-    enginePath_ = path;
-    engineName_ = name;
-    shown_->setChecked(true);
-    refreshEngine(QStringLiteral("Ready."));
+    probing_ = true;
+    adopting_ = true;
+    refreshEngine();
+    // Closing the dialog drops the answer; the probe still ends within 5 s.
+    EnginePlayer::probeNameAsync(path, this, [this, path](const QString &name) {
+        probing_ = false;
+        adopting_ = false;
+        if (!name.startsWith(QStringLiteral("Stockfish"), Qt::CaseInsensitive)) {
+            refreshEngine(QStringLiteral("That program is not a Stockfish engine."));
+            return;
+        }
+        enginePath_ = path;
+        engineName_ = name;
+        shown_->setChecked(true);
+        refreshEngine(QStringLiteral("Ready."));
+    });
 }
 
 ClientPreferences PreferencesDialog::preferences() const
@@ -321,6 +343,7 @@ ClientPreferences PreferencesDialog::preferences() const
     prefs.boardTexture = board_->currentData().toString();
     prefs.pieceSet = pieces_->currentData().toString();
     prefs.showHints = hints_->isChecked();
+    prefs.view3d = view3d_->isChecked();
     prefs.playerName = Preferences::userName(name_->text());
     prefs.enginePath = enginePath_;
     prefs.engineShown = shown_->isChecked() && !enginePath_.isEmpty();
@@ -343,4 +366,20 @@ void PreferencesDialog::keyPressEvent(QKeyEvent *event)
         return;
     }
     QDialog::keyPressEvent(event);
+}
+
+void PreferencesDialog::done(int result)
+{
+    if (busy_) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Stop download"),
+            QStringLiteral("Stop the Stockfish download?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+        installer_.cancel();
+    }
+    if (result == QDialog::Accepted && adopting_) return;
+    QDialog::done(result);
 }

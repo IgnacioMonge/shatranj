@@ -1,9 +1,11 @@
 SECTION code_user
 
+PUBLIC _board_review_notes_ovl_entry
 PUBLIC _board_apply_ovl_entry
 PUBLIC _board_snapshot_save_ovl_entry
 PUBLIC _board_snapshot_restore_ovl_entry
 PUBLIC _board_undo_restore_ovl_entry
+EXTERN _review_notes_ovl
 EXTERN _board_apply_trusted_ovl
 EXTERN _board_snapshot_restore_ovl
 EXTERN _board_undo_restore_ovl
@@ -13,11 +15,12 @@ EXTERN _ep_square
 
 NETCHESSZX_CHESS_BOARD EQU 0x5f60
 
-    DEFB 4
+    DEFB 5
     DW _board_apply_ovl_entry
     DW _board_snapshot_save_ovl_entry
     DW _board_snapshot_restore_ovl_entry
     DW _board_undo_restore_ovl_entry
+    DW _board_review_notes_ovl_entry
 
 DEFC _board_apply_ovl_entry = _board_apply_trusted_ovl
 
@@ -45,3 +48,5 @@ _board_snapshot_save_ovl_entry:
 DEFC _board_snapshot_restore_ovl_entry = _board_snapshot_restore_ovl
 
 DEFC _board_undo_restore_ovl_entry = _board_undo_restore_ovl
+
+DEFC _board_review_notes_ovl_entry = _review_notes_ovl

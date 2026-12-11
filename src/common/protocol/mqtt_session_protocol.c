@@ -1,5 +1,17 @@
 #include "common/protocol/mqtt_session_protocol.h"
 
+/* Classic firmware: session/event.c runs parse_join and parse_side in its
+   MQTT presence Z80 (same guard). */
+#ifndef MQTT_PRESENCE_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_NEXT) && \
+    !defined(NETCHESSZX_SPECTRANEXT)
+#define MQTT_PRESENCE_ASM 1
+#else
+#define MQTT_PRESENCE_ASM 0
+#endif
+#endif
+
 #ifndef NETCHESSZX_SDCC_IY
 const char *netchess_mqtt_session_parse_u16_token(const char *p, uint16_t *out)
 {
@@ -37,8 +49,8 @@ uint8_t netchess_mqtt_session_color_value(char color, uint8_t *out)
     return 0u;
 }
 
-/* Non-zero session id that ends the payload. */
-static uint8_t parse_sid_end(const char *p, uint16_t *session_id)
+/* Non-zero session id that ends the payload (MQTT_CONNECT reuses it). */
+uint8_t netchess_mqtt_session_parse_sid_end(const char *p, uint16_t *session_id)
 {
     p = netchess_mqtt_session_parse_u16_token(p, session_id);
     return (uint8_t)(p != 0 && *session_id != 0u && *p == '\0');
@@ -57,18 +69,23 @@ uint8_t netchess_mqtt_session_parse_host(const char *payload,
     if (payload[3u] != ' ') {
         return 0u;
     }
-    return parse_sid_end(payload + 4u, session_id);
+    return netchess_mqtt_session_parse_sid_end(payload + 4u, session_id);
 }
 
+#if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+      defined(NETCHESSZX_NEXT)) && !MQTT_PRESENCE_ASM
 uint8_t netchess_mqtt_session_parse_join(const char *payload,
                                          uint16_t *session_id)
 {
     if (payload[0] != 'J' || payload[1] != ' ') {
         return 0u;
     }
-    return parse_sid_end(payload + 2u, session_id);
+    return netchess_mqtt_session_parse_sid_end(payload + 2u, session_id);
 }
+#endif
 
+#if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+      defined(NETCHESSZX_NEXT)) && !MQTT_PRESENCE_ASM
 uint8_t netchess_mqtt_session_parse_side(const char *payload,
                                          char verb,
                                          char *side,
@@ -90,9 +107,10 @@ uint8_t netchess_mqtt_session_parse_side(const char *payload,
     if (payload[3u] != ' ') {
         return 0u;
     }
-    if (!parse_sid_end(payload + 4u, session_id)) {
+    if (!netchess_mqtt_session_parse_sid_end(payload + 4u, session_id)) {
         return 0u;
     }
     *has_session_id = 1u;
     return 1u;
 }
+#endif

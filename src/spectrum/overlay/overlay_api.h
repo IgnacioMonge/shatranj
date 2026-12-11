@@ -4,7 +4,9 @@
 #include <stdint.h>
 #include "spectrum/overlay/overlay_context.h"
 #include "spectrum/ui/info_panel.h"
+#include "spectrum/ui/menu.h"
 #include "spectrum/render_status.h"
+#include "spectrum/board3d_caps.h"
 
 #if !defined(NETCHESSZX_HOST_TEST) && \
     (!defined(__SDCC) || !defined(NETCHESSZX_SDCC_IY))
@@ -17,12 +19,6 @@
 #else
 #define NETCHESSZX_CALLEE
 #endif
-#endif
-
-#ifdef NETCHESSZX_NEXT_BANKING
-#define SPECTRUM_OVL_BLOCK_SIZE 8192u
-#else
-#define SPECTRUM_OVL_BLOCK_SIZE 2048u
 #endif
 
 extern uint8_t overlay_code_slot[];
@@ -44,7 +40,6 @@ char *spectrum_append_text(char *dst, const char *src) NETCHESSZX_CALLEE;
 char *spectrum_append_u16(char *dst, uint16_t value) NETCHESSZX_CALLEE;
 
 void spectrum_gui_set_status(const char *text) __z88dk_fastcall;
-void spectrum_gui_set_status_error(const char *text) __z88dk_fastcall;
 void spectrum_gui_draw_status(void);
 void spectrum_gui_set_connected(uint8_t connected) __z88dk_fastcall;
 void spectrum_gui_notify(const char *text, uint8_t is_error);
@@ -56,6 +51,11 @@ void spectrum_gui_prepare_move(const char *move) __z88dk_fastcall;
 void spectrum_gui_apply_move(const char *move) __z88dk_fastcall;
 void spectrum_gui_set_input(const char *text) __z88dk_fastcall;
 void spectrum_gui_redraw_board_squares(void);
+void spectrum_gui_toggle_board_view(void);
+void spectrum_gui_restore_board_area(void);
+#ifdef NETCHESSZX_BOARD_3D
+void spectrum_next_3d_toggle(void);
+#endif
 void spectrum_gui_redraw_square(uint8_t row, uint8_t col);
 void spectrum_board_view_redraw_square(uint8_t row, uint8_t col);
 extern uint8_t spectrum_board_view_flipped;
@@ -82,7 +82,6 @@ void spectrum_net_start_uart(void);
 void spectrum_net_background_drain(void);
 const char *spectrum_board_cells(void);
 char spectrum_board_cell(uint8_t row, uint8_t col);
-uint8_t spectrum_board_apply_trusted_move(const char *move) __z88dk_fastcall;
 
 uint8_t spectrum_net_runtime_clock_ready(void);
 void spectrum_net_runtime_set_clock(uint8_t hour,

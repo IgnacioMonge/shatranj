@@ -5,12 +5,12 @@
 
 #include <QWidget>
 
+class QComboBox;
 class QListWidget;
-class QRadioButton;
 class QTextBrowser;
 
 // Non-modal manual viewer in the main window's style: banner, a card with the
-// heading index and the Markdown text, ES/EN defaulting to the system language.
+// heading index and the Markdown text, defaulting to a supported system language.
 class HelpWindow final : public QWidget {
 public:
     explicit HelpWindow(QWidget *parent = nullptr);
@@ -23,8 +23,7 @@ private:
 
     QListWidget *index_ = nullptr;
     QTextBrowser *text_ = nullptr;
-    QRadioButton *spanish_ = nullptr;
-    QRadioButton *english_ = nullptr;
+    QComboBox *language_ = nullptr;
     QString markdown_;
 };
 

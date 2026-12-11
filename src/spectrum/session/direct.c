@@ -10,6 +10,18 @@
 #error "direct white owner values must match Shatranj color values"
 #endif
 
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+/* DIRECT applies the HELLO / GAME START side (direct_handshake_ovl.c). */
+uint8_t netchesszx_session_direct_apply_start_side(const char *payload)
+{
+    return netchesszx_session_direct_handshake(payload, 1u);
+}
+
+uint8_t netchesszx_session_direct_apply_hello(const char *payload)
+{
+    return netchesszx_session_direct_handshake(payload, 0u);
+}
+#else
 static uint8_t direct_apply_white_owner(uint8_t white_owner)
 {
     if (white_owner > NETCHESS_DIRECT_WHITE_OWNER_GUEST) {
@@ -53,12 +65,22 @@ uint8_t netchesszx_session_direct_apply_hello(const char *payload)
     }
     return direct_apply_white_owner(white_owner);
 }
+#endif
 
 uint8_t netchesszx_session_direct_send_hello(void)
 {
     if (netchesszx_transport_is_mqtt()) {
         return 1u;
     }
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+    return spectrum_link_send_text(
+        netchesszx_session_is_host()
+            ? netchesszx_session_direct_role_line(
+                  netchess_direct_host_hello_prefix,
+                  netchesszx_local_is_white())
+            : netchess_direct_hello_guest);
+#else
     return spectrum_link_send_text(netchess_direct_hello(
         netchesszx_session_is_host(), netchesszx_local_is_white()));
+#endif
 }

@@ -1,16 +1,18 @@
 _spectrum_render_board:
     ld (board_ptr), hl
     call clear_screen
+IFNDEF NETCHESSZX_CLASSIC_BOOT
     call draw_banner
+ENDIF
     call draw_banner_separator
-    call restore_board_frame_attrs
-    call draw_board_coords
     ; clear_screen already blanked every Classic board bitmap byte.
-    call draw_board_clean
-    jp draw_board_frame
+    jr render_board_clean_tail
 
 _spectrum_render_board_area:
     ld (board_ptr), hl
+IFDEF NETCHESSZX_ULA_3D
+    call c3d_board_hook
+ENDIF
     call clear_board_coords
     call restore_board_frame_attrs
     call draw_board_coords
@@ -24,6 +26,10 @@ _spectrum_render_board_area:
 _spectrum_restore_game_center:
     ld (board_ptr), hl
     call restore_game_center_canvas
+render_board_clean_tail:
+IFDEF NETCHESSZX_ULA_3D
+    call c3d_board_hook
+ENDIF
     call restore_board_frame_attrs
     call draw_board_coords
     call draw_board_clean
@@ -33,44 +39,31 @@ restore_game_center_canvas:
     ld a, NETCHESSZX_GAME_BOARD_TOP_ROW - 2
 rgcc_row:
     push af
-    call clear_full_row_pixels
-    pop af
-    push af
     ld c, 0
-    call fill_attr_line
+    call clear_text_row
     pop af
     inc a
     cp NETCHESSZX_GAME_BOARD_TOP_ROW + 17
     jr c, rgcc_row
     ret
 
-; A=row. Zero 32 bytes on each of the 8 scanlines. Same fill as fill_attr_line.
-clear_full_row_pixels:
-    call compute_screen_base
-    ld b, 8
-cfrp_scan:
-    push bc
-    push hl
-    xor a
-    ld (hl), a
-    ld d, h
-    ld e, l
-    inc de
-    ld bc, 31
-    ldir
-    pop hl
-    inc h
-    pop bc
-    djnz cfrp_scan
-    ret
-
 _spectrum_render_board_coords:
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, c3d_change
+ENDIF
     call clear_board_coords
     call restore_board_frame_attrs
     call draw_board_coords
     jp draw_board_frame
 
 _spectrum_render_board_coord_mark:
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, c3d_mark_coord
+ENDIF
     ld a, (hl)
     ld (board_row), a
     inc hl

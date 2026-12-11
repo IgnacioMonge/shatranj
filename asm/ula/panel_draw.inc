@@ -1,8 +1,43 @@
 INCLUDE "asm/app/player_name_layout.inc"
 
+; Classic paints the banner once from the boot capsule. The Next extension
+; also receives the outer Classic assembler flags.
+IFDEF NETCHESSZX_CLASSIC_BOOT
+IFNDEF NETCHESSZX_NEXT
+DEFC panel_banner_at_boot = 1
+ENDIF
+ENDIF
+
 clear_screen:
     xor a
     out (0xfe), a
+IFDEF panel_banner_at_boot
+    ; The boot capsule painted the banner (rows 0-1) once: clear rows 2-23.
+    ; Rows 0-1 are bytes 0x00-0x3F of each of the first third's 8 scanlines.
+    ld hl, SCREEN_BASE + 0x40
+cs_first_third:
+    ld (hl), a
+    inc l
+    jr nz, cs_first_third
+    ld l, 0x40
+    inc h
+    bit 3, h
+    jr z, cs_first_third
+    ld l, a
+    ld d, h
+    ld e, 1
+    ld bc, 4095
+    ld (hl), a
+    ldir
+
+    ld hl, ATTR_BASE + 64
+    ld de, ATTR_BASE + 65
+    ld a, ATTR_TEXT
+    ld (hl), a
+    ld bc, 703
+    ldir
+    ret
+ELSE
 
     ld hl, SCREEN_BASE
     ld de, SCREEN_BASE + 1
@@ -18,32 +53,11 @@ clear_screen:
     ld bc, 767
     ldir
     ret
+ENDIF
 
-draw_banner:
-    xor a
-    ld c, ATTR_BANNER_TOP
-    call fill_attr_line
-    ld a, 1
-    ld c, ATTR_BANNER_BOT
-    call fill_attr_line
-
-    ld hl, title_msg
-    call draw_scaled_text
-
-    call draw_banner_info
-    jp draw_badge
-
-draw_banner_info:
-    ld a, ATTR_TEXT
-    ld (current_attr), a
-    ld hl, version_banner_msg
-    ld b, 4
-    ld c, NETCHESSZX_BANNER_INFO_COL
-    call draw_ikkle_text_abs_y
-    ld hl, banner_info_top_msg
-    ld b, 10
-    ld c, NETCHESSZX_BANNER_INFO_COL
-    jp draw_ikkle_text_abs_y
+IFNDEF panel_banner_at_boot
+INCLUDE "asm/ula/banner.inc"
+ENDIF
 
 draw_menu:
     ld (mark_mode), a
@@ -53,25 +67,69 @@ draw_menu:
     ld a, ATTR_STATUS
     ld (current_attr), a
     call clear_menu_pixels
-    ld hl, tab_label_file
+    ld hl, (taboption_menu_ptr)
+    ld b, (hl)
+    inc hl
+    ld a, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, a
     ld c, NETCHESSZX_MENU_FILE_TEXT_COL
 dm_tab_loop:
+    push bc
     call draw_tab_text_at
-    ld a, (tmp_col)
-    cp NETCHESSZX_MENU_TEXT_END_COL
-    jr z, dm_tabs_done
+    pop bc
     inc hl
+    ld a, (tmp_col)
     inc a
     ld c, a
-    jr dm_tab_loop
+    djnz dm_tab_loop
 dm_tabs_done:
     ld a, (mark_mode)
     dec a
-    cp NETCHESSZX_TABOPTION_COUNT
-    jr c, dm_focus_ok
+    call taboption_find_tab
+    jr c, dmc_found
     xor a
-dm_focus_ok:
-    jr draw_menu_cursor
+draw_menu_cursor:
+    call taboption_find_tab
+    ret nc
+dmc_found:
+    dec c
+    srl c
+    ld d, 0x01
+    jr c, dmc_even_col
+    ld d, 0x1f
+    dec b
+dmc_even_col:
+    srl b
+    sbc a, a
+    and 0x78
+    or 0x80
+    ld e, a
+    set 6, c
+    ld h, (ula_screen_menu >> 8) + 1
+dmc_scan_loop:
+    ld l, c
+    ld a, (hl)
+    xor d
+    ld (hl), a
+    inc l
+    push bc
+dmc_mid_loop:
+    ld a, (hl)
+    cpl
+    ld (hl), a
+    inc l
+    djnz dmc_mid_loop
+    pop bc
+    ld a, (hl)
+    xor e
+    ld (hl), a
+    inc h
+    ld a, h
+    cp (ula_screen_menu >> 8) + 7
+    jr nz, dmc_scan_loop
+    ret
 
 draw_menu_partial:
     ld (mark_mode), a
@@ -111,56 +169,6 @@ cmp_px_loop:
     jr nz, cmp_scan_loop
     ret
 
-draw_menu_cursor:
-    cp NETCHESSZX_TABOPTION_COUNT
-    ret nc
-    add a, a
-    add a, a
-    ld e, a
-    ld d, 0
-    ld hl, menu_cursor_masks
-    add hl, de
-    ld a, (hl)
-    ld (tmp_col), a
-    inc hl
-    ld a, (hl)
-    ld (piece_scan), a
-    inc hl
-    ld a, (hl)
-    ld (tmp_char), a
-    inc hl
-    ld a, (hl)
-    ld (tmp_scan), a
-    ld hl, ula_screen_menu
-    inc h
-    ld c, l
-    ld b, 6
-dmc_scan_loop:
-    push bc
-    ld l, c
-    ld a, (tmp_col)
-    add a, l
-    ld l, a
-    ld a, (piece_scan)
-    xor (hl)
-    ld (hl), a
-    inc l
-    ld a, (tmp_char)
-    ld b, a
-dmc_mid_loop:
-    ld a, (hl)
-    cpl
-    ld (hl), a
-    inc l
-    djnz dmc_mid_loop
-    ld a, (tmp_scan)
-    xor (hl)
-    ld (hl), a
-    pop bc
-    inc h
-    djnz dmc_scan_loop
-    ret
-
 draw_tab_text_at:
     ld a, NETCHESSZX_MENU_ROW
     ld (tmp_row), a
@@ -187,14 +195,21 @@ hm_right_attr:
     djnz hm_right_attr
     jp draw_banner_separator
 
-draw_static_panels:
-    call draw_moves_header
-
+draw_game_panel_title:
+    jr nz,draw_review_title
     call draw_ikkle_inline
     DEFB NETCHESSZX_INFO_CHAT_TITLE_ROW, NETCHESSZX_INFO_TEXT_COL, ATTR_CHAT_TITLE
     DEFW chat_msg
+    jr draw_game_panel_rule
+draw_review_title:
+    call draw_ikkle_inline
+    DEFB NETCHESSZX_INFO_CHAT_TITLE_ROW, NETCHESSZX_INFO_TEXT_COL, ATTR_CHAT_TITLE
+    DEFW review_info_title
+draw_game_panel_rule:
     ld a, NETCHESSZX_INFO_CHAT_HLINE_ROW
     jp draw_right_hline_full_left
+review_info_title:
+    DEFB "INFO",0
 
 draw_moves_header:
     ld de, ula_screen_info_header + NETCHESSZX_INFO_PANEL_COL

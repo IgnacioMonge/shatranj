@@ -516,6 +516,178 @@ static const DirectParityObservation move_local_ack_expected[] = {
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
+static const uint8_t local_move_busy_nack[] = "NACK 1 BUSY";
+
+static const DirectParityStep move_local_busy_retry_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
+      (uint8_t)(sizeof(local_move) - 1u), 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { local_move_busy_nack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_busy_nack) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { local_move_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_ack) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation move_local_busy_retry_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u,
+      "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
+      "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
+      "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "d2d4" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_MOVE, 2u, DIRECT_PARITY_RESULT_ACCEPTED, "d4" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
+#define DIRECT_MOVE_BUSY_STEP \
+    { local_move_busy_nack, DIRECT_PARITY_IN_RX, 1u, \
+      (uint8_t)(sizeof(local_move_busy_nack) - 1u), 0u, 0u, 0u }, \
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u }
+
+static const DirectParityStep move_local_busy_sustained_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
+      (uint8_t)(sizeof(local_move) - 1u), 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    DIRECT_MOVE_BUSY_STEP,
+    { local_move_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_ack) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+#undef DIRECT_MOVE_BUSY_STEP
+
+#define DIRECT_MOVE_OBS_SEND \
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u, "MOVE 1 d2d4" }
+
+static const DirectParityObservation move_local_busy_sustained_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u,
+      "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "d2d4" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_MOVE, 2u, DIRECT_PARITY_RESULT_ACCEPTED, "d4" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
+static const DirectParityStep move_local_retry_limit_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
+      (uint8_t)(sizeof(local_move) - 1u), 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 125u, 0u, 0u }
+};
+
+static const DirectParityObservation move_local_retry_limit_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u,
+      "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    DIRECT_MOVE_OBS_SEND,
+    { DIRECT_PARITY_OBS_CLOSE, 1u, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
+#undef DIRECT_MOVE_OBS_SEND
+
+static const uint8_t local_move_busyx_nack[] = "NACK 1 BUSYX";
+
+static const DirectParityStep move_local_nack_busyx_rejected_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
+      (uint8_t)(sizeof(local_move) - 1u), 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { local_move_busyx_nack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_busyx_nack) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation move_local_nack_busyx_rejected_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u,
+      "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
+      "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_MOVE, 12u, DIRECT_PARITY_RESULT_REJECTED, "NACK 1 BUSYX" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
 static const uint8_t local_move_stale_nack[] = "NACK 2 STALE";
 static const uint8_t local_move_stale_ack[] = "ACK 2 d4";
 
@@ -2097,6 +2269,61 @@ static const DirectParityObservation takeback_unconfirmed_continue_expected[] = 
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
+static const uint8_t late_takeback_nack[] = "NACK 1";
+static const DirectParityStep takeback_cancel_late_nack_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { local_move, DIRECT_PARITY_IN_LOCAL, 1u, 4u, 0u, DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { local_move_ack, DIRECT_PARITY_IN_RX, 1u, 8u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 1u, DIRECT_PARITY_REQUEST_TAKEBACK, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { cancel_ack_ping, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(cancel_ack_ping) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { cancel_ack_ping, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(cancel_ack_ping) - 1u), 0u, 0u, 0u },
+    CANCEL_WAIT_KEEPALIVE_5,
+    /* Cross 60 s at both frame rates despite reply-period rounding. */
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 260u, 0u, 0u },
+    /* The peer's NACK answers CANCEL TAKEBACK; a duplicate is inert. */
+    { late_takeback_nack, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { late_takeback_nack, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation takeback_cancel_late_nack_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u,
+      "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u,
+      "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u, "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE, DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "d2d4" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE, DIRECT_PARITY_REQUEST_MOVE, 2u, DIRECT_PARITY_RESULT_ACCEPTED, "d4" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 17u, 0u, "CANCEL TAKEBACK 1" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE, DIRECT_PARITY_REQUEST_TAKEBACK, 0u, DIRECT_PARITY_RESULT_CANCELLED, "" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE, DIRECT_PARITY_REQUEST_TAKEBACK, 6u, DIRECT_PARITY_RESULT_CANCELLED, "NACK 1" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
 static const DirectParityStep cancel_remote_draw_steps[] = {
     { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
     { guest_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
@@ -2260,6 +2487,130 @@ static const DirectParityObservation liveness_host_loss_expected[] = {
 static const uint8_t ping_payload[] = "PING";
 static const uint8_t ack_ping_payload[] = "ACK PING";
 
+static const DirectParityStep restore_rx_resign_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { guest_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(guest_smoke_hello) - 1u), 0u, 0u, 0u },
+    { remote_start, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(remote_start) - 1u), 0u, 0u, 0u },
+    { restore_rq, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_DECISION, 1u, 0u, 0u,
+      DIRECT_PARITY_DECISION_ACCEPT, 0u },
+    { restore_rs00, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { restore_rs01_active, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { restore_rs00, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { restore_ra, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { restore_rn, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { restore_ry, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { restore_move, DIRECT_PARITY_IN_LOCAL, 1u, 4u, 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { ping_payload, DIRECT_PARITY_IN_RX, 1u, 4u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation restore_rx_resign_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 18u, 0u, "HELLO DIRECT GUEST" },
+    { DIRECT_PARITY_OBS_SIDE, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_COLOR_BLACK, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 18u, 0u, "HELLO DIRECT GUEST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 14u, 0u, "ACK GAME START" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_DECISION, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_RESTORE, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RY" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_CONTROL, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_RESIGN, 0u, DIRECT_PARITY_RESULT_ACCEPTED, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK PING" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
+static const DirectParityStep restore_tx_resign_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
+    { start_host_request, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 0u,
+      DIRECT_PARITY_REQUEST_START, 0u },
+    { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
+    { restore_active_2, DIRECT_PARITY_IN_LOCAL, 1u, 60u, 2u,
+      DIRECT_PARITY_REQUEST_RESTORE, DIRECT_PARITY_PHASE_ACTIVE },
+    { restore_ry, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { restore_ra, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { restore_ry, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { restore_rn, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { restore_rs01_active, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { restore_move, DIRECT_PARITY_IN_LOCAL, 1u, 4u, 0u,
+      DIRECT_PARITY_REQUEST_MOVE, 0u },
+    { ping_payload, DIRECT_PARITY_IN_RX, 1u, 4u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation restore_tx_resign_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u, "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 28u, 0u, "HELLO DIRECT HOST WHITE=HOST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 21u, 0u, "GAME START WHITE=HOST" },
+    { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RQ" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 35u, 0u,
+      "RS00 uazam4iIiIgAAAAAAAAAAAAAAAAAAA" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 35u, 0u,
+      "RS01 AAEREREUI1YyR8_wIAAQEAAAAAOwF2" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_CONTROL, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_RESIGN, 0u, DIRECT_PARITY_RESULT_ACCEPTED, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK PING" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
+static const DirectParityStep restore_ready_resign_steps[] = {
+    { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
+    { guest_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(guest_smoke_hello) - 1u), 0u, 0u, 0u },
+    { restore_rq, DIRECT_PARITY_IN_RX, 1u, 2u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_DECISION, 1u, 0u, 0u,
+      DIRECT_PARITY_DECISION_ACCEPT, 0u },
+    { restore_rs00, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { resign_payload, DIRECT_PARITY_IN_RX, 1u, 6u, 0u, 0u, 0u },
+    { restore_rs01_ready, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { restore_phase_ready, DIRECT_PARITY_IN_DOMAIN, 1u, 1u, 0u,
+      DIRECT_PARITY_RESULT_ACCEPTED, 0u },
+    { restore_rs01_ready, DIRECT_PARITY_IN_RX, 1u, 35u, 0u, 0u, 0u },
+    { ping_payload, DIRECT_PARITY_IN_RX, 1u, 4u, 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
+};
+
+static const DirectParityObservation restore_ready_resign_expected[] = {
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 18u, 0u, "HELLO DIRECT GUEST" },
+    { DIRECT_PARITY_OBS_SIDE, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_COLOR_BLACK, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 18u, 0u, "HELLO DIRECT GUEST" },
+    { DIRECT_PARITY_OBS_READY, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_DECISION, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_RESTORE, 0u, 0u, "" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RY" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK RESIGN" },
+    { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_GAME_RESTORE, 1u, 0u, "R" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RA" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 2u, 0u, "RA" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK PING" },
+    { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
+};
+
 static const DirectParityStep ping_send_fail_steps[] = {
     { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
     { guest_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
@@ -2400,6 +2751,17 @@ const DirectParityScenario direct_parity_scenarios[] = {
                     DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("move-local-stale-results", move_local_stale_results_steps, move_local_ack_expected,
                     DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("move-local-busy-retry", move_local_busy_retry_steps, move_local_busy_retry_expected,
+                    DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("move-local-busy-sustained", move_local_busy_sustained_steps,
+                    move_local_busy_sustained_expected,
+                    DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("move-local-retry-limit", move_local_retry_limit_steps,
+                    move_local_retry_limit_expected,
+                    DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("move-local-nack-busyx-rejected", move_local_nack_busyx_rejected_steps,
+                    move_local_nack_busyx_rejected_expected,
+                    DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("move-remote-duplicate", move_remote_duplicate_steps, move_remote_duplicate_expected,
                     DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("move-ply-sync", move_ply_sync_steps, move_ply_sync_expected,
@@ -2427,6 +2789,12 @@ const DirectParityScenario direct_parity_scenarios[] = {
     DIRECT_SCENARIO("restore-guest-local-active", restore_guest_local_active_steps, restore_guest_local_active_expected,
                     DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("restore-remote-fresh", restore_remote_fresh_steps, restore_remote_fresh_expected,
+                    DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("restore-rx-resign-terminal", restore_rx_resign_steps, restore_rx_resign_expected,
+                    DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("restore-tx-resign-terminal", restore_tx_resign_steps, restore_tx_resign_expected,
+                    DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("restore-ready-resign-preserves", restore_ready_resign_steps, restore_ready_resign_expected,
                     DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("restore-cancel-early", restore_cancel_early_steps, restore_cancel_early_expected,
                     DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
@@ -2469,6 +2837,8 @@ const DirectParityScenario direct_parity_scenarios[] = {
                     DIRECT_PARITY_ROLE_GUEST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("takeback-unconfirmed-continue", takeback_unconfirmed_continue_steps,
                     takeback_unconfirmed_continue_expected, DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
+    DIRECT_SCENARIO("takeback-cancel-late-nack", takeback_cancel_late_nack_steps,
+                    takeback_cancel_late_nack_expected, DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("cancel-local-reset-host", cancel_local_reset_steps, cancel_local_reset_expected,
                     DIRECT_PARITY_ROLE_HOST, DIRECT_PARITY_COLOR_WHITE),
     DIRECT_SCENARIO("cancel-remote-draw-guest", cancel_remote_draw_steps, cancel_remote_draw_expected,

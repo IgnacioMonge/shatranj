@@ -12,8 +12,10 @@ from tools import asm_data, gen_assets, make_about_board
 
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "assets/spectrum/ui_runtime_assets.asm"
+NEXT_UI = ROOT / "assets/next/ui_runtime_assets.asm"
 PIECES = ROOT / "assets/spectrum/chess_pieces_16x16.asm"
 SCREEN = ROOT / "asm/spectrum/screen.asm"
+NEXT_SCREEN = ROOT / "asm/next/screen.asm"
 ABOUT = ROOT / "assets/spectrum/about_board.bin"
 ZX_LOADER = ROOT / "asm/esxdos/overlay_loader.asm"
 NEXT_LOADER = ROOT / "asm/next/overlay_loader_next.asm"
@@ -25,14 +27,15 @@ def asm_equ(path, name, defines=frozenset()):
     return parse_const(path, name, defines)
 
 
-def run_generator(loader, output, *, is_next, is_spectranext=False, version=None, ui_path=None):
+def run_generator(loader, output, *, is_next, is_spectranext=False,
+                  version=None, ui_path=None, screen_path=None):
     if version is None:
         version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
     argv = [
         "gen_assets.py",
-        str(ui_path or (ROOT / "assets/next/ui_runtime_assets.asm" if is_next else UI)),
+        str(ui_path or (NEXT_UI if is_next else UI)),
         str(PIECES),
-        str(ROOT / "asm/next/screen.asm" if is_next else SCREEN),
+        str(screen_path or (NEXT_SCREEN if is_next else SCREEN)),
         str(loader),
         str(ABOUT),
         str(output),
@@ -45,6 +48,58 @@ def run_generator(loader, output, *, is_next, is_spectranext=False, version=None
         argv.append("--spectranext")
     with redirect_stdout(io.StringIO()):
         gen_assets.main(argv)
+
+
+class RuntimeAssetLayoutTests(unittest.TestCase):
+    def test_game_layout_must_fit_and_fill_its_slot(self):
+        cases = ((385, "invalid placement"), (383, "layout must fill all 384 bytes"))
+        for width, message in cases:
+            layout = {"piece_sprites": (("piece_sprites_16x16", width),)}
+            with self.subTest(width=width), patch.dict(gen_assets.CHESS_ASSET_LAYOUT, layout):
+                with self.assertRaisesRegex(SystemExit, f"DAT slot piece_sprites: {message}"):
+                    gen_assets.runtime_asset_offsets(is_next=False)
+
+    def test_game_slots_cannot_overlap_or_extend_past_runtime(self):
+        cases = (
+            ("moves_headings", (719, 12), "DAT slot moves_headings: overlaps another slot"),
+            ("piece_sprites", (889, 385), "DAT slot piece_sprites: outside runtime assets"),
+            ("piece_sprites", (889, 383), "DAT slots must cover the full runtime block"),
+        )
+        for slot, span, message in cases:
+            with self.subTest(span=span), patch.dict(gen_assets.CORE_GAME_SLOTS, {slot: span}):
+                with self.assertRaisesRegex(SystemExit, message):
+                    gen_assets.runtime_asset_offsets(is_next=False)
+
+    def test_misplaced_game_labels_are_rejected(self):
+        source = UI.read_text(encoding="ascii").replace(
+            "moves_white_msg:", "moves_swap:"
+        ).replace(
+            "moves_black_msg:", "moves_white_msg:"
+        ).replace(
+            "moves_swap:", "moves_black_msg:"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            ui, output = (Path(temp) / name for name in ("ui.asm", "bad.dat"))
+            ui.write_text(source, encoding="ascii")
+            with self.assertRaisesRegex(SystemExit, "moves_white_msg offset got 726, expected 720"):
+                run_generator(ZX_LOADER, output, is_next=False, ui_path=ui)
+            self.assertFalse(output.exists())
+
+    def test_next_core_label_cannot_move_with_its_screen_equ(self):
+        source = NEXT_UI.read_text(encoding="ascii").replace(
+            "taboption_game_sub_labels:", '    DEFB "N"\ntaboption_game_sub_labels:'
+        ).replace('DEFB "DISCNRESET', 'DEFB "ISCNRESET')
+        screen_source = NEXT_SCREEN.read_text(encoding="ascii").replace(
+            "taboption_game_sub_labels EQU NETCHESSZX_ASSET_BASE + 797",
+            "taboption_game_sub_labels EQU NETCHESSZX_ASSET_BASE + 798",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            ui, screen, output = (Path(temp) / name for name in ("ui.asm", "screen.asm", "bad.dat"))
+            ui.write_text(source, encoding="ascii")
+            screen.write_text(screen_source, encoding="ascii")
+            with self.assertRaisesRegex(SystemExit, "taboption_game_sub_labels offset got 798, expected 797"):
+                run_generator(NEXT_LOADER, output, is_next=True, ui_path=ui, screen_path=screen)
+            self.assertFalse(output.exists())
 
 
 class AboutStructuralTests(unittest.TestCase):
@@ -171,7 +226,7 @@ class AboutStructuralTests(unittest.TestCase):
         )
 
     def test_runtime_constants_match_payload(self):
-        self.assertEqual(asm_equ(ABOUT_ENTRY, "about_payload_offset"), 2041)
+        self.assertEqual(asm_equ(ABOUT_ENTRY, "about_payload_offset"), 2425)
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_input_size"), 477)
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_directory_bytes"), 26)
         spectranext = frozenset(("NETCHESSZX_SPECTRANEXT",))
@@ -182,8 +237,8 @@ class AboutStructuralTests(unittest.TestCase):
             asm_equ(ABOUT_ENTRY, "about_input_size", spectranext), 448
         )
         self.assertEqual(gen_assets.ZX_EXTRA_PIECE_OFFSET, 1273)
-        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET, 2041)
-        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET + len(self.payload), 4899)
+        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET, 2425)
+        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET + len(self.payload), 5283)
         self.assertEqual(gen_assets.NEXT_EXTRA_PIECE_OFFSET, 1273)
         self.assertEqual(gen_assets.EXPECTED_NEXT_DAT_BYTES, 2041)
         self.assertEqual(gen_assets.parse_loader_about_size(
@@ -214,12 +269,12 @@ class AboutStructuralTests(unittest.TestCase):
             next_dat = next_out.read_bytes()
 
         extras = self.pieces[gen_assets.RUNTIME_PIECE_BYTES :]
-        self.assertEqual(len(zx_dat), 4899)
+        self.assertEqual(len(zx_dat), 5283)
         self.assertEqual(
             zx_dat[
                 gen_assets.ZX_EXTRA_PIECE_OFFSET : gen_assets.ABOUT_PAYLOAD_OFFSET
             ],
-            extras,
+            extras + bytes(gen_assets.MENU_COLD_SLOT),
         )
         self.assertEqual(
             gen_assets.unpack_about_payload(
@@ -293,13 +348,23 @@ class AboutStructuralTests(unittest.TestCase):
         self.assertEqual(
             classic[start:end].rstrip(b"\0"), b"ONLINE CHESS FOR ZX SPECTRUM"
         )
+        # Next keeps its own UI layout (asm/next/screen.asm).
+        next_offsets = gen_assets.parse_screen_asset_equ(
+            (ROOT / "asm/next/screen.asm").read_text(encoding="utf-8")
+        )
+        next_start = next_offsets["banner_info_top_msg"]
         self.assertEqual(
-            next_data[start:end].rstrip(b"\0"), b"ONLINE CHESS FOR SPECTRUM NEXT"
+            next_data[next_start : next_start + gen_assets.BANNER_INFO_SLOT].rstrip(b"\0"),
+            b"ONLINE CHESS FOR SPECTRUM NEXT",
         )
         self.assertEqual(
             spectranext[start:end].rstrip(b"\0"),
             b"ONLINE CHESS FOR SPECTRANEXT",
         )
+        # THEME's MUTE/SOUND label keeps slot 11 on both.
+        labels = gen_assets.EXPECTED_UI_OFFSETS["taboption_game_sub_labels"]
+        for data in (classic, spectranext):
+            self.assertEqual(data[labels + 50 : labels + 70], b"VIEW MUTE HELP ABOUT")
         extras = self.pieces[gen_assets.RUNTIME_PIECE_BYTES :]
         self.assertEqual(len(spectranext), 7513)
         self.assertEqual(
@@ -321,15 +386,21 @@ class AboutStructuralTests(unittest.TestCase):
             self.assertEqual(
                 spectranext[offset : offset + 5], classic[offset : offset + 5]
             )
-        expected = bytearray(classic[:gen_assets.EXPECTED_UI_BYTES])
-        gen_assets.patch_slot(expected, start, gen_assets.BANNER_INFO_SLOT,
+        # Every Classic item at its Next offset, then Next's own patches.
+        classic_offsets = gen_assets.EXPECTED_UI_OFFSETS
+        names = sorted(classic_offsets, key=classic_offsets.get)
+        expected = bytearray(gen_assets.EXPECTED_UI_BYTES)
+        for name, following in zip(names, names[1:]):
+            src, size = classic_offsets[name], classic_offsets[following] - classic_offsets[name]
+            expected[next_offsets[name] : next_offsets[name] + size] = classic[src : src + size]
+        gen_assets.patch_slot(expected, next_start, gen_assets.BANNER_INFO_SLOT,
                               "ONLINE CHESS FOR SPECTRUM NEXT", "banner")
         for name, values in (
             ("board_theme_mark_inks", [2, 2, 1, 0, 0]),
             ("board_theme_light_attrs", [0x78, 0x6f, 0x66, 0x77, 0x37]),
             ("board_theme_dark_attrs", [0x07, 0x4d, 0x20, 0x56, 0x52]),
         ):
-            offset = gen_assets.EXPECTED_UI_OFFSETS[name]
+            offset = next_offsets[name]
             expected[offset:offset + 5] = bytes(values)
         self.assertEqual(next_data[:len(expected)], expected)
 

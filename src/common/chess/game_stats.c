@@ -2,59 +2,45 @@
 
 #include <string.h>
 
-static uint16_t read16(const uint8_t *p)
+static void clear_captures(game_stats_t *stats)
 {
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
-static void write16(uint8_t *p, uint16_t value)
-{
-    p[0] = (uint8_t)value;
-    p[1] = (uint8_t)(value >> 8);
+    memset(stats->bytes + GAME_STATS_CAPTURED, 0, GAME_STATS_CAPTURE_SIZE);
 }
 
 void game_stats_reset(game_stats_t *stats, uint16_t base_ply, uint8_t partial)
 {
-    memset(stats, 0, sizeof(*stats));
-    write16(stats->bytes + GAME_STATS_BASE, base_ply);
-    stats->bytes[GAME_STATS_FLAGS] = partial ? GAME_STATS_PARTIAL : 0u;
+    turn_stats_reset(stats->bytes, base_ply, partial);
+    clear_captures(stats);
 }
 
 uint16_t game_stats_total(const game_stats_t *stats, uint8_t side)
 {
-    return read16(stats->bytes + side * GAME_STATS_SIDE_SIZE);
+    return turn_stats_total(stats->bytes, side);
 }
 
 uint16_t game_stats_longest(const game_stats_t *stats, uint8_t side)
 {
-    return read16(stats->bytes + side * GAME_STATS_SIDE_SIZE + GAME_STATS_LONGEST);
+    return turn_stats_longest(stats->bytes, side);
 }
 
 uint8_t game_stats_at(const game_stats_t *stats, uint8_t side)
 {
-    return stats->bytes[side * GAME_STATS_SIDE_SIZE + GAME_STATS_LONGEST + 2u];
+    return turn_stats_at(stats->bytes, side);
 }
 
 uint16_t game_stats_fastest(const game_stats_t *stats, uint8_t side)
 {
-    return read16(stats->bytes + side * GAME_STATS_SIDE_SIZE + GAME_STATS_FASTEST);
+    return turn_stats_fastest(stats->bytes, side);
 }
 
 uint8_t game_stats_fastest_at(const game_stats_t *stats, uint8_t side)
 {
-    return stats->bytes[side * GAME_STATS_SIDE_SIZE + GAME_STATS_FASTEST + 2u];
+    return turn_stats_fastest_at(stats->bytes, side);
 }
 
 uint16_t game_stats_moves(const game_stats_t *stats, uint16_t ply, uint8_t side)
 {
-    uint16_t base = read16(stats->bytes + GAME_STATS_BASE);
-    uint32_t round = side == 0u ? 1u : 0u;
-
-    if (ply < base) {
-        return 0u;
-    }
-    return (uint16_t)(((uint32_t)ply + round) / 2u -
-                      ((uint32_t)base + round) / 2u);
+    return turn_stats_moves(stats->bytes, ply, side);
 }
 
 uint8_t game_stats_captured(const game_stats_t *stats, uint8_t side, uint8_t type)
@@ -83,60 +69,21 @@ static void capture_change(game_stats_t *stats, uint8_t side, uint8_t type,
                         ((uint8_t)(count + delta) << shift));
 }
 
-/* Extreme (value, AT) pair: an AT of 0 marks the side's first move, which
-   always replaces; ties keep the first occurrence. */
-static void update_extreme(uint8_t *extreme, uint16_t sample, uint16_t ply,
-                           uint8_t fastest)
-{
-    uint16_t current = read16(extreme);
-    uint16_t at = (uint16_t)(((uint32_t)ply + 1u) / 2u);
-
-    if (extreme[2] == 0u ||
-        (fastest ? sample < current : sample > current)) {
-        write16(extreme, sample);
-        extreme[2] = at > GAME_STATS_AT_SATURATED ?
-            (uint8_t)GAME_STATS_AT_SATURATED : (uint8_t)at;
-    }
-}
-
 void game_stats_record(game_stats_t *stats, uint16_t ply,
                        uint32_t seconds, uint8_t captured_type)
 {
-    uint8_t side = (uint8_t)((ply - 1u) & 1u);
-    uint8_t *entry = stats->bytes + side * GAME_STATS_SIDE_SIZE;
-    uint8_t *flags = stats->bytes + GAME_STATS_FLAGS;
-    uint16_t total = read16(entry);
-    uint16_t sample = seconds > 65535u ? 65535u : (uint16_t)seconds;
-
-    memcpy(stats->bytes + GAME_STATS_UNDO, entry, GAME_STATS_SIDE_SIZE);
-    stats->bytes[GAME_STATS_UNDO + GAME_STATS_SIDE_SIZE] = *flags;
-    *flags |= GAME_STATS_UNDO_VALID;
-    if (seconds > (uint32_t)(65535u - total)) {
-        write16(entry, 65535u);
-        *flags |= (uint8_t)(GAME_STATS_TOTAL_LIMIT_WHITE << side);
-    } else {
-        write16(entry, (uint16_t)(total + seconds));
-    }
-    update_extreme(entry + GAME_STATS_LONGEST, sample, ply, 0u);
-    update_extreme(entry + GAME_STATS_FASTEST, sample, ply, 1u);
-    capture_change(stats, side, captured_type, 1);
+    turn_stats_record(stats->bytes, ply, seconds);
+    capture_change(stats, (uint8_t)((ply - 1u) & 1u), captured_type, 1);
 }
 
 void game_stats_takeback(game_stats_t *stats, uint16_t ply_after,
                          uint8_t captured_type)
 {
-    uint8_t side = (uint8_t)(ply_after & 1u);
-
-    if ((stats->bytes[GAME_STATS_FLAGS] & GAME_STATS_UNDO_VALID) == 0u) {
-        game_stats_reset(stats, ply_after, 1u);
-        return;
+    if (turn_stats_takeback(stats->bytes, ply_after)) {
+        capture_change(stats, (uint8_t)(ply_after & 1u), captured_type, -1);
+    } else {
+        clear_captures(stats);
     }
-    memcpy(stats->bytes + side * GAME_STATS_SIDE_SIZE,
-           stats->bytes + GAME_STATS_UNDO, GAME_STATS_SIDE_SIZE);
-    stats->bytes[GAME_STATS_FLAGS] = (uint8_t)(
-        stats->bytes[GAME_STATS_UNDO + GAME_STATS_SIDE_SIZE] &
-        (uint8_t)~GAME_STATS_UNDO_VALID);
-    capture_change(stats, side, captured_type, -1);
 }
 
 uint8_t game_stats_capture_type(char piece)
@@ -153,11 +100,11 @@ uint8_t game_stats_capture_type(char piece)
 
 uint16_t game_stats_material(const game_stats_t *stats, uint8_t side)
 {
-    static const uint8_t value[5] = {1u, 3u, 3u, 5u, 9u};
+    static const uint8_t value[GAME_STATS_CAPTURE_SIZE] = {1u, 3u, 3u, 5u, 9u};
     uint16_t material = 0u;
     uint8_t type;
 
-    for (type = 1u; type <= 5u; ++type) {
+    for (type = 1u; type <= GAME_STATS_CAPTURE_SIZE; ++type) {
         material = (uint16_t)(material + value[type - 1u] *
                               game_stats_captured(stats, side, type));
     }
@@ -172,18 +119,5 @@ int16_t game_stats_balance(const game_stats_t *stats)
 
 uint8_t game_stats_white_share(const game_stats_t *stats)
 {
-    uint32_t sum = (uint32_t)game_stats_total(stats, 0u) +
-                   game_stats_total(stats, 1u);
-    uint16_t white = game_stats_total(stats, 0u);
-
-    if (sum == 0u) {
-        return 255u;
-    }
-    /* Keep white * 100 + sum / 2 inside 16 bits, exactly as the Z80 page. */
-    while (sum >= 640u) {
-        sum >>= 1;
-        white >>= 1;
-    }
-    return (uint8_t)(((uint16_t)(white * 100u) + (uint16_t)(sum / 2u)) /
-                     (uint16_t)sum);
+    return turn_stats_white_share(stats->bytes);
 }

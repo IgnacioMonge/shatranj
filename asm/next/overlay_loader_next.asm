@@ -5,9 +5,9 @@ SECTION code_user
 ; No-graphical Next overlay/assets loader. Same PUBLIC ABI as the esxDOS
 ; loader (asm/esxdos/overlay_loader.asm) but reads overlays, the DAT asset
 ; block and piece sets from a ZX0-compressed .nex bundle.
-; At boot 30 raw 8K pages are expanded into banks 16-30. The immutable
+; At boot 38 raw 8K pages are expanded into banks 16-34. The immutable
 ; 0x7000..0x7fff resident window is then copied into the upper half of each of
-; the eighteen 4K overlay pages; slot 3 selects them directly thereafter.
+; the twenty-six 4K overlay pages; slot 3 selects them directly thereafter.
 ;
 ; Screen is asm/spectrum/screen.asm with NETCHESSZX_NEXT_GFX: board squares,
 ; pieces and move markers are Next hardware sprites. Cold sprite/palette setup
@@ -23,6 +23,7 @@ PUBLIC _spectrum_render_about
 PUBLIC _spectrum_render_game_stats
 PUBLIC _spectrum_render_about_off
 PUBLIC _netchesszx_piece_set_load
+PUBLIC ovl_dat_read
 PUBLIC _spectrum_overlay_loaded_id
 PUBLIC _overlay_code_slot
 PUBLIC _overlay_scratch_base
@@ -31,14 +32,13 @@ PUBLIC ovl_close_overlay_file
 PUBLIC nextreg_read
 PUBLIC nextreg_write
 PUBLIC next_extension_restore
+PUBLIC next_ext_call
 PUBLIC asset_load_size
 PUBLIC asset_set_index
 PUBLIC next_copy_bundle
 
 EXTERN _spectrum_uart_background_pump
-EXTERN next_graphics_bank_init
-EXTERN next_graphics_bank_set
-EXTERN next_graphics_bank_about
+EXTERN next3d_mode
 
 _spectrum_overlay_context EQU 0x5FE0
 _overlay_code_slot EQU 0x6000
@@ -50,18 +50,18 @@ INCLUDE "asm/next/extension_bank_layout.asm"
 asset_load_size       EQU 1273
 about_board_size      EQU 0
 
-; Next MMU banking. Compressed NEX banks 8-11 map as pages 16-23. The raw
-; fifteen-bank bundle is rebuilt into banks 16-30 (pages 32-61).
+; Compressed NEX banks 12-15 map as pages 24-31, clear of the NextZXOS
+; allocator in page 16. Raw banks 16-34 map as pages 32-69.
 next_mmu_slot0        EQU 0x50
 next_mmu_slot1        EQU 0x51
 next_mmu_slot2        EQU 0x52
 next_mmu_slot3        EQU 0x53
-next_compressed_page_base EQU 16
+next_compressed_page_base EQU 24
 next_bundle_page_base EQU 32
 next_overlay_page_base EQU 44
-next_overlay_page_count EQU 18
+next_overlay_page_count EQU 26
 next_bundle_raw_bank_base EQU 16
-next_bundle_page_count EQU 30
+next_bundle_page_count EQU 38
 next_bundle_header_size EQU 8 + (next_bundle_page_count * 2)
 next_bundle_window    EQU 0x0000
 next_boot_scratch_page EQU 11
@@ -74,8 +74,8 @@ ovl_cache_ready:        DEFS 1
 asset_set_index:        DEFS 1
 _spectrum_overlay_loaded_id: DEFS 1
 ovl_load_size:          DEFS 2
+next_saved_mmu0:        DEFS 1  ; slots 0..3 in order: next_expand_bundle loops
 next_saved_mmu1:        DEFS 1
-next_saved_mmu0:        DEFS 1
 next_saved_mmu2:        DEFS 1
 next_saved_mmu3:        DEFS 1
 next_copy_page:         DEFS 1
@@ -127,7 +127,7 @@ _spectrum_assets_load:
     ld de, asset_load_addr
     ld bc, asset_load_size
     call next_copy_bundle_ei
-    ld hl, next_graphics_bank_init
+    ld hl, next_ext_graphics_init
     call next_graphics_bank_call
     pop iy
     pop ix
@@ -148,8 +148,17 @@ _netchesszx_piece_set_load:
     xor a
 npsl_index_ok:
     ld (asset_set_index), a
-    ld hl, next_graphics_bank_set
+    ld hl, next_ext_graphics_set
     jp next_graphics_bank_call
+
+; Read BC bytes from the expanded DAT bundle region at 16-bit offset HL into DE.
+; Returns CF clear (copy cannot fail on Next). Preserves IX/IY.
+ovl_dat_read:
+    push de
+    ld de, next_bundle_dat_offset
+    add hl, de
+    pop de
+    jp next_copy_bundle_ei
 
 _spectrum_assets_fatal:
     di
@@ -193,18 +202,24 @@ _spectrum_render_game_stats:
     ret
 
 _spectrum_render_about:
-    ld hl, next_graphics_bank_about
+    ld hl, next_ext_graphics_about
     call next_graphics_bank_call
+    DEFB 0xed, 0x91, 0x6b, 0
     ld bc, layer2_port
     ld a, 2
     out (c), a
     ret
 
-; Hide the About Layer 2 screen (called when the board UI is restored).
+; Keep ABOUT visible in 3D until the next board commit replaces it.
+; The 2D path disables Layer 2 and exposes the ULA board immediately.
 _spectrum_render_about_off:
+    ld a, (next3d_mode)
+    or a
+    ret nz
     ld bc, layer2_port
     xor a
     out (c), a
+    DEFB 0xed, 0x91, 0x6b, 0xe1
     ret
 
 assets_fatal_bitmap:
@@ -259,10 +274,8 @@ ovl_call_loaded:
     jr nc, ovl_fail
     add a, a
     jr c, ovl_fail
-    ld e, a
-    ld d, 0
     ld hl, _overlay_code_slot + 1
-    add hl, de
+    DEFB 0xed, 0x31                     ; Z80N ADD HL,A; no flag is read after
     ld e, (hl)
     inc hl
     ld d, (hl)
@@ -325,10 +338,8 @@ ovl_select_atlas_entry:
     cp ovl_atlas_count
     jr nc, ovl_select_bad
     add a, a
-    ld e, a
-    ld d, 0
     ld hl, ovl_atlas_table
-    add hl, de
+    DEFB 0xed, 0x31                     ; Z80N ADD HL,A; no flag is read after
     ld e, (hl)
     inc hl
     ld d, (hl)
@@ -357,10 +368,11 @@ ovl_close_overlay_file:
 
 ; ---- Next cold graphics services ----
 
-; Graphics setup uses slot 0 as a temporary bundle window and must not be
-; interrupted. Its code is resident, so no executable slot is displaced.
+; Map the slot-1 code before entering it. Slot 0 stays available for bundle
+; reads, which require interrupts disabled.
 next_graphics_bank_call:
     di
+    call next_extension_restore
     ld de, next_graphics_bank_return
     push de
     jp (hl)
@@ -375,6 +387,24 @@ next_graphics_bank_return:
 next_extension_restore:
     DEFB 0xed, 0x91, next_mmu_slot1, next_extension_page
     ret
+
+; Resident screen stubs: CALL next_ext_call + DEFB (jump-table offset in the
+; slot-1 extension). Restores the extension page and jumps to that entry with
+; the stub caller's registers, flags and stack; only AF' changes, so no stub
+; caller may keep AF' live. The JP operand is patched, so this sits in
+; data_user, outside the immutable 0x7000..0x7fff resident mirror.
+SECTION data_user
+next_ext_call:
+    ex (sp), hl                         ; HL = offset byte, (SP) = caller HL
+    ex af, af'
+    ld a, (hl)
+    ld (next_ext_jump + 1), a
+    pop hl                              ; caller HL; SP = the stub's return
+    ex af, af'
+    DEFB 0xed, 0x91, next_mmu_slot1, next_extension_page
+next_ext_jump:
+    jp next_extension_org               ; low byte patched above
+SECTION code_user
 
 nextreg_write:
     ld bc, nextreg_select
@@ -461,7 +491,8 @@ next_copy_keep_di:
     ret
 
 ; Keep polling UART starvation below 32 copied bytes. The resident pump and
-; its full call closure do not use ROM while slot 0 is the bundle window.
+; its full call closure do not use ROM while slot 0 is the bundle window
+; (source-checked by tests/tools/test_next_overlay_pages.py).
 next_copy_pump:
     push bc
     push de
@@ -488,9 +519,9 @@ nextreg_read:
     ret
 
 ; ---- Boot expansion of the compressed NEX bundle ----
-; Directory in compressed bank 8:
-;   0..3 "NXZ0", 4 version=1, 5 page shift=13, 6 page count=30,
-;   7 raw 16K bank base=16, then 30 little-endian stream offsets.
+; Directory in the first compressed bank:
+;   0..3 "NXZ0", 4 version=1, 5 page shift=13, 6 page count=38,
+;   7 raw 16K bank base=16, then 38 little-endian stream offsets.
 ; Each classic ZX0 stream expands to exactly 8K and never crosses a compressed
 ; 16K bank. Source occupies MMU slots 0+1; destination uses slot 2. The
 ; directory is staged in the lower half of the original slot-3 page. Its upper
@@ -500,18 +531,17 @@ nextreg_read:
 next_expand_bundle:
     di
 
-    ld a, next_mmu_slot0
-    call nextreg_read
-    ld (next_saved_mmu0), a
-    ld a, next_mmu_slot1
-    call nextreg_read
-    ld (next_saved_mmu1), a
-    ld a, next_mmu_slot2
-    call nextreg_read
-    ld (next_saved_mmu2), a
-    ld a, next_mmu_slot3
-    call nextreg_read
-    ld (next_saved_mmu3), a
+    ld hl, next_saved_mmu0
+    ld e, next_mmu_slot0
+next_expand_save_mmu:
+    ld a, e
+    call nextreg_read                   ; destroys BC
+    ld (hl), a
+    inc hl
+    inc e
+    ld a, e
+    cp next_mmu_slot3 + 1
+    jr nz, next_expand_save_mmu
     ld a, next_boot_scratch_page
     call next_map_slot3
 
@@ -523,37 +553,15 @@ next_expand_bundle:
     ldir
 
     ld hl, 0x6000
-    ld a, (hl)
-    cp 0x4e
+    ld de, next_bundle_magic
+    ld b, next_bundle_magic_end - next_bundle_magic
+next_expand_magic:
+    ld a, (de)
+    cp (hl)
     jr nz, next_expand_bad
     inc hl
-    ld a, (hl)
-    cp 0x58
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp 0x5a
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp 0x30
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp 1
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp 13
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp next_bundle_page_count
-    jr nz, next_expand_bad
-    inc hl
-    ld a, (hl)
-    cp next_bundle_raw_bank_base
-    jr nz, next_expand_bad
+    inc de
+    djnz next_expand_magic
 
     ld ix, 0x6000 + 8
     ld a, next_bundle_page_base
@@ -578,6 +586,7 @@ next_expand_loop:
     call next_map_slot2
     ld de, 0x4000
     call next_dzx0_standard
+    jr c, next_expand_bad
     ld a, d
     cp 0x60
     jr nz, next_expand_bad
@@ -622,6 +631,10 @@ next_expand_map_slot1:
     ret z
     scf
     ret
+
+next_bundle_magic:
+    DEFB 0x4e, 0x58, 0x5a, 0x30, 1, 13, next_bundle_page_count, next_bundle_raw_bank_base
+next_bundle_magic_end:
 
 ; Reuse the first compressed page after expansion as a 4K staging page. The
 ; source mirror remains mapped in slot 3 until every runtime overlay page has
@@ -676,11 +689,15 @@ next_dzx0_standard:
     ld a, 0x80
 next_dzx0_literals:
     call next_dzx0_elias
+    call next_dzx0_check_room
+    jr c, next_dzx0_overflow
     ldir
     add a, a
     jr c, next_dzx0_new_offset
     call next_dzx0_elias
 next_dzx0_copy:
+    call next_dzx0_check_room
+    jr c, next_dzx0_overflow
     ex (sp), hl
     push hl
     add hl, de
@@ -707,6 +724,40 @@ next_dzx0_new_offset:
     call nc, next_dzx0_elias_backtrack
     inc bc
     jr next_dzx0_copy
+next_dzx0_overflow:
+    pop bc                      ; discard the saved last offset
+    scf
+    ret
+
+; DE + BC must remain within the mapped output page; BC=0 means 65536 to LDIR.
+next_dzx0_check_room:
+    push af
+    push hl
+    ld a, b
+    or c
+    jr z, next_dzx0_no_room
+    ld h, d
+    ld l, e
+    add hl, bc
+    jr c, next_dzx0_no_room
+    ld a, h
+    cp 0x60
+    jr c, next_dzx0_room
+    jr nz, next_dzx0_no_room
+    ld a, l
+    or a
+    jr nz, next_dzx0_no_room
+next_dzx0_room:
+    pop hl
+    pop af
+    or a
+    ret
+next_dzx0_no_room:
+    pop hl
+    pop af
+    scf
+    ret
+
 next_dzx0_elias:
     inc c
 next_dzx0_elias_loop:

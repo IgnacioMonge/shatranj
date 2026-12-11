@@ -1,8 +1,15 @@
 #include "common/protocol/direct_session_protocol.h"
 #include "common/protocol/game_protocol.h"
 
-static const char netchess_direct_hello_guest[] = "HELLO DIRECT GUEST";
+const char netchess_direct_hello_guest[] = "HELLO DIRECT GUEST";
+/* identity.c sends netchess_direct_hello_guest + 13 as the bare "GUEST". */
+typedef char direct_guest_tail_check[sizeof netchess_direct_hello_guest == 19u ? 1 : -1];
+const char netchess_direct_host_hello_prefix[] = "HELLO DIRECT HOST WHITE=";
+const char netchess_direct_start_prefix[] = "GAME START WHITE=";
 
+/* Classic and Next firmware: DIRECT parses the handshake and CONTROL names
+   HELLO (src/spectrum/session/direct_handshake_ovl.c, control_ovl.c). */
+#if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT))
 /* A null owner (missing prefix) is rejected. */
 #ifdef NETCHESSZX_SDCC_IY
 uint8_t netchesszx_asm_direct_parse_role_owner(const char *owner,
@@ -42,7 +49,7 @@ uint8_t netchess_direct_parse_host_hello(const char *payload,
                                          uint8_t *white_owner)
 {
     return direct_parse_role_owner(
-        netchess_after_prefix(payload, "HELLO DIRECT HOST WHITE="),
+        netchess_after_prefix(payload, netchess_direct_host_hello_prefix),
         white_owner);
 }
 
@@ -50,9 +57,12 @@ uint8_t netchess_direct_parse_start_white_owner(const char *payload,
                                                 uint8_t *white_owner)
 {
     return direct_parse_role_owner(
-        netchess_after_prefix(payload, "GAME START WHITE="), white_owner);
+        netchess_after_prefix(payload, netchess_direct_start_prefix),
+        white_owner);
 }
+#endif
 
+#if !defined(NETCHESSZX_SDCC_IY) || defined(NETCHESSZX_HOST_TEST)
 const char *netchess_direct_hello(uint8_t is_host, uint8_t host_is_white)
 {
     if (!is_host) {
@@ -61,3 +71,4 @@ const char *netchess_direct_hello(uint8_t is_host, uint8_t host_is_white)
     return host_is_white ? "HELLO DIRECT HOST WHITE=HOST"
                          : "HELLO DIRECT HOST WHITE=GUEST";
 }
+#endif

@@ -1,6 +1,7 @@
 #include "spectrum/platform/platform.h"
 #include "spectrum/platform/uart.h"
 #include "spectrum/lowram_map.h"
+#include "spectrum/board3d_caps.h"
 
 #ifdef NETCHESSZX_SPECTRANEXT
 extern void spectrum_net_background_drain(void);
@@ -13,6 +14,7 @@ extern uint8_t net_uart_read(void);
 extern uint8_t net_uart_rx_error;
 extern void net_uart_hard_reset(void);
 extern void net_uart_set_baud_230400(void);
+extern uint16_t net_uart_tx_budget;
 #endif
 #endif
 
@@ -20,6 +22,7 @@ extern void net_uart_set_baud_230400(void);
 extern void spectrum_spxn_frame_wait(void);
 #endif
 
+#ifndef NETCHESSZX_HOST_TEST
 void spectrum_frame_wait(void)
 {
 #ifdef NETCHESSZX_SDCC_IY
@@ -41,8 +44,7 @@ void spectrum_frame_wait(void)
 #endasm
 #endif
 #endif
-#if defined(NETCHESSZX_HOST_TEST)
-#elif defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SPECTRANEXT)
     spectrum_spxn_frame_wait();
 #else
     /* Next's ROM IM1 expects IY=$5C3A while interrupts are enabled. Classic
@@ -51,6 +53,7 @@ void spectrum_frame_wait(void)
        under DI and restore it before any EI path. */
 #asm
     EXTERN _spectrum_input_frame_tick
+    EXTERN _spectrum_audio_step
     ei
     halt
     push af
@@ -58,6 +61,11 @@ void spectrum_frame_wait(void)
     push de
     push hl
     call _spectrum_input_frame_tick
+    call _spectrum_audio_step
+#ifdef NETCHESSZX_BOARD_3D
+    EXTERN next3d_present
+    call next3d_present
+#endif
     pop hl
     pop de
     pop bc
@@ -65,6 +73,7 @@ void spectrum_frame_wait(void)
 #endasm
 #endif
 }
+#endif
 
 #ifdef NETCHESSZX_SPECTRANEXT
 void spectrum_uart_background_pump(void)
@@ -87,12 +96,63 @@ static __at(NETCHESSZX_LOWRAM_UART_RING_ADDR) uint8_t uart_ring[SPECTRUM_UART_RI
 #else
 static uint8_t uart_ring[SPECTRUM_UART_RING_SIZE];
 #endif
-static uint8_t uart_ring_head;
-static uint8_t uart_ring_tail;
+uint8_t uart_ring_head;
+uint8_t uart_ring_tail;
+
+#ifdef NETCHESSZX_NEXT
+void spectrum_uart_tx_begin(void)
+{
+    net_uart_tx_budget = 4096u;
+}
+#endif
 
 #define uart_ring_next(i) ((uint8_t)(((uint8_t)(i) + 1u) & (SPECTRUM_UART_RING_SIZE - 1u)))
 
+#ifndef UART_PUMP_ASM
+#if defined(NETCHESSZX_NEXT) && defined(NETCHESSZX_SDCC_IY) && \
+    defined(NETCHESSZX_FIXED_LOW_RAM) && !defined(NETCHESSZX_HOST_TEST)
+#define UART_PUMP_ASM 1
+#else
+#define UART_PUMP_ASM 0
+#endif
+#endif
+
 void spectrum_uart_background_pump(void)
+#if UART_PUMP_ASM
+__naked
+{
+    /* C body below: stop before consuming a byte when the ring is full. */
+#asm
+uart_pump_next:
+    call _net_uart_ready
+    ld a,l
+    or a
+    ret z
+    ld a,(_net_uart_rx_error)
+    or a
+    ret nz
+    ld hl,_uart_ring_tail
+    ld a,(hl)
+    inc a
+    ld c,a
+    ld a,(_uart_ring_head)
+    cp c
+    ret z
+    push bc
+    ld l,(hl)
+    ld h,+(_uart_ring / 256)
+    push hl
+    call _net_uart_read
+    ld a,l
+    pop hl
+    ld (hl),a
+    pop bc
+    ld a,c
+    ld (_uart_ring_tail),a
+    jr uart_pump_next
+#endasm
+}
+#else
 {
     uint8_t next;
 
@@ -110,6 +170,7 @@ void spectrum_uart_background_pump(void)
         uart_ring_tail = next;
     }
 }
+#endif
 
 void spectrum_uart_init(void)
 {
@@ -136,53 +197,17 @@ void spectrum_uart_hard_reset(void)
 }
 #endif
 
-void spectrum_uart_flush(uint16_t frames) NETCHESSZX_FASTCALL
-{
-    uint16_t cap = 2048u;
-
-    uart_ring_head = uart_ring_tail;
-    if (frames == 0u) {
-        return;
-    }
-    while (frames-- != 0u && cap != 0u) {
-        while (cap != 0u && net_uart_ready()) {
-            (void)net_uart_read();
-            --cap;
-        }
-        spectrum_frame_wait();
-    }
-#ifdef NETCHESSZX_NEXT
-    net_uart_rx_error = 0u; /* explicit discard establishes a new RX boundary */
+#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT) || defined(NETCHESSZX_HOST_TEST)
+#include "spectrum/platform/uart_flush.inc"
 #endif
-}
-
-/* Retry a bounded local UART TX wait. Next tests FIFO-full, not ESP
-   responsiveness; successful enqueue is not remote receipt/acknowledgement. */
-static uint8_t uart_send_byte(uint8_t c) NETCHESSZX_FASTCALL
-{
-    uint8_t tries = 4u;
-
-    do {
-#ifdef NETCHESSZX_NEXT
-        if (net_uart_rx_error) {
-            return 0u;
-        }
-#endif
-        if (net_uart_send(c) == 0u) {
-#ifdef NETCHESSZX_NEXT
-            return (uint8_t)(net_uart_rx_error == 0u);
-#else
-            return 1u;
-#endif
-        }
-    } while (--tries != 0u);
-    return 0u;
-}
 
 uint8_t spectrum_uart_send_string(const char *s) NETCHESSZX_FASTCALL
 {
+#ifdef NETCHESSZX_NEXT
+    spectrum_uart_tx_begin(); /* shared by command, CRLF and any CIPSEND body */
+#endif
     while (*s != '\0') {
-        if (!uart_send_byte((uint8_t)*s++)) {
+        if (net_uart_send((uint8_t)*s++) != 0u) {
             return 0u;
         }
     }
@@ -192,7 +217,7 @@ uint8_t spectrum_uart_send_string(const char *s) NETCHESSZX_FASTCALL
 uint8_t spectrum_uart_send_bytes(const uint8_t *data, uint8_t len)
 {
     while (len-- != 0u) {
-        if (!uart_send_byte(*data++)) {
+        if (net_uart_send(*data++) != 0u) {
             return 0u;
         }
     }
@@ -201,12 +226,89 @@ uint8_t spectrum_uart_send_bytes(const uint8_t *data, uint8_t len)
 
 uint8_t spectrum_uart_send_crlf(void)
 {
-    if (!uart_send_byte('\r')) {
+#ifdef NETCHESSZX_NEXT
+    static const uint8_t crlf[] = {'\r', '\n'};
+    return spectrum_uart_send_bytes(crlf, 2u);
+#else
+    if (net_uart_send('\r') != 0u) {
         return 0u;
     }
-    return uart_send_byte('\n');
+    return (uint8_t)(net_uart_send('\n') == 0u);
+#endif
 }
 
+#if defined(NETCHESSZX_SDCC_IY) && defined(NETCHESSZX_FIXED_LOW_RAM) && \
+    !defined(NETCHESSZX_HOST_TEST)
+typedef char uart_ring_native_contract[
+    SPECTRUM_UART_RING_SIZE == 0x100u &&
+    (NETCHESSZX_LOWRAM_UART_RING_ADDR & 0xffu) == 0u ? 1 : -1];
+/* The C bodies below, sharing one block: the page-aligned 256-byte ring
+   indexes with H = page and wraps with INC; Next masks the backend result
+   with the RX error latch exactly as the C does. */
+uint8_t spectrum_uart_ready(void) __naked
+{
+#asm
+    PUBLIC _spectrum_uart_read
+#endasm
+#ifdef NETCHESSZX_NEXT
+#asm
+    ld a,(_net_uart_rx_error)
+    or a
+    jr nz,uart_ring_zero
+    ld hl,_uart_ring_head
+    ld a,(_uart_ring_tail)
+    sub (hl)
+    ld l,1
+    ret nz
+    call _net_uart_ready
+uart_ring_mask:
+    ld a,(_net_uart_rx_error)
+    or a
+    ret z
+uart_ring_zero:
+    ld l,0
+    ret
+_spectrum_uart_read:
+    ld a,(_net_uart_rx_error)
+    or a
+    jr nz,uart_ring_zero
+    ld hl,_uart_ring_head
+    ld a,(_uart_ring_tail)
+    sub (hl)
+    jr z,uart_ring_read_hw
+    ld a,(hl)
+    inc (hl)
+    ld l,a
+    ld h,+(_uart_ring / 256)
+    ld l,(hl)
+    ret
+uart_ring_read_hw:
+    call _net_uart_read
+    jr uart_ring_mask
+#endasm
+#else
+#asm
+    ld hl,_uart_ring_head
+    ld a,(_uart_ring_tail)
+    sub (hl)
+    jp z,_net_uart_ready
+    ld l,1
+    ret
+_spectrum_uart_read:
+    ld hl,_uart_ring_head
+    ld a,(_uart_ring_tail)
+    sub (hl)
+    jp z,_net_uart_read
+    ld a,(hl)
+    inc (hl)
+    ld l,a
+    ld h,+(_uart_ring / 256)
+    ld l,(hl)
+    ret
+#endasm
+#endif
+}
+#else
 uint8_t spectrum_uart_ready(void)
 {
 #ifdef NETCHESSZX_NEXT
@@ -247,4 +349,5 @@ uint8_t spectrum_uart_read(void)
     return net_uart_read();
 #endif
 }
+#endif
 #endif

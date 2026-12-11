@@ -30,6 +30,15 @@ ASM_KNOWN = (
 C_KNOWN = {name[1:] if name.startswith("_") else name for name in ASM_KNOWN}
 
 LOCAL_OVERLAY_NAMES = {
+    "review_io_ovl": "review_io",
+    "review_info_ovl": "review_info",
+    "review_ovl": "review",
+    "study_ovl": "study",
+    "review_pgn_ovl": "review_pgn",
+    "pgn_text_ovl": "pgn_text",
+    "pgn_tag_ovl": "pgn_tag",
+    "pgn_san_ovl": "pgn_san",
+
     "board_apply_ovl": "board",
     "config_ovl": "config",
     "control_ovl": "control",
@@ -62,6 +71,17 @@ ASM_DEFC_RE = re.compile(
 C_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 C_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 C_LINE_COMMENT_RE = re.compile(r"//.*?$", re.MULTILINE)
+C_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"\n]+)[>"]', re.MULTILINE)
+ASM_INCLUDE_RE = re.compile(r'^\s*INCLUDE\s+"([^"]+)"', re.IGNORECASE | re.MULTILINE)
+C_DECLARATION_RE = re.compile(
+    r"^[ \t]*(?!return\b)(?:extern\s+[^;{}#]+|"
+    r"(?:[A-Za-z_]\w*[\s*]+)+[A-Za-z_]\w*\s*\([^;{}#]*\)[^;{}#]*);",
+    re.MULTILINE,
+)
+C_DEFINE_RE = re.compile(
+    r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?:\([^\n]*?\))?[ \t]*([^\n]*)",
+    re.MULTILINE,
+)
 BANNED_SYMBOLS = {
     "spectrum_board_cells": "board snapshot pointer must not be imported by overlays",
     "_spectrum_board_cells": "board snapshot pointer must not be imported by overlays",
@@ -112,6 +132,7 @@ def classify(symbol: str) -> str:
         "net_wait_frame",
         "read_line",
         "reset_line_buf",
+        "wait_for_prompt",
     }:
         return "net"
     if name.startswith("spectrum_mqtt_"):
@@ -133,6 +154,7 @@ def classify(symbol: str) -> str:
         "font_packed",
         "font_lut",
         "set_square_attr_2x2",
+        "render_square_hint_loaded",
         "board_row",
         "board_col",
         "tmp_attr",
@@ -142,7 +164,7 @@ def classify(symbol: str) -> str:
         return "gui"
     if name.startswith("spectrum_gui_"):
         return "gui"
-    if name.startswith("spectrum_key_"):
+    if name.startswith(("spectrum_key_", "spectrum_input_")):
         return "input"
     if name.startswith("spectrum_board_view_"):
         return "board_view"
@@ -181,6 +203,7 @@ def classify(symbol: str) -> str:
         "setup_action_focus",
         "setup_edit_was_dirty",
         "setup_edit_backup",
+        "spectrum_next_3d_start_view",
     }:
         return "gui_state"
     if name.startswith("netchesszx_session_"):
@@ -200,6 +223,15 @@ def overlay_for_path(path: Path) -> str | None:
     if len(parts) >= 3 and parts[0] == "asm" and parts[1] == "overlay":
         group = parts[2]
         if group in {
+            "review_io",
+            "review",
+            "study",
+            "review_pgn",
+            "pgn_text",
+            "pgn_tag",
+            "pgn_san",
+            "review_files",
+
             "board",
             "about",
             "config",
@@ -243,22 +275,74 @@ def iter_sources(root: Path) -> list[Path]:
     return sorted(paths)
 
 
-def scan_symbols(path: Path) -> set[str]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if path.suffix in {".asm", ".inc"}:
-        symbols = set()
-        for raw_line in text.splitlines():
-            line = raw_line.split(";", 1)[0]
-            match = ASM_EXTERN_RE.match(line)
-            if match and (match.group(1) in ASM_KNOWN or
-                          canonical_symbol(match.group(1)) in BANNED_SYMBOLS):
-                symbols.add(match.group(1))
-        return symbols
+def local_sources(path: Path, root: Path) -> list[tuple[Path, bool]]:
+    assembly = path.suffix == ".asm" or path.relative_to(root).parts[0] == "asm"
+    pending = [path]
+    seen: set[Path] = set()
+    sources = []
+    while pending:
+        source = pending.pop().resolve()
+        if source in seen:
+            continue
+        seen.add(source)
+        sources.append((source, assembly))
+        text = source.read_text(encoding="utf-8", errors="replace")
+        if assembly:
+            text = "\n".join(line.split(";", 1)[0] for line in text.splitlines())
+            includes = ASM_INCLUDE_RE.findall(text)
+            search = (source.parent, root, root / "build")
+        else:
+            includes = C_INCLUDE_RE.findall(strip_c_comments(text))
+            search = (source.parent, root / "src")
+        for name in includes:
+            for base in search:
+                candidate = (base / name).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    pending.append(candidate)
+                    break
+    return sources
 
-    text = strip_c_comments(text)
-    # Explicit bans also cover dispatchers deliberately absent from exports.
-    return {token for token in C_TOKEN_RE.findall(text)
-            if token in C_KNOWN or token in BANNED_SYMBOLS}
+
+def scan_c_sources(sources: list[tuple[Path, bool]]) -> dict[Path, set[str]]:
+    tokens: dict[Path, set[str]] = {}
+    macros = []
+    for path, assembly in sources:
+        if assembly:
+            continue
+        text = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+        if path.suffix == ".h":
+            # Declarations and unused macros expose names without importing them.
+            text = C_DECLARATION_RE.sub("", text).replace("\\\n", "")
+            macros.extend((path, match[1], match[2]) for match in C_DEFINE_RE.finditer(text))
+            text = C_DEFINE_RE.sub("", text)
+        tokens[path] = set(C_TOKEN_RE.findall(text))
+    used = set().union(*tokens.values())
+    while macros:
+        pending = []
+        for path, name, replacement in macros:
+            if name not in used:
+                pending.append((path, name, replacement))
+                continue
+            expanded = set(C_TOKEN_RE.findall(replacement))
+            tokens[path].update(expanded)
+            used.update(expanded)
+        if len(pending) == len(macros):
+            break
+        macros = pending
+    return {path: names & (C_KNOWN | BANNED_SYMBOLS.keys())
+            for path, names in tokens.items()}
+
+
+def scan_asm_symbols(path: Path) -> set[str]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    symbols = set()
+    for raw_line in text.splitlines():
+        line = raw_line.split(";", 1)[0]
+        match = ASM_EXTERN_RE.match(line)
+        if match and (match.group(1) in ASM_KNOWN or
+                      canonical_symbol(match.group(1)) in BANNED_SYMBOLS):
+            symbols.add(match.group(1))
+    return symbols
 
 
 def load_policy(path: Path) -> dict[str, object]:
@@ -295,6 +379,7 @@ def main(argv: list[str]) -> int:
     unassigned = []
     debt = []
     seen = 0
+    checked: set[tuple[str, Path, str]] = set()
 
     for symbol, target in sorted(actual_board_view_aliases.items()):
         expected = expected_board_view_aliases.get(symbol)
@@ -330,27 +415,35 @@ def main(argv: list[str]) -> int:
         debt_caps = set(overlay_policy.get("debt_caps", {}).keys())
         allowed_symbols = set(overlay_policy.get("allowed_symbols", []))
         debt_symbols = set(overlay_policy.get("debt_symbols", {}).keys())
-        for symbol in sorted(scan_symbols(path)):
-            seen += 1
-            cap = classify(symbol)
-            cname = canonical_symbol(symbol)
-            if symbol in BANNED_SYMBOLS or cname in BANNED_SYMBOLS:
-                unexpected.append((overlay, rel.as_posix(), symbol, "banned"))
-                continue
-            if (
-                cname in allowed_symbols
-                or symbol in allowed_symbols
-                or cap in allowed_caps
-            ):
-                if args.report:
-                    print(f"[OK] {overlay}: {rel.as_posix()} uses {symbol} ({cap})")
-                continue
-            if cname in debt_symbols or symbol in debt_symbols or cap in debt_caps:
-                debt.append((overlay, rel.as_posix(), symbol, cap))
-                if args.report:
-                    print(f"[DEBT] {overlay}: {rel.as_posix()} uses {symbol} ({cap})")
-                continue
-            unexpected.append((overlay, rel.as_posix(), symbol, cap))
+        sources = local_sources(path, root)
+        c_symbols = scan_c_sources(sources)
+        for source, assembly in sources:
+            rel = source.relative_to(root)
+            symbols = scan_asm_symbols(source) if assembly else c_symbols[source]
+            for symbol in sorted(symbols):
+                if (overlay, source, symbol) in checked:
+                    continue
+                checked.add((overlay, source, symbol))
+                seen += 1
+                cap = classify(symbol)
+                cname = canonical_symbol(symbol)
+                if symbol in BANNED_SYMBOLS or cname in BANNED_SYMBOLS:
+                    unexpected.append((overlay, rel.as_posix(), symbol, "banned"))
+                    continue
+                if (
+                    cname in allowed_symbols
+                    or symbol in allowed_symbols
+                    or cap in allowed_caps
+                ):
+                    if args.report:
+                        print(f"[OK] {overlay}: {rel.as_posix()} uses {symbol} ({cap})")
+                    continue
+                if cname in debt_symbols or symbol in debt_symbols or cap in debt_caps:
+                    debt.append((overlay, rel.as_posix(), symbol, cap))
+                    if args.report:
+                        print(f"[DEBT] {overlay}: {rel.as_posix()} uses {symbol} ({cap})")
+                    continue
+                unexpected.append((overlay, rel.as_posix(), symbol, cap))
 
     if unexpected or unassigned or (args.fail_debt and debt):
         for rel in unassigned:

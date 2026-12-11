@@ -1,6 +1,7 @@
 #include "common/protocol/mqtt_session_protocol.h"
 #include "spectrum/config/session.h"
 #include "spectrum/session/direct.h"
+#include "spectrum/session/event.h"
 #include "spectrum/session/mqtt.h"
 
 #include <stdio.h>
@@ -76,9 +77,8 @@ static void test_mqtt_spectrum_pair_contract(void)
 {
     char host_payload[16];
     char join_payload[16];
-    uint8_t color_changed;
-    uint8_t new_live_session;
-    uint8_t rc;
+    uint8_t bad;
+    uint8_t flags;
 
     netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
                                  NETCHESSZX_TRANSPORT_MQTT,
@@ -96,13 +96,10 @@ static void test_mqtt_spectrum_pair_contract(void)
                                  NETCHESSZX_TRANSPORT_MQTT,
                                  NETCHESSZX_COLOR_WHITE);
     netchesszx_mqtt_session_id = 0u;
-    color_changed = 0u;
-    new_live_session = 0u;
-    rc = netchesszx_session_mqtt_apply_host_color(host_payload,
-                                                  0u,
-                                                  &color_changed,
-                                                  &new_live_session);
-    check(rc == 1u, "mqtt Spectrum join accepts host setup");
+    netchesszx_session_peer_reset();
+    flags = netchesszx_session_mqtt_host_flags(host_payload, 0u, 0u, &bad);
+    check(!bad && (flags & NETCHESSZX_SESSION_MQTT_HOST_READY_WAIT),
+          "mqtt Spectrum join accepts host setup");
     check(netchesszx_mqtt_session_id == 4242u, "mqtt join stores session");
     check(netchesszx_local_color == NETCHESSZX_COLOR_WHITE,
           "mqtt join becomes opposite host color");
@@ -118,7 +115,8 @@ static void test_mqtt_spectrum_pair_contract(void)
                                  NETCHESSZX_TRANSPORT_MQTT,
                                  NETCHESSZX_COLOR_BLACK);
     netchesszx_mqtt_session_id = 4242u;
-    check(netchesszx_session_mqtt_payload_marks_peer_ready(join_payload, 1u),
+    check(netchesszx_session_classify_event(join_payload, 1u, 0u, 1u) ==
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
           "mqtt Spectrum host accepts join setup");
     check(strcmp(netchesszx_session_start_text(), "GAME START") == 0,
           "mqtt game start is transport-neutral");

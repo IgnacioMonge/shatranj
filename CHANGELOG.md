@@ -1,9 +1,178 @@
 # Changelog
 
-User-visible changes to Shatranj are documented here. Developer and maintenance
-details live under [`docs/`](docs/).
+Changes to Shatranj that affect players and people building it from source
+are documented here.
 
 ---
+
+## [Unreleased]
+
+### Added
+
+- 3D boards on every client. Classic and Spectranext draw a 3D board on the
+  ULA with the CLASSIC, ISOMET and SCULPT pieces; if Classic cannot load the
+  3D image, VIEW reports
+  `3D VIEW UNAVAILABLE` and stays in 2D. The Next draws a 640×256 Layer 2
+  board where CALIF, MPCHESS and TOTOY have their own 3D models. Choose VIEW
+  in Setup or under THEME during play; legal-move hints stay visible over
+  the pieces.
+- The desktop client has a 3D board: press the 2D/3D button at the top right
+  of the board or choose **View: 3D board** in Preferences > Board. With the
+  camera button on, drag to orbit and use the wheel to zoom; the home button
+  restores the view. All six piece sets have 3D models; merida uses the
+  MIT-licensed Staunton models by clarkerubber. The full-screen button or F11
+  gives the board, in 2D or 3D, the whole screen with moves and chat beside
+  it; F11 or Esc returns.
+- Offline game review on Spectrum and desktop. On the Spectrum, choose
+  `GAME REVIEW` in Setup and then LOAD. REVIEW GAMES lists your saves and every
+  `.PGN` in `/SYS/CONFIG` (`/CFG` on Spectranext), filtered by LIST (`ALL`,
+  `PGN`, `SAVED`), with the date, time and type of each file. F stars a
+  favourite and E erases the selected file after `Erase? Y/N`. Classic and
+  Next open long PGN names through their FAT alias, in any letter case.
+- The Spectrum review screen shows the move list beside the board. O/P step
+  one half-move and Q/A jump to either end. The `FILE PLAY THEME HELP` menu
+  offers START/STOP playback, GOTO a move number, flip, notation, board,
+  pieces and 2D/3D. AUTO starts playback when a game opens and EVERY sets the
+  pause (1–99 seconds, 3 by default). NOTES shows PGN comments and saved
+  notes; INFO shows players, result, move count and duration. SAVE in Setup
+  remembers these options.
+- On the desktop, disconnect and press **Review** to open a PGN or a
+  Spectrum save. A PGN must hold one game from the standard starting
+  position; review follows its main line, castling is written `O-O` or
+  `O-O-O`, and FEN starts or several games are rejected.
+- Saved games use the STJ2 format, which adds the players, link, start time
+  and result. Private notes: **OFFER → NOTE** or `/comment text` attaches up
+  to 32 characters to the current position (64 notes per game) after `Save
+  note? Y/N`; `/comment` alone deletes the note. Notes are never sent to the
+  opponent and appear when the game is reviewed. STJ1 saves still open.
+- `examples/games/` holds an annotated four-move mate and a Spanish opening,
+  each as PGN and STJ2, and four saves one move from promotion.
+- Promotion to any piece on the Spectrum: the chosen piece appears on the
+  destination, the arrows cycle Q/R/B/N, ENTER plays the move and BREAK
+  cancels. The desktop shows the four pieces beside the destination: click
+  one, or preview with Q/R/B/N or the arrows and press Enter; Esc cancels.
+- Sound cues on Classic, Next and Spectranext: the opponent's move, check,
+  mate, the end of the game, offers, chat, the link ready or lost and a
+  rejected move. Machines without an AY use the speaker. Setup's SOUND ON/OFF
+  is saved, and THEME → MUTE/SOUND switches the cues during play.
+- Classic and Next have a STATS tab during play. It stays open while the
+  game goes on and lists captured pieces as initials.
+- An on-screen Help manual on every Spectrum: an index and seven topics,
+  opened from Setup, from **INFO → HELP** during play and from REVIEW's HELP.
+- In the in-game FILE browser, `S` saves to the selected slot; an occupied
+  slot asks `Y` to overwrite, and `N` or BREAK cancels. An overwrite cut
+  short by a power loss is cleaned up on the next FILE listing.
+- MQTT backup brokers. The room code's second letter selects HiveMQ (`C`, the
+  default), Mosquitto (`D`) or EMQX (`E`). If a broker is down, the host picks
+  another and shares the new code. The Spectrum shows the broker beside ROOM
+  in Setup; the desktop lists the brokers in the HOST field's menu. `D` and
+  `E` rooms need 1.5 on both sides; `NC` rooms still work with 1.4.
+- Private Spectranext MATCH games. The host sets **CODE ON** in Setup and
+  shares the four-character code shown there and on the status row; the
+  guest types it under JOIN before START. A wrong code keeps the host list
+  open with `WRONG CODE`. Public MATCH still needs firmware 1.2+; private
+  games need firmware with joining codes, and firmware 1.4 is recommended.
+- The Spectrum move list marks the last move of a drawn game with `=` and of
+  a resigned game with `$`.
+- A 128K Classic keeps overlays, piece sets and review data in RAM, so play
+  and review read the SD card far less, and the banner shows `(128K)`. A 48K
+  keeps the most used overlays in divMMC RAM.
+- The desktop client lets you browse earlier chat messages without losing
+  your draft, keeps the final clocks on screen and in saves, saves `/save`
+  without a name into the first free slot, asks before overwriting a save or
+  closing the window during a session, and opens `.stj` saves copied from a
+  Spectrum.
+
+### Changed
+
+- Spectrum Setup shows one label and one value per row. The arrows only
+  move: Up/Down walk the rows and Left/Right cross the paired controls
+  (GAME/LINK, IP/PORT, NOTAT/COLOR, VIEW/SOUND, SET/HINT). Enter or Space
+  confirms an unanswered row or rolls to the next value. Typing on an empty
+  NAME, or JOIN's empty ROOM, IP or CODE, starts editing at once.
+- The in-game tabs are FILE · NTWRK · OFFER · THEME · STATS · INFO. FLIP and
+  the board, piece, hint, view and sound options are under THEME, and INFO
+  (formerly ABOUT) opens Help or About.
+- DIRECT on Classic and Next needs ESP-AT firmware that supports
+  `AT+CIPRECVMODE`; it was tested with AT 1.7 and 2.x. Firmware that rejects
+  that command can no longer host or join DIRECT games; MQTT is unaffected.
+- BREAK at the startup network retry opens Setup offline, so REVIEW works
+  without a connection, and START checks the ESP again. BREAK also cancels an
+  MQTT connection in progress. A DIRECT host waiting for a guest listens again
+  after its ESP restarts.
+- FILE and REVIEW GAMES show the date and time a game was saved, taken from
+  the save name instead of the esxDOS directory stamp. PGN files show no date.
+- Error messages are clearer: a failed save or erase reports `Write failed`,
+  and a failed overlay or `SHATRANJ.DAT` load reports `File read failed`.
+- The Spectrum firmware is smaller and faster. Classic resident code drops
+  from 34034 to 30560 bytes and the TAP from 34609 to 32315. Copy
+  `SHATRANJ.tap`, `SHATRANJ.OVL` and `SHATRANJ.DAT` from the same package:
+  the DAT now holds runtime state, Spectranext's OVL uses a new layout, and
+  Classic stops with `OVL?` when the OVL does not match the TAP.
+- The Next NEX loads into banks 12–15, leaving NextZXOS's allocation bitmap
+  intact. It still ships as one `SHATRANJ.nex`, with a new banner logo.
+- Stockfish starts in the background, and the desktop client enables
+  connections once the engine is ready. A stalled engine is restarted once.
+- The READMEs, the 1.5 release notes and the desktop F1 manual come in
+  English, Spanish, French, German, Simplified Chinese and Japanese.
+- Release packages carry `LICENSE`, `THIRD_PARTY_NOTICES.md` and the license
+  texts, and the notices list the Spectrum piece sets, font and Next sources.
+- Building from source: initialize the pinned UartZX submodule with
+  `git submodule update --init --recursive`. Classic and Next builds refuse a
+  z88dk other than revision `762578732`. `make full-check` checks the rules
+  against python-chess (`chess==1.11.2`), `make preflight` checks the
+  toolchain in a second, and incremental builds are much faster. Spectranext
+  builds need the cartridge backend v1.0.0 driver (`SPXN_DIR`).
+
+### Removed
+
+- The Russian README, release notes and desktop manual.
+- The unrelated space demo and the unused Next UART diagnostic TAP.
+
+### Fixed
+
+- `Resume last game? Y/N` no longer returns after the host declines it.
+- A move the opponent answers with `BUSY` stays pending and is sent again
+  instead of being rejected.
+- Changing the piece set during a game or review on Classic and Spectranext
+  redraws every piece, not only those on ranks 1, 2, 7 and 8.
+- On a +3 with esxDOS, accepting a loaded `.STJ` game no longer stalls on
+  `WAITING ACK` or damages `/SYS/CONFIG`.
+- Spectranext FILE SAVE keeps the saved game after power-off, keeps working
+  after a power cut during a save, and reports a failure instead of hanging
+  on a very long game. About opens every time, and FILE and REVIEW report
+  read errors instead of showing a partial list.
+- A Spectranext MATCH host gets its cartridge's matchmaking name back once a
+  guest pairs, so the `(W)`/`(B)` mark no longer stays in other applications.
+- The Spectrum file browser returns to the previous page when an erase
+  empties the last one, moves with `6`/`7` without CAPS SHIFT, and ERASE
+  accepts every character a FAT short name allows (on Spectranext, except a
+  space and `+,;=[]`).
+- Saved games and restores in which the side not to move is in check are
+  rejected on the Spectrum and the desktop.
+- Setup keeps the saved configuration when reading it fails.
+- On the Next 2D board, TAKEBACK keeps all 32 pieces visible; Next STATS
+  bands read correctly on every board theme.
+- When the opponent disconnects during your turn, the cursor's file and rank
+  no longer stay lit.
+- A lost connection reports only on the notice row, and an old ESP or Wi-Fi
+  error clears when a new connection starts. On the Next, a UART receive
+  error no longer ends a DIRECT game.
+- MQTT clients skip oversized messages and carry on; the Spectrum no longer
+  takes a file date from a malformed SNTP reply.
+- A resignation during a save restoration is acknowledged, and the agreed
+  restoration is not cancelled.
+- Desktop client: cancelled connections, a game ending during the draw
+  prompt, editing a promotion into an ordinary move, missing board textures,
+  board animations, open statistics after takebacks, and saves made while the
+  opponent disconnects behave correctly. Direct and MQTT remember their own
+  port and endpoint. MQTT keeps pinging, gives up a silent handshake after
+  15 s and acknowledges messages it cannot decode. LOG shows text literally,
+  save names use local time, and `/resign` works after Stockfish gives up.
+- Stockfish installation checks its download hosts, sizes and file names,
+  stops after 30 s without data, cleans up on cancel or failure, never
+  freezes Preferences while checking the engine, and keeps the installed
+  engine when an update cannot be completed.
 
 ## [1.4] - 2026-10-21 - Open Match
 
@@ -522,5 +691,9 @@ Initial public release of Shatranj for ZX Spectrum 48K and Windows.
 - Direct TCP requires a reachable host; MQTT is the alternative when direct
   routing is unavailable.
 
+[Unreleased]: https://github.com/IgnacioMonge/netchesszx/compare/v1.4...main
 [1.4]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4
 [1.3]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.3
+[1.2]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.2
+[1.1]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.1
+[1.0]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.0

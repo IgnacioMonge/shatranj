@@ -1,28 +1,27 @@
 #ifndef NETCHESSZX_GAME_STATS_H
 #define NETCHESSZX_GAME_STATS_H
 
-#include <stdint.h>
+#include "common/stats/turn_stats.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Byte layout is also the Spectrum SAVELOAD oracle: no padding or host endian
-   dependency. Colours are 0 = white, 1 = black; piece types P/N/B/R/Q = 1..5.
-   Per side: total(2) longest(2) longest-at(1) fastest(2) fastest-at(1).
-   An AT of 0 means "no move yet"; 255 means move 255 or later. */
-#define GAME_STATS_SIZE 33u
-#define GAME_STATS_SIDE_SIZE 8u
-#define GAME_STATS_LONGEST 2u
-#define GAME_STATS_FASTEST 5u
-#define GAME_STATS_BASE 16u
-#define GAME_STATS_FLAGS 18u
-#define GAME_STATS_UNDO 19u
-#define GAME_STATS_CAPTURED 28u
-#define GAME_STATS_AT_SATURATED 255u
-#define GAME_STATS_PARTIAL 0x01u
-#define GAME_STATS_TOTAL_LIMIT_WHITE 0x02u
-#define GAME_STATS_UNDO_VALID 0x20u
+/* Spectrum and desktop use the same packed timing and capture bytes.
+   Chess adds one pair of capture counters per piece type (P/N/B/R/Q). */
+#define GAME_STATS_CAPTURED TURN_STATS_SIZE
+#define GAME_STATS_CAPTURE_SIZE 5u
+#define GAME_STATS_SIZE (TURN_STATS_SIZE + GAME_STATS_CAPTURE_SIZE)
+#define GAME_STATS_SIDE_SIZE TURN_STATS_SIDE_SIZE
+#define GAME_STATS_LONGEST TURN_STATS_LONGEST
+#define GAME_STATS_FASTEST TURN_STATS_FASTEST
+#define GAME_STATS_BASE TURN_STATS_BASE
+#define GAME_STATS_FLAGS TURN_STATS_FLAGS
+#define GAME_STATS_UNDO TURN_STATS_UNDO
+#define GAME_STATS_AT_SATURATED TURN_STATS_AT_SATURATED
+#define GAME_STATS_PARTIAL TURN_STATS_PARTIAL
+#define GAME_STATS_TOTAL_LIMIT_WHITE TURN_STATS_TOTAL_LIMIT_WHITE
+#define GAME_STATS_UNDO_VALID TURN_STATS_UNDO_VALID
 
 typedef struct {
     uint8_t bytes[GAME_STATS_SIZE];

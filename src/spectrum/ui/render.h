@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "spectrum/render_status.h"
+#include "spectrum/board3d_caps.h"
 
 void spectrum_render_board(const char *board) __z88dk_fastcall;
 void spectrum_render_board_area(const char *board) __z88dk_fastcall;
@@ -36,11 +37,20 @@ void spectrum_render_input_cell(const char *spec) __z88dk_fastcall;
 uint8_t spectrum_render_about(void);
 uint8_t spectrum_render_game_stats(void);
 uint8_t spectrum_render_chlog(void);
+uint8_t spectrum_render_help(uint16_t page_sel, uint16_t mode_prev);
+/* Key in the low byte, help state in the high byte; returns the same shape. */
+uint16_t spectrum_render_help_step(uint16_t key_state) __z88dk_fastcall;
 #ifdef NETCHESSZX_NEXT_BANKING
 void spectrum_render_about_off(void);
-#endif
-#ifdef NETCHESSZX_NEXT_BANKING
 void spectrum_next_sprites_hide_all(void);
+#endif
+#ifdef NETCHESSZX_BOARD_3D
+extern uint8_t spectrum_next_3d_start_view;
+/* Live VIEW: nonzero while the 3D board is the board presentation. */
+extern uint8_t next3d_mode;
+void spectrum_next_3d_toggle(void);
+void spectrum_next_3d_leave(void);
+void spectrum_next_3d_apply_setup_view(void);
 #endif
 void spectrum_render_ikkle_at(const char *spec) __z88dk_fastcall;
 void spectrum_render_ikkle_abs_at(const char *spec) __z88dk_fastcall;

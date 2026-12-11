@@ -74,9 +74,9 @@ void scroll_move_lines(char *base)
             (NETCHESSZX_MOVE_ROWS - 1u) * NETCHESSZX_MOVE_SLOT_SIZE);
 }
 
-char *move_line_at(char *line, uint8_t index)
+char *move_line_at(uint8_t index)
 {
-    return line + ((uint16_t)index * NETCHESSZX_MOVE_SLOT_SIZE);
+    return host_move_log + ((uint16_t)index * NETCHESSZX_MOVE_SLOT_SIZE);
 }
 
 char *spectrum_append_text(char *dst, const char *src)
@@ -113,7 +113,7 @@ static void seed_full_move_log(void)
     memset(host_move_log, 0, sizeof(host_move_log));
     memcpy(host_clock, "12:34 ", 7u);
     for (row = 0u; row < NETCHESSZX_MOVE_ROWS; ++row) {
-        char *line = move_line_at(host_move_log, row);
+        char *line = move_line_at(row);
 
         clear_move_line(line);
         line[0] = (char)('0' + row);
@@ -141,12 +141,12 @@ int main(void)
     check(move_line_count == NETCHESSZX_MOVE_ROWS - 1u,
           "continued black move reserves the next white row");
     check(host_move_log[0] == '1', "reservation drops the oldest row");
-    check(move_line_at(host_move_log, 5u)[0] == '6' &&
-              strncmp(move_line_at(host_move_log, 5u) +
+    check(move_line_at(5u)[0] == '6' &&
+              strncmp(move_line_at(5u) +
                           NETCHESSZX_MOVE_BLACK_OFFSET + 6u,
                       "g8f6", 4u) == 0,
           "latest black move survives the early scroll");
-    last = move_line_at(host_move_log, NETCHESSZX_MOVE_ROWS - 1u);
+    last = move_line_at(NETCHESSZX_MOVE_ROWS - 1u);
     for (i = 0u; i < NETCHESSZX_MOVE_SLOT_SIZE; ++i) {
         check(last[i] == ' ', "reserved row is blank");
     }
@@ -172,7 +172,7 @@ int main(void)
     last_ply_seen = 0u;
     render_event_count = 0u;
     gui_log_add_move("2", 0, 1u);
-    last = move_line_at(host_move_log, 0u);
+    last = move_line_at(0u);
     check(last[0] == '\0',
           "black-only row terminates the empty white column");
     check(strcmp(last + NETCHESSZX_MOVE_BLACK_OFFSET,
@@ -206,6 +206,74 @@ int main(void)
           "next move is on the following row");
     check(strncmp(host_move_log, "--:-- e2e4", 10) == 0,
           "loaded white move stays in place");
+
+    ctx[SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO] = 3u;
+    gui_log_remove_last_move_ovl(ctx);
+    ctx[SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO] = 2u;
+    gui_log_remove_last_move_ovl(ctx);
+    check(move_line_count == 1u && last_ply_seen == 1u,
+          "black takeback keeps the white row");
+    check(strncmp(host_move_log, "--:-- e2e4", 10) == 0 &&
+              host_move_log[NETCHESSZX_MOVE_BLACK_OFFSET] == ' ' &&
+              host_move_log[NETCHESSZX_MOVE_BLACK_OFFSET +
+                            NETCHESSZX_MOVE_BLACK_TEXT_SIZE] == '\0',
+          "black takeback clears only the black cell");
+
+    /* Marking the last move in live play appends draw/resign once without
+       clobbering checkmate, RESTORED placeholders, or the column NUL. */
+    render_event_count = 0u;
+    ctx[SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO] = (uint8_t)NETCHESSZX_MOVE_SUFFIX_DRAW;
+    ctx[SPECTRUM_OVL_CTX_GUI_RENDER] = 0x41u;
+    check(gui_log_add_move_ovl(ctx) == 1u, "white last move marked");
+    check(strncmp(host_move_log, "--:-- e2e4=  ", 13) == 0 &&
+              host_move_log[13] == '\0' &&
+              render_event_count == 1u && render_events[0] == 'M',
+          "draw suffix appends to white slot and renders row");
+    ctx[SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO] = (uint8_t)NETCHESSZX_MOVE_SUFFIX_RESIGN;
+    check(gui_log_add_move_ovl(ctx) == 1u &&
+              strncmp(host_move_log, "--:-- e2e4=  ", 13) == 0 &&
+              render_event_count == 1u,
+          "already suffixed white move is not overwritten");
+
+    seed_full_move_log();
+    gui_log_add_move("14", "g8f6", 1u);
+    ctx[SPECTRUM_OVL_CTX_GUI_RENDER] = 0x81u;
+    gui_log_add_move_ovl(ctx);
+    render_event_count = 0u;
+    ctx[SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO] = (uint8_t)NETCHESSZX_MOVE_SUFFIX_RESIGN;
+    ctx[SPECTRUM_OVL_CTX_GUI_RENDER] = 0x41u;
+    check(gui_log_add_move_ovl(ctx) == 1u, "black last move marked after reserve");
+    check(strncmp(move_line_at(5u) + NETCHESSZX_MOVE_BLACK_OFFSET,
+                  "12:34 g8f6$  ", 13) == 0 &&
+              move_line_at(5u)[NETCHESSZX_MOVE_BLACK_OFFSET + 13u] == '\0' &&
+              render_event_count == 1u && render_events[0] == 'M',
+          "resign suffix marks scrolled black slot before reserved white row");
+
+    memset(host_move_log, 0, sizeof(host_move_log));
+    move_line_count = 0u;
+    last_ply_seen = 0u;
+    render_event_count = 0u;
+    ctx[SPECTRUM_OVL_CTX_GUI_RENDER] = 0x40u;
+    check(gui_log_add_move_ovl(ctx) == 1u && render_event_count == 0u,
+          "empty log ignores end suffix");
+    gui_log_add_move("2", 0, 0u);
+    check(gui_log_add_move_ovl(ctx) == 1u &&
+              strcmp(move_line_at(0u) + NETCHESSZX_MOVE_BLACK_OFFSET,
+                     NETCHESSZX_UI_EVENT_RESTORED) == 0 &&
+              render_event_count == 0u,
+          "RESTORED placeholder is never suffixed");
+    gui_log_add_move("3", "Qxh7#", 0u);
+    check(gui_log_add_move_ovl(ctx) == 1u &&
+              strncmp(move_line_at(1u), "12:34 Qxh7#  ", 13) == 0 &&
+              render_event_count == 0u,
+          "checkmate hash is preserved");
+    gui_log_add_move("4", "exd8=Q+", 0u);
+    check(gui_log_add_move_ovl(ctx) == 1u &&
+              strncmp(move_line_at(1u) + NETCHESSZX_MOVE_BLACK_OFFSET,
+                      "12:34 exd8=Q$", 13) == 0 &&
+              move_line_at(1u)[NETCHESSZX_MOVE_BLACK_OFFSET + 13u] == '\0' &&
+              render_event_count == 0u,
+          "7-char move replaces last column without breaking NUL");
 
     puts("gui log tests passed");
     return 0;

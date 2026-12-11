@@ -5,6 +5,10 @@ extern "C" {
 #include "common/session/session.h"
 }
 
+#include <QHostAddress>
+
+#include <algorithm>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -19,7 +23,51 @@ QByteArray encodedPacket(size_t length, QByteArray packet)
     return packet;
 }
 
+// Room letters C, D and E, in order; Spectrum mirrors them in
+// mqtt_connect_ovl.c and setup_edit_line.asm.
+constexpr const char *kMqttBrokerHosts[] = {
+    "broker.hivemq.com", "test.mosquitto.org", "broker.emqx.io"};
+constexpr char kFirstMqttBrokerLetter = 'C';
+
 } // namespace
+
+QStringList DesktopTransportCodec::mqttBrokerHosts()
+{
+    QStringList hosts;
+    for (const char *host : kMqttBrokerHosts) hosts.append(QLatin1String(host));
+    return hosts;
+}
+
+QString DesktopTransportCodec::mqttBrokerForRoom(const QString &room)
+{
+    if (room.size() < 2 || room.at(0) != QLatin1Char('N')) return {};
+    const int index = room.at(1).unicode() - kFirstMqttBrokerLetter;
+    if (index < 0 || index >= int(std::size(kMqttBrokerHosts))) return {};
+    return QLatin1String(kMqttBrokerHosts[index]);
+}
+
+QChar DesktopTransportCodec::mqttRoomLetterForBroker(const QString &host)
+{
+    const int index = mqttBrokerHosts().indexOf(host);
+    return index < 0 ? QChar() : QChar(kFirstMqttBrokerLetter + index);
+}
+
+bool DesktopTransportCodec::isMqttRoomSyntaxOk(const QString &room)
+{
+    if (room.size() != 6 || mqttBrokerForRoom(room).isEmpty()) return false;
+    for (const QChar ch : room.sliced(2)) {
+        const ushort c = ch.unicode();
+        if ((c >= 'A' && c <= 'F') || (c >= '0' && c <= '9')) continue;
+        return false;
+    }
+    return true;
+}
+
+bool DesktopTransportCodec::isDirectIpSyntaxOk(const QString &host)
+{
+    QHostAddress address;
+    return address.setAddress(host) && address.protocol() == QAbstractSocket::IPv4Protocol && !address.isNull();
+}
 
 DesktopTransportCodec::DirectFeedResult DesktopTransportCodec::feedDirect(
     uint8_t linkId,
@@ -92,6 +140,10 @@ void DesktopTransportCodec::clearDirect(uint8_t linkId)
 void DesktopTransportCodec::clearMqtt()
 {
     mqttBuffer_.clear();
+    mqttDiscardRemaining_ = 0u;
+    mqttDiscardStage_ = MqttDiscardStage::Body;
+    mqttDiscardTopicRemaining_ = 0u;
+    mqttDiscardPacketId_ = 0u;
 }
 
 void DesktopTransportCodec::clear()
@@ -100,77 +152,141 @@ void DesktopTransportCodec::clear()
     clearMqtt();
 }
 
-QVector<QByteArray> DesktopTransportCodec::feedMqtt(const QByteArray &data,
-                                                     bool *malformed)
+QVector<QByteArray> DesktopTransportCodec::feedMqtt(
+    const QByteArray &data,
+    bool *malformed,
+    QVector<uint16_t> *discardedQos1Ids)
 {
     QVector<QByteArray> packets;
     if (malformed != nullptr) {
         *malformed = false;
     }
 
-    const bool hadPending = !mqttBuffer_.isEmpty();
-    if (hadPending) {
-        mqttBuffer_.append(data);
-    }
-    const QByteArray &src = hadPending ? mqttBuffer_ : data;
-
     qsizetype consumed = 0;
-    while (true) {
-        const int packetLength = availableMqttPacketLength(src, consumed);
+    while (consumed < data.size()) {
+        if (mqttDiscardRemaining_ != 0u) {
+            if (mqttDiscardStage_ == MqttDiscardStage::Body) {
+                const qsizetype skipped = std::min<qsizetype>(
+                    mqttDiscardRemaining_, data.size() - consumed);
+                mqttDiscardRemaining_ -= static_cast<uint32_t>(skipped);
+                consumed += skipped;
+            } else if (mqttDiscardStage_ == MqttDiscardStage::SkipTopic) {
+                const qsizetype available = data.size() - consumed;
+                const uint32_t limit = std::min<uint32_t>(
+                    mqttDiscardRemaining_, mqttDiscardTopicRemaining_);
+                const qsizetype skipped = std::min<qsizetype>(limit, available);
+                mqttDiscardRemaining_ -= static_cast<uint32_t>(skipped);
+                mqttDiscardTopicRemaining_ -= static_cast<uint16_t>(skipped);
+                consumed += skipped;
+                if (mqttDiscardTopicRemaining_ == 0u) {
+                    mqttDiscardStage_ = MqttDiscardStage::PacketIdHi;
+                }
+            } else {
+                const auto byte = static_cast<uint8_t>(data.at(consumed++));
+                --mqttDiscardRemaining_;
+                switch (mqttDiscardStage_) {
+                case MqttDiscardStage::TopicLenHi:
+                    mqttDiscardTopicRemaining_ = static_cast<uint16_t>(byte) << 8;
+                    mqttDiscardStage_ = MqttDiscardStage::TopicLenLo;
+                    break;
+                case MqttDiscardStage::TopicLenLo:
+                    mqttDiscardTopicRemaining_ =
+                        static_cast<uint16_t>(mqttDiscardTopicRemaining_ | byte);
+                    mqttDiscardStage_ = mqttDiscardTopicRemaining_ > 0u
+                                            ? MqttDiscardStage::SkipTopic
+                                            : MqttDiscardStage::PacketIdHi;
+                    break;
+                case MqttDiscardStage::PacketIdHi:
+                    mqttDiscardPacketId_ = static_cast<uint16_t>(byte) << 8;
+                    mqttDiscardStage_ = MqttDiscardStage::PacketIdLo;
+                    break;
+                case MqttDiscardStage::PacketIdLo:
+                    mqttDiscardPacketId_ =
+                        static_cast<uint16_t>(mqttDiscardPacketId_ | byte);
+                    mqttDiscardStage_ = MqttDiscardStage::Body;
+                    break;
+                default:
+                    mqttDiscardStage_ = MqttDiscardStage::Body;
+                    break;
+                }
+            }
+            if (mqttDiscardRemaining_ == 0u) {
+                if (mqttDiscardStage_ == MqttDiscardStage::Body &&
+                    mqttDiscardPacketId_ != 0u &&
+                    discardedQos1Ids != nullptr) {
+                    discardedQos1Ids->append(mqttDiscardPacketId_);
+                }
+                mqttDiscardStage_ = MqttDiscardStage::Body;
+                mqttDiscardTopicRemaining_ = 0u;
+                mqttDiscardPacketId_ = 0u;
+            }
+            continue;
+        }
+        int packetLength = mqttPacketLength();
         if (packetLength == 0) {
-            break;
+            mqttBuffer_.append(data.at(consumed++));
+            packetLength = mqttPacketLength();
+        }
+        if (packetLength == 0) {
+            continue;
         }
         if (packetLength < 0) {
-            mqttBuffer_.clear();
+            clearMqtt();
             if (malformed != nullptr) {
                 *malformed = true;
             }
             return packets;
         }
-        packets.append(QByteArray(src.constData() + consumed, packetLength));
-        consumed += packetLength;
-    }
-
-    if (hadPending) {
-        if (consumed != 0) {
-            mqttBuffer_.remove(0, consumed);
+        if (packetLength > static_cast<int>(NETCHESSZX_MQTT_PACKET_MAX)) {
+            const uint8_t qos =
+                (static_cast<uint8_t>(mqttBuffer_.at(0)) >> 1) & 0x03u;
+            mqttDiscardRemaining_ =
+                static_cast<uint32_t>(packetLength - mqttBuffer_.size());
+            mqttDiscardStage_ = qos == 1u ? MqttDiscardStage::TopicLenHi
+                                          : MqttDiscardStage::Body;
+            mqttDiscardTopicRemaining_ = 0u;
+            mqttDiscardPacketId_ = 0u;
+            mqttBuffer_.clear();
+            continue;
         }
-    } else if (consumed < src.size()) {
-        mqttBuffer_ = QByteArray(src.constData() + consumed,
-                                 static_cast<int>(src.size() - consumed));
-    } else {
-        mqttBuffer_.clear();
+        const qsizetype copied = std::min<qsizetype>(
+            packetLength - mqttBuffer_.size(), data.size() - consumed);
+        mqttBuffer_.append(data.constData() + consumed, copied);
+        consumed += copied;
+        if (mqttBuffer_.size() == packetLength) {
+            packets.append(mqttBuffer_);
+            mqttBuffer_.clear();
+        }
     }
     return packets;
 }
 
-int DesktopTransportCodec::availableMqttPacketLength(const QByteArray &buffer,
-                                                     qsizetype offset) const
+int DesktopTransportCodec::mqttPacketLength() const
 {
-    const qsizetype available = buffer.size() - offset;
-
-    if (available < 2) {
+    if (mqttBuffer_.size() < 2) {
         return 0;
     }
-    int multiplier = 1;
-    int remaining = 0;
-    int used = 0;
-    for (qsizetype i = offset + 1;
-         i < buffer.size() && i < offset + 5;
-         ++i) {
-        const auto encoded = static_cast<unsigned char>(buffer.at(i));
-        remaining += (encoded & 0x7f) * multiplier;
-        multiplier *= 128;
-        used = static_cast<int>(i - offset);
-        if ((encoded & 0x80) == 0) {
-            const int total = used + 1 + remaining;
-            if (total > static_cast<int>(NETCHESSZX_MQTT_PACKET_MAX)) {
+    uint32_t remaining = 0u;
+    uint32_t multiplier = 1u;
+    int headerLength = 1;
+    for (int i = 1; i < mqttBuffer_.size() && i < 5; ++i) {
+        const auto encoded = static_cast<unsigned char>(mqttBuffer_.at(i));
+        remaining += static_cast<uint32_t>(encoded & 0x7fu) * multiplier;
+        multiplier <<= 7;
+        headerLength = i + 1;
+        if ((encoded & 0x80u) == 0u) {
+            const uint32_t total = static_cast<uint32_t>(headerLength) + remaining;
+            if (total > static_cast<uint32_t>(NETCHESSZX_MQTT_PACKET_MAX) &&
+                (static_cast<unsigned char>(mqttBuffer_.at(0)) & 0xf0u) != 0x30u) {
                 return -1;
             }
-            return available >= total ? total : 0;
+            return static_cast<int>(total);
         }
     }
-    return available >= 5 ? -1 : 0;
+    if (mqttBuffer_.size() >= 5) {
+        return -1;
+    }
+    return 0;
 }
 
 bool DesktopTransportCodec::decodeMqttPacket(const QByteArray &raw,
@@ -210,6 +326,38 @@ bool DesktopTransportCodec::decodeMqttPacket(const QByteArray &raw,
     result->payload = QByteArray(reinterpret_cast<const char *>(packet.payload),
                                  packet.payload_len);
     return true;
+}
+
+uint16_t DesktopTransportCodec::mqttQos1PublishId(const QByteArray &raw)
+{
+    const auto byteAt = [&raw](qsizetype i) {
+        return static_cast<unsigned>(static_cast<unsigned char>(raw.at(i)));
+    };
+    if (raw.size() < 2 || (byteAt(0) >> 4) != 0x3u ||
+        ((byteAt(0) >> 1) & 0x3u) != 1u) {
+        return 0u;
+    }
+    qsizetype remaining = 0;
+    qsizetype pos = 1;
+    for (int shift = 0;; shift += 7) {
+        if (pos >= raw.size() || shift > 21) {
+            return 0u;
+        }
+        const unsigned encoded = byteAt(pos++);
+        remaining += static_cast<qsizetype>(encoded & 0x7fu) << shift;
+        if ((encoded & 0x80u) == 0u) {
+            break;
+        }
+    }
+    const qsizetype end = pos + remaining;
+    if (pos + 2 > raw.size() || pos + 2 > end) {
+        return 0u;
+    }
+    const qsizetype idPos = pos + 2 + ((byteAt(pos) << 8) | byteAt(pos + 1));
+    if (idPos + 2 > raw.size() || idPos + 2 > end) {
+        return 0u;
+    }
+    return static_cast<uint16_t>((byteAt(idPos) << 8) | byteAt(idPos + 1));
 }
 
 QByteArray DesktopTransportCodec::encodeMqttConnect(

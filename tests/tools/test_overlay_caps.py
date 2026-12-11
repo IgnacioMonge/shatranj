@@ -59,6 +59,75 @@ def main() -> int:
         result = run_checker(fixture, policy)
         assert result.returncode == 0, result.stderr
 
+        # C includes inherit their overlay's policy, including shared cyclic headers.
+        included = session / "calls.inc"
+        header = fixture / "src" / "common" / "calls.h"
+        header.parent.mkdir(parents=True)
+        included.write_text('#include "common/calls.h"\nspectrum_gui_set_status(0);\n',
+                            encoding="utf-8")
+        header.write_text(
+            '#include "../spectrum/session/calls.inc"\n'
+            'void spectrum_gui_add_chat(char who, const char *text);\n'
+            '#define UNUSED_CALL spectrum_gui_add_chat\n'
+            'static uint8_t helper(void) {\n'
+            '    return spectrum_key_poll();\n}\n',
+            encoding="utf-8",
+        )
+        connect.write_text('#include "calls.inc"\n', encoding="utf-8")
+        tx.write_text('#include "calls.inc"\n', encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1
+        for overlay in ("mqtt_connect", "mqtt_tx"):
+            assert (f"overlay {overlay}: src/common/calls.h imports "
+                    "spectrum_key_poll (input)") in result.stderr
+            assert (f"overlay {overlay}: src/spectrum/session/calls.inc imports "
+                    "spectrum_gui_set_status (gui)") in result.stderr
+        assert "spectrum_gui_add_chat" not in result.stderr
+        included.write_text('#include "common/calls.h"\n', encoding="utf-8")
+
+        header.write_text(
+            '#include "../spectrum/session/calls.inc"\n'
+            '#define CALL_ALIAS CALL\n'
+            '#define CALL() \\\n    spectrum_append_text(0, 0)\n'
+            'static void helper(void) { CALL_ALIAS(); }\n',
+            encoding="utf-8",
+        )
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1
+        assert ("overlay mqtt_tx: src/common/calls.h imports "
+                "spectrum_append_text (text)") in result.stderr
+        assert "overlay mqtt_connect:" not in result.stderr
+        header.write_text("static void helper(void) { spectrum_key_poll(); }\n",
+                          encoding="utf-8")
+        policy_data = json.loads(policy.read_text(encoding="utf-8"))
+        for overlay in ("mqtt_connect", "mqtt_tx"):
+            policy_data["overlays"][overlay]["allowed_caps"].append("input")
+        policy.write_text(json.dumps(policy_data), encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 0, result.stderr
+        header.write_text("static void helper(void) { spectrum_gui_add_chat(0, 0); }\n",
+                          encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1
+        assert "imports spectrum_gui_add_chat (banned)" in result.stderr
+        connect.write_text("spectrum_append_text\n", encoding="utf-8")
+        tx.write_text("spectrum_net_mqtt_presence_payload\n", encoding="utf-8")
+
+        # ASM INCLUDE uses ASM EXTERN matching, even when the include is outside asm/overlay.
+        assembly = fixture / "asm/overlay/mqtt_connect/probe.asm"
+        assembly.parent.mkdir(parents=True)
+        assembly.write_text('INCLUDE "asm/shared.inc"\n', encoding="utf-8")
+        asm_header = fixture / "asm/shared.inc"
+        asm_header.write_text('INCLUDE "shared.inc"\nEXTERN _spectrum_uart_flush\n',
+                              encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1
+        assert ("overlay mqtt_connect: asm/shared.inc imports "
+                "_spectrum_uart_flush (uart)") in result.stderr
+        asm_header.write_text("EXTERN _spectrum_append_text\n", encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 0, result.stderr
+
         setup = fixture / "src" / "spectrum" / "overlay" / "setup_ovl.c"
         setup.parent.mkdir(parents=True)
         setup.write_text("\n".join(BANNED), encoding="utf-8")
@@ -113,6 +182,21 @@ def main() -> int:
             f"unassigned overlay source: {unassigned.relative_to(fixture).as_posix()}"
             in result.stderr
         )
+        # Every new study group must be checked in both C and ASM sources.
+        for group in ("review_io", "review", "study", "review_pgn",
+                      "pgn_text", "pgn_tag", "pgn_san"):
+            source = setup.parent / f"{group}_ovl.c"
+            source.write_text("spectrum_uart_flush\n", encoding="utf-8")
+            assembly = fixture / f"asm/overlay/{group}/probe.asm"
+            assembly.parent.mkdir(parents=True)
+            assembly.write_text("EXTERN _spectrum_uart_flush\n", encoding="utf-8")
+            result = run_checker(fixture, policy)
+            for path, symbol in ((source, "spectrum_uart_flush"),
+                                 (assembly, "_spectrum_uart_flush")):
+                assert (f"overlay {group}: {path.relative_to(fixture).as_posix()} "
+                        f"imports {symbol} (uart)") in result.stderr
+            source.unlink()
+            assembly.unlink()
     print("Overlay capability negative check ok")
     return 0
 

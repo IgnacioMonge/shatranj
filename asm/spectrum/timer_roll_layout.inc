@@ -1,5 +1,5 @@
-IFNDEF NETCHESSZX_TABOPTION_COUNT
-NETCHESSZX_TABOPTION_COUNT EQU 6
+IFNDEF NETCHESSZX_MENU_FILE_TEXT_COL
+NETCHESSZX_MENU_FILE_TEXT_COL EQU 1
 ENDIF
 
 IFNDEF timer_roll_buffer
@@ -10,28 +10,22 @@ timer_roll_buffer EQU 0x3f18
 IFNDEF timer_roll_font
 timer_roll_font EQU 0x3526
 ENDIF
-IFNDEF taboption_labels
-taboption_labels EQU 0x382c
+IFNDEF taboption_game_labels
+taboption_game_labels EQU 0x37ad
 ENDIF
-IFNDEF taboption_transitions
-taboption_transitions EQU 0x3863
-ENDIF
-IFNDEF taboption_actions
-taboption_actions EQU 0x386e
+IFNDEF taboption_game_sub_labels
+taboption_game_sub_labels EQU 0x381d
 ENDIF
 ELSE
 timer_roll_buffer EQU 0x67cb
 IFNDEF timer_roll_font
 timer_roll_font EQU 0x6027
 ENDIF
-IFNDEF taboption_labels
-taboption_labels EQU 0x632d
+IFNDEF taboption_game_labels
+taboption_game_labels EQU 0x62ae
 ENDIF
-IFNDEF taboption_transitions
-taboption_transitions EQU 0x6364
-ENDIF
-IFNDEF taboption_actions
-taboption_actions EQU 0x636f
+IFNDEF taboption_game_sub_labels
+taboption_game_sub_labels EQU 0x631e
 ENDIF
 ENDIF
 taboption_cache EQU timer_roll_buffer+5

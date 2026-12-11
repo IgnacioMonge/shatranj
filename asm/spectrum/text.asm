@@ -3,6 +3,7 @@ SECTION code_user
 PUBLIC _spectrum_append_text
 PUBLIC _spectrum_append_u16
 PUBLIC _spectrum_streq
+EXTERN session_reply_copyz
 
 ; uint8_t spectrum_streq(const char *a, const char *b) __z88dk_callee
 ; SDCC/IY stack: [return][a][b]; leave only return for RET.
@@ -32,13 +33,7 @@ _spectrum_append_text:
     pop de
     pop bc
     push af
-append_text_loop:
-    ld a, (bc)
-    inc bc
-    ld (de), a
-    inc de
-    or a
-    jr nz, append_text_loop
+    call session_reply_copyz
     dec de
     ex de, hl
     ret

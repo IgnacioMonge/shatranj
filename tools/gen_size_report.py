@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from gen_next_nex import LOADER_COMPRESSED_BANK_BASE, NEXT_EXTRA_PAGES, PAGE_SIZE
 from gen_overlay_defs import parse_map
 
 
@@ -61,6 +62,70 @@ def bss_regions(symbols: dict[str, int]) -> list[tuple[int, int]]:
     return merged
 
 
+CLASSIC_CACHE_SYMBOLS = {
+    "atlas_count": "ovl_atlas_count",
+    "slots": "classic_cache_slots",
+    "review_max": "classic_review_id",
+}
+
+
+def classic_cache(symbols: dict[str, int]) -> dict[str, int] | None:
+    """Atlas headroom against asm/esxdos/classic_bank_layout.inc, if linked."""
+    if not all(name in symbols for name in CLASSIC_CACHE_SYMBOLS.values()):
+        return None
+    cache = {key: symbols[name] for key, name in CLASSIC_CACHE_SYMBOLS.items()}
+    count, slots = cache["atlas_count"], cache["slots"]
+    if count > slots:
+        raise SystemExit(f"Classic atlas has {count} overlays for {slots} cache slots")
+    free = slots - count
+    review_claim = slots - cache["review_max"] if count <= cache["review_max"] else 0
+    return {
+        **cache,
+        "atlas_free_slots": free,
+        "review_cache_claim_slots": review_claim,
+        "unassigned_slots": free - review_claim,
+    }
+
+
+def classic_cache_lines(cache: dict[str, int]) -> list[str]:
+    count = cache["atlas_count"]
+    lines = [f"[SIZE] CLASSIC_CACHE atlas {count}/{cache['slots']} slots: piece sets "
+             f"in bank tails, REVIEW bank 7 while <= {cache['review_max']}"]
+    lines.append(
+        f"[SIZE] CLASSIC_CACHE 128K build layout: {cache['atlas_free_slots']} slots beyond atlas, "
+        f"{cache['review_cache_claim_slots']} for REVIEW, {cache['unassigned_slots']} unassigned"
+    )
+    for label, limit in (("REVIEW bank-7 store", cache["review_max"]),):
+        if count > limit:
+            lines.append(f"[WARN] CLASSIC_CACHE {label} is off: atlas {count} > {limit}")
+        elif count == limit:
+            lines.append(f"[WARN] CLASSIC_CACHE {label} has no headroom: "
+                         f"one more overlay turns it off")
+    return lines
+
+
+def spectranext_pages(symbols: dict[str, int]) -> dict[str, int] | None:
+    markers = {
+        "overlay_pages": "ovl_atlas_page_count",
+        "page_budget": "ovl_atlas_page_budget",
+        "extra_pages": "ovl_atlas_extra_pages",
+        "unreserved_headroom_pages": "ovl_atlas_page_headroom",
+    }
+    if not all(name in symbols for name in markers.values()):
+        return None
+    return {key: symbols[name] for key, name in markers.items()}
+
+
+def next_pages(symbols: dict[str, int]) -> dict[str, object] | None:
+    """Next post-boot game pages, tied to the loader's compressed page base."""
+    if "next_compressed_page_base" not in symbols:
+        return None
+    if symbols["next_compressed_page_base"] != LOADER_COMPRESSED_BANK_BASE * 2:
+        raise SystemExit("Next loader compressed page base differs from gen_next_nex.py")
+    return {"extra_pages": list(NEXT_EXTRA_PAGES),
+            "extra_bytes": len(NEXT_EXTRA_PAGES) * PAGE_SIZE}
+
+
 def make_report(args: argparse.Namespace) -> dict[str, object]:
     symbols = parse_map(args.map)
     code_full = file_size(args.code_bin)
@@ -73,6 +138,11 @@ def make_report(args: argparse.Namespace) -> dict[str, object]:
     register_sp = symbols.get("__register_sp", symbols.get("TAR__register_sp"))
     if register_sp == 0:
         register_sp = 0x10000
+    # Classic keeps fixed buffers above its stack (IM2 table, high scratch):
+    # the stack's floor is the last BSS region below the initial SP.
+    stack_floor = max((tail for _head, tail in regions
+                       if register_sp is not None and tail <= register_sp),
+                      default=bss_end)
 
     artifacts = {
         "code_bin": code_full,
@@ -123,16 +193,25 @@ def make_report(args: argparse.Namespace) -> dict[str, object]:
             "ram_end": hex_addr(bss_end),
             "bss_end": hex_addr(bss_end),
             "stack_guard": hex_addr(STACK_GUARD),
-            "stack_guard_gap_bytes": (STACK_GUARD - bss_end)
-            if bss_end is not None
+            "stack_guard_gap_bytes": (STACK_GUARD - stack_floor)
+            if stack_floor is not None
             else None,
             "register_sp": hex_addr(register_sp),
-            "register_sp_gap_bytes": (register_sp - bss_end)
-            if register_sp is not None and bss_end is not None
+            "register_sp_gap_bytes": (register_sp - stack_floor)
+            if register_sp is not None and stack_floor is not None
             else None,
         },
         "overlays": overlay_sizes,
     }
+    cache = classic_cache(symbols)
+    if cache is not None:
+        report["classic_cache"] = cache
+    pages = spectranext_pages(symbols)
+    if pages is not None:
+        report["spectranext_pages"] = pages
+    extra = next_pages(symbols)
+    if extra is not None:
+        report["next_pages"] = extra
     return report
 
 
@@ -298,6 +377,20 @@ def print_summary(report: dict[str, object]) -> None:
     if isinstance(overlays, dict) and overlays:
         parts = [f"{name} {size}" for name, size in overlays.items() if name != "total"]
         print("[SIZE] OVL: " + ", ".join(parts))
+    cache = report.get("classic_cache")
+    if isinstance(cache, dict):
+        for line in classic_cache_lines(cache):
+            print(line)
+    pages = report.get("spectranext_pages")
+    if isinstance(pages, dict):
+        print(f"[SIZE] SPECTRANEXT_PAGES atlas {pages['overlay_pages']} + extra "
+              f"{pages['extra_pages']}/{pages['page_budget']}, "
+              f"{pages['unreserved_headroom_pages']} unreserved budget pages")
+    extra = report.get("next_pages")
+    if isinstance(extra, dict):
+        print(f"[SIZE] NEXT_PAGES {len(extra['extra_pages'])} extra 8K pages "
+              f"({extra['extra_bytes']} bytes) after boot, owned by NEX takeover: "
+              + ",".join(map(str, extra["extra_pages"])))
 
 
 def main(argv: list[str]) -> int:

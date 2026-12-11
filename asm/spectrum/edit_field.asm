@@ -59,17 +59,15 @@ _spectrum_gui_edit_tick:
     ld a, ' '
 
 edit_put_cell:
-    ld e, a
     ld bc, (edit_cell_col)
-    ld a, e
 
 ; A=character, B=screen row, C=4-pixel cell column.
 edit_put:
     ld e, a
-    ld a, b
-    ld (tmp_row), a
     ld a, c
-    ld (tmp_col), a
+    ld c, b
+    ld b, a
+    ld (tmp_row), bc
     ld a, e
     jp draw_char64_pixels_at_tmp
 

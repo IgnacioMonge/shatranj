@@ -34,8 +34,12 @@ PUBLIC _netchesszx_board_theme_index
 PUBLIC _netchesszx_piece_set_index
 PUBLIC _netchesszx_timezone
 PUBLIC _netchesszx_timezone_last
+PUBLIC _netchesszx_review_flags
+PUBLIC _netchesszx_review_every_x
+PUBLIC _netchesszx_audio_mute
 PUBLIC _line_buf
-PUBLIC _NETCHESS_PROTO_ACK_PREFIX
+PUBLIC _NETCHESS_PROTO_CANCEL_DRAW
+PUBLIC _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
 PUBLIC _NETCHESS_PROTO_NACK_PREFIX
 PUBLIC _spectrum_net_payload_scratch
 PUBLIC _netchesszx_session_send_ack_text
@@ -43,7 +47,7 @@ PUBLIC _netchesszx_session_send_ack_text
 EXTERN _setup_step_ovl_entry
 EXTERN _setup_compute_visible_ovl_entry
 EXTERN su_validate_ip
-EXTERN su_step_row
+EXTERN setup_row_step
 
 INCLUDE "asm/app/player_name_layout.inc"
 EXTERN _spectrum_gui_edit_bind
@@ -208,14 +212,15 @@ test_current_contract:
     cp 3
     jp nz, test_bad_create_direct_port
 
-    ; Changing a complete CREATE connection from MQTT to DIRECT must use the
-    ; same cursor filter: IP is static, so LINK advances straight to PORT.
+    ; SPACE on a complete CREATE connection's answered LINK moves MQTT to
+    ; DIRECT and keeps the cursor on LINK: IP is static and the stored port
+    ; stays valid, so nothing opens for editing.
     xor a
     ld (_setup_choice), a
-    ld (_setup_focus_choice + 1), a
     ld (_setup_room_editing), a
     ld a, 1
     ld (_setup_choice + 1), a
+    ld (_setup_focus_choice + 1), a
     ld (_setup_cursor), a
     ld hl, 0x03ff
     ld (_setup_defined_mask), hl
@@ -225,7 +230,10 @@ test_current_contract:
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
     ld a, (_setup_cursor)
-    cp 3
+    cp 1
+    jp nz, test_bad_complete_create_direct_port
+    ld a, (_setup_choice + 1)
+    or a
     jp nz, test_bad_complete_create_direct_port
     ld a, (_setup_room_editing)
     or a
@@ -357,9 +365,9 @@ test_current_contract:
     or a
     jp nz, test_bad_default_room
 
-    ; JOIN+MQTT enters editing with SPACE, not an arrow, and exposes only the
-    ; four hexadecimal characters after the immutable NC prefix. Arrows navigate; only
-    ; SPACE/ENTER opens a field.
+    ; JOIN+MQTT enters editing with SPACE, not an arrow, and exposes the
+    ; broker letter and four hexadecimal characters after the immutable N.
+    ; Arrows navigate; only SPACE/ENTER opens a field.
     ld a, 1
     ld (_setup_choice), a
     ld (_setup_choice + 1), a
@@ -369,12 +377,16 @@ test_current_contract:
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
     ld hl, (_edit_buf)
-    ld de, _netchesszx_mqtt_code + 2
+    ld de, _netchesszx_mqtt_code + 1
     or a
     sbc hl, de
     jp nz, test_bad_room_format
     ld a, (_edit_max)
-    cp 4
+    cp 5
+    jp nz, test_bad_room_format
+    ; A complete room keeps its letter in the field.
+    ld a, (_netchesszx_mqtt_code + 1)
+    cp 'C'
     jp nz, test_bad_room_format
     ld a, 'f'
     ld (CTX_KEY), a
@@ -480,13 +492,12 @@ test_preserved_room_loop:
     ld a, 32
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
-    ld hl, (_netchesszx_mqtt_code)
-    ld de, 0x434e
-    or a
-    sbc hl, de
+    ld a, (_netchesszx_mqtt_code)
+    cp 'N'
     jp nz, test_bad_room_init
-    ld a, (_netchesszx_mqtt_code + 2)
-    or a
+    ld hl, (_netchesszx_mqtt_code + 1)
+    ld a, h
+    or l
     jp nz, test_bad_room_init
     ld a, (_setup_cursor)
     cp 2
@@ -495,20 +506,31 @@ test_preserved_room_loop:
     cp 1
     jp nz, test_bad_room_init
     ld hl, (_edit_buf)
-    ld de, _netchesszx_mqtt_code + 2
+    ld de, _netchesszx_mqtt_code + 1
     or a
     sbc hl, de
     jp nz, test_bad_room_init
     ld a, (_edit_max)
-    cp 4
+    cp 5
     jp nz, test_bad_room_init
     ld a, 0x8a
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
+    ld hl, (_netchesszx_mqtt_code)
+    ld de, 0x434e
+    or a
+    sbc hl, de
+    jp nz, test_bad_room_init
+    ld a, (_netchesszx_mqtt_code + 2)
+    or a
+    jp nz, test_bad_room_init
 
-    ; CREATE+MQTT maps all seed nibbles into hexadecimal room characters.
+    ; CREATE+MQTT maps all seed nibbles into hexadecimal room characters
+    ; (GAME's first answer).
     ld hl, 0xabcd
     ld (0x5c78), hl
+    ld hl, 0
+    ld (_setup_defined_mask), hl
     xor a
     ld (_setup_focus_choice), a
     ld a, 1
@@ -529,7 +551,70 @@ test_created_room_loop:
     inc hl
     djnz test_created_room_loop
 
-    ; Navigation skips no visible row and reaches ACTION after ten DOWNs.
+    ; MQTT's row 3 is the room's broker, beside ROOM: DOWN reaches it.
+    ld hl, test_room
+    ld de, _netchesszx_mqtt_code
+    ld bc, 7
+    ldir
+    ld a, 1
+    ld (_setup_choice + 1), a
+    ld hl, 0x000f
+    ld (_setup_visible_mask), hl
+    ld a, 2
+    ld (_setup_cursor), a
+    ld a, 0x82
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_cursor)
+    cp 3
+    jp nz, test_bad_broker_nav
+    ; SPACE rolls its letter C, D, E, C in place, marks the record dirty and
+    ; redraws the line.
+    xor a
+    ld (_setup_config_dirty), a
+    ld a, 32
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_netchesszx_mqtt_code + 1)
+    cp 'D'
+    jp nz, test_bad_broker_roll
+    ld a, (_setup_cursor)
+    cp 3
+    jp nz, test_bad_broker_roll
+    ld a, (_setup_room_editing)
+    or a
+    jp nz, test_bad_broker_roll
+    ld a, (_setup_config_dirty)
+    or a
+    jp z, test_bad_broker_roll
+    ld a, (CTX_FLAGS)
+    and 0x0b
+    cp 0x0b
+    jp nz, test_bad_broker_roll
+    call _setup_step_ovl_entry
+    ld a, (_netchesszx_mqtt_code + 1)
+    cp 'E'
+    jp nz, test_bad_broker_roll
+    call _setup_step_ovl_entry
+    ld a, (_netchesszx_mqtt_code + 1)
+    cp 'C'
+    jp nz, test_bad_broker_roll
+    ; A typed ND or NE room confirms; NF is refused with ROOM's notice.
+    ld a, 'D'
+    call test_broker_confirm
+    jp nz, test_bad_broker_letter
+    ld a, 'E'
+    call test_broker_confirm
+    jp nz, test_bad_broker_letter
+    ld a, 'F'
+    call test_broker_confirm
+    jp z, test_bad_broker_letter
+    ld a, 0x8a
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+
+    ; Navigation skips no visible row and reaches ACTION after eleven
+    ; DOWNs (ten on SpectraNext): NOTAT, COLOR, VIEW and SOUND hold two lines.
     ld a, 1
     ld (_setup_choice + 1), a
     ld hl, 0x07ff
@@ -549,6 +634,9 @@ test_created_room_loop:
     call _setup_step_ovl_entry
     call _setup_step_ovl_entry
     call _setup_step_ovl_entry
+IFNDEF NETCHESSZX_SPECTRANEXT
+    call _setup_step_ovl_entry
+ENDIF
     ld a, (_setup_cursor)
     cp 10
     jp nz, test_bad_current_navigation
@@ -695,7 +783,6 @@ test_created_room_loop:
     ld (_setup_choice + 1), a
     ld (_setup_cursor), a
     ld (_netchesszx_direct_host), a
-    ld a, 1
     ld (_setup_focus_choice), a
     ld hl, 0x03ff
     ld (_setup_defined_mask), hl
@@ -721,28 +808,35 @@ test_created_room_loop:
     ld (_setup_visible_mask), hl
 
     ; Returning to CREATE reveals COLOR during endpoint refresh. The reducer
-    ; marks that newly visible row explicitly for MENU_CONFIG.
+    ; marks that newly visible row explicitly for MENU_CONFIG, next to GAME,
+    ; whose new value rolls in. From JOIN, ENTER passes REVIEW's focus first.
     xor a
-    ld (_setup_focus_choice), a
     ld (_setup_cursor), a
+    ld hl, _setup_defined_mask + 1
+    set 5, (hl)
     ld a, 13
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
     ld a, (_setup_choice)
     or a
     jp nz, test_bad_create_restores_color
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_create_restores_color
     ld a, (CTX_CLEAR)
     cp 0xfe
     jp nz, test_bad_create_restores_color
     ld hl, (CTX_FORCE)
-    ld de, 0x0024
+    ld de, 0x0025
     or a
     sbc hl, de
     jp nz, test_bad_create_restores_color
     jp test_player_name
 
 ; NAME (logical row 11) appears once TIME is defined, holds GAME SETUP back
-; until it is answered, and sits between TIME and COLOR in navigation.
+; until it is answered, and sits between TIME and NOTAT in navigation. GAME
+; SETUP then opens in screen order: NOTAT (VIEW and SOUND with it), CREATE's
+; COLOR beside it, BOARD.
 test_player_name:
     xor a
     ld (_setup_choice), a
@@ -763,12 +857,35 @@ test_player_name:
     ld de, test_visible_out
     call _setup_compute_visible_ovl_entry
     ld hl, (test_visible_out)
-    ld de, 0x083f
+    ld de, 0x085f
+    or a
+    sbc hl, de
+    jp nz, test_bad_player_name_visible
+    ld hl, 0x085f
+    ld (test_visible_out), hl
+    ld de, test_visible_out
+    call _setup_compute_visible_ovl_entry
+    ld hl, (test_visible_out)
+    ld de, 0x087f
+    or a
+    sbc hl, de
+    jp nz, test_bad_player_name_visible
+    ; JOIN skips COLOR: an answered NOTAT reveals BOARD.
+    ld a, 1
+    ld (_setup_choice), a
+    ld hl, 0x085f
+    ld (test_visible_out), hl
+    ld de, test_visible_out
+    call _setup_compute_visible_ovl_entry
+    xor a
+    ld (_setup_choice), a
+    ld hl, (test_visible_out)
+    ld de, 0x08df
     or a
     sbc hl, de
     jp nz, test_bad_player_name_visible
 
-    ; TIME <-> NAME <-> COLOR, never through logical order.
+    ; TIME <-> NAME <-> NOTAT, never through logical order.
     ld hl, 0x0bff
     ld (_setup_visible_mask), hl
     ld hl, 0x0bff
@@ -782,7 +899,7 @@ test_player_name:
     ld (_setup_cursor), a
     ld a, 1
     call test_step_row
-    cp 5
+    cp 6
     jp nz, test_bad_player_name_order
     ld (_setup_cursor), a
     xor a
@@ -800,7 +917,7 @@ test_player_name:
     call test_step_row
     cp 10
     jp nz, test_bad_player_name_order
-    ; JOIN hides COLOR: NAME steps straight to NOTATION and back.
+    ; JOIN hides COLOR: NAME and NOTAT step as before.
     ld hl, 0x0bdf
     ld (_setup_visible_mask), hl
     ld a, 11
@@ -858,7 +975,8 @@ test_player_name:
     jp nz, test_bad_player_name_keys
     ld a, ' '
     ld (test_last_edit_key), a
-    ; An empty name is a valid answer: confirm defines NAME and moves on.
+    ; An empty name is a valid answer: confirm defines NAME and moves on to
+    ; NOTAT, GAME SETUP's first row.
     xor a
     ld (PLAYER_NAME), a
     ld hl, 0x001f
@@ -875,7 +993,7 @@ test_player_name:
     and 0x08
     jp z, test_bad_player_name_confirm
     ld a, (_setup_cursor)
-    cp 5
+    cp 6
     jp nz, test_bad_player_name_confirm
     ld a, (_setup_config_dirty)
     or a
@@ -898,6 +1016,80 @@ test_player_name:
     ld a, (PLAYER_NAME)
     cp 'O'
     jp nz, test_bad_player_name_confirm
+
+    ; An empty NAME takes a typed key as its first character: the key opens
+    ; the editor and types itself. A NAME with text ignores it.
+    xor a
+    ld (_setup_room_editing), a
+    ld (PLAYER_NAME), a
+    ld a, 11
+    ld (_setup_cursor), a
+    ld a, 'a'
+    call test_name_key
+    cp 'A'
+    jp nz, test_bad_type_first
+    ld a, (_setup_room_editing)
+    cp 1
+    jp nz, test_bad_type_first
+    ld a, (_setup_edit_row)
+    cp 11
+    jp nz, test_bad_type_first
+    ld a, 0x8a
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld hl, test_name_before
+    ld de, PLAYER_NAME
+    ld bc, 11
+    ldir
+    ld a, 'c'
+    call test_name_key
+    or a
+    jp nz, test_bad_type_first
+    ld a, (_setup_room_editing)
+    or a
+    jp nz, test_bad_type_first
+
+    ; LEFT/RIGHT move to the other control on the line: SET <-> HINTS and
+    ; GAME <-> LINK, never to a hidden one.
+    ld hl, 0x0bff
+    ld (_setup_visible_mask), hl
+    ld a, 8
+    ld (_setup_cursor), a
+    ld a, 0x84
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_cursor)
+    cp 9
+    jp nz, test_bad_partner
+    ld hl, (CTX_FORCE)
+    ld de, 0x0300
+    or a
+    sbc hl, de
+    jp nz, test_bad_partner
+    ld a, 0x83
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_cursor)
+    cp 8
+    jp nz, test_bad_partner
+    xor a
+    ld (_setup_cursor), a
+    ld a, 0x84
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_cursor)
+    cp 1
+    jp nz, test_bad_partner
+    ld hl, 0x0001
+    ld (_setup_visible_mask), hl
+    xor a
+    ld (_setup_cursor), a
+    ld a, 0x84
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_partner
 
     ; JOIN+DIRECT: an accepted IP keeps the valid stored port defined and
     ; continues at TIME instead of walking the user through PORT.
@@ -960,9 +1152,10 @@ test_player_name:
     cp 3
     jp nz, test_bad_join_ip_port
 
-    ; A GAME change on an unfinished menu keeps only GAME defined and clears
-    ; from LINK. The CREATE+DIRECT zero word must not define IP: that
-    ; auto-room rule belongs to LINK alone.
+    ; A GAME change on an unfinished menu keeps only GAME defined, clears
+    ; from LINK and keeps the cursor on GAME. The CREATE+DIRECT zero word
+    ; must not define IP: that auto-room rule belongs to LINK alone. ENTER
+    ; moves JOIN to CREATE past REVIEW's focus (defined-mask bit 13).
     ld a, 1
     ld (_setup_choice), a
     xor a
@@ -971,7 +1164,7 @@ test_player_name:
     ld (_setup_focus_choice + 1), a
     ld (_setup_cursor), a
     ld (_setup_room_editing), a
-    ld hl, 0x081f
+    ld hl, 0x281f
     ld (_setup_defined_mask), hl
     ld hl, 0x001f
     ld (_setup_visible_mask), hl
@@ -987,7 +1180,7 @@ test_player_name:
     cp 1
     jp nz, test_bad_game_wipe
     ld a, (_setup_cursor)
-    cp 1
+    or a
     jp nz, test_bad_game_wipe
     ; The first GAME answer with that zero word clears nothing either.
     xor a
@@ -1013,8 +1206,9 @@ test_player_name:
     cp 1
     jp nz, test_bad_game_first
 
-    ; Re-selecting an unchanged GAME/LINK on a complete menu only steps on:
-    ; GAME to LINK, MQTT LINK to ROOM, CREATE+DIRECT LINK past IP to PORT.
+    ; ENTER on a complete menu's answered GAME/LINK commits the next value
+    ; and keeps the cursor: the value rolls (PAINT on its row) and the rows
+    ; below render. GAME CREATE -> JOIN, then LINK MQTT -> DIRECT.
     xor a
     ld (_setup_choice), a
     ld (_setup_focus_choice), a
@@ -1022,32 +1216,17 @@ test_player_name:
     ld (_setup_choice + 1), a
     ld (_setup_focus_choice + 1), a
     xor a
-    call test_reselect
+    call test_answered
     jp nz, test_bad_reselect_game
+    ld a, (_setup_choice)
     cp 1
     jp nz, test_bad_reselect_game
-    ld de, 0x0003
-    call test_force_is
-    jp nz, test_bad_reselect_game
     ld a, 1
-    call test_reselect
+    call test_answered
     jp nz, test_bad_reselect_mqtt
-    cp 2
+    ld a, (_setup_choice + 1)
+    or a
     jp nz, test_bad_reselect_mqtt
-    ld de, 0x0006
-    call test_force_is
-    jp nz, test_bad_reselect_mqtt
-    xor a
-    ld (_setup_choice + 1), a
-    ld (_setup_focus_choice + 1), a
-    inc a
-    call test_reselect
-    jp nz, test_bad_reselect_direct
-    cp 3
-    jp nz, test_bad_reselect_direct
-    ld de, 0x000a
-    call test_force_is
-    jp nz, test_bad_reselect_direct
 
     ; Confirming emptied endpoint text is refused with that field's notice
     ; and reopens the editor on it: ROOM, IP, then PORT.
@@ -1059,7 +1238,7 @@ test_player_name:
     ld (_setup_choice), a
     ld (_setup_choice + 1), a
     ld a, 2
-    ld de, _netchesszx_mqtt_code + 2
+    ld de, _netchesszx_mqtt_code + 1
     call test_empty_confirm
     jp nz, test_bad_empty_room
     cp 4
@@ -1084,11 +1263,172 @@ test_player_name:
     jp nz, test_bad_empty_port
     cp 5
     jp nz, test_bad_empty_port
+
+    ; GAME: REVIEW (defined-mask bit 12 chosen, 13 focused). ENTER cycles
+    ; CREATE, JOIN, REVIEW in place: REVIEW keeps the cursor on GAME and
+    ; leaves GAME, COLOR, NOTAT, BOARD, SET and ACTION; CREATE leaves it
+    ; again. LEFT/RIGHT find no partner there. Entering and leaving roll
+    ; GAME and ask MENU_CONFIG for CLEAR_REVIEW: only the rows that go and
+    ; come change, never the whole panel.
     xor a
     ld (_setup_room_editing), a
+    ld (_setup_cursor), a
+    ld (_setup_focus_choice), a
+    ld (_setup_choice), a
+    ld hl, 0x0fff
+    ld (_setup_defined_mask), hl
+    ld (_setup_visible_mask), hl
+    ld a, 13
+    call test_review_key
+    ld a, (_setup_choice)
+    cp 1
+    jp nz, test_bad_review_mode
+    ld a, 13
+    call test_review_key
+    ld a, (_setup_defined_mask + 1)
+    and 0x30
+    cp 0x30
+    jp nz, test_bad_review_mode
+    ld a, (_netchesszx_review_flags)
+    and 0x40
+    jp z, test_bad_review_mode
+    call test_review_toggle_ctx
+    jp nz, test_bad_review_mode
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_review_mode
+    ld hl, (_setup_defined_mask)
+    ld (test_visible_out), hl
+    ld de, test_visible_out
+    call _setup_compute_visible_ovl_entry
+    ld hl, (test_visible_out)
+    ld de, 0x05f3
+    or a
+    sbc hl, de
+    jp nz, test_bad_review_mode
+    ld (_setup_visible_mask), de
+    ; Under REVIEW, SOUND (row 15) stays read-only OFF and UP/DOWN skip it.
+    ld a, 5
+    ld (_setup_cursor), a
+    ld a, 1
+    call test_step_row
+    cp 7
+    jp nz, test_bad_review_mode
+    ld (_setup_cursor), a
+    xor a
+    call test_step_row
+    cp 5
+    jp nz, test_bad_review_mode
+    xor a
+    ld (_setup_cursor), a
+    ; RIGHT moves to LIST, in LINK's slot. ENTER rolls ALL, PGN, SAVED in
+    ; place (LIST's paint and roll), keeping the cursor and the other
+    ; review options; LEFT goes back to GAME.
+    ld a, 0x84
+    call test_review_key
+    ld a, (_setup_cursor)
+    dec a
+    jp nz, test_bad_review_list
+    ld a, 0xfc
+    ld (_netchesszx_review_flags), a
+    xor a
+    ld (_setup_config_dirty), a
+    ld a, 13
+    call test_review_key
+    ld a, 13
+    call test_review_key
+    ld a, (_netchesszx_review_flags)
+    cp 0xfe
+    jp nz, test_bad_review_list
+    ld a, (_setup_config_dirty)
+    dec a
+    jp nz, test_bad_review_list
+    ld a, 13
+    call test_review_key
+    ld a, (_netchesszx_review_flags)
+    cp 0xfc
+    jp nz, test_bad_review_list
+    ld a, (_setup_cursor)
+    dec a
+    jp nz, test_bad_review_list
+    ld a, (CTX_FORCE)
+    cp 2
+    jp nz, test_bad_review_list
+    ld a, (CTX_FLAGS)
+    and 0x0a
+    cp 0x0a
+    jp nz, test_bad_review_list
+    ld a, 0x83
+    call test_review_key
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_review_mode
+    ld a, 13
+    call test_review_key
+    ld a, (_setup_defined_mask + 1)
+    and 0x30
+    jp nz, test_bad_review_mode
+    ld a, (_netchesszx_review_flags)
+    and 0x40
+    jp nz, test_bad_review_mode
+    call test_review_toggle_ctx
+    jp nz, test_bad_review_mode
+    ld a, (_setup_choice)
+    or a
+    jp nz, test_bad_review_mode
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_review_mode
+    ; Outside REVIEW, COLOR <-> SOUND <-> BOARD resumes normally.
+    ld hl, 0x07ff
+    ld (_setup_visible_mask), hl
+    ld a, 5
+    ld (_setup_cursor), a
+    ld a, 1
+    call test_step_row
+    cp 15
+    jp nz, test_bad_review_mode
+    ld a, 7
+    ld (_setup_cursor), a
+    xor a
+    call test_step_row
+    cp 15
+    jp nz, test_bad_review_mode
+    xor a
+    ld (_setup_cursor), a
+    ld (_setup_room_editing), a
+    jp test_store_result
+test_review_key:
+    ld (CTX_KEY), a
+    jp _setup_step_ovl_entry
+test_bad_review_list:
+    ld a, 49
+    jp test_store_result
+; Z when a REVIEW toggle asked for CLEAR_REVIEW, GAME's roll (PAINT and its
+; force bit), RENDER, TIME/ACTION and SUPPRESS.
+test_review_toggle_ctx:
+    ld a, (CTX_CLEAR)
+    cp 0xfd
+    ret nz
+    ld a, (CTX_FORCE)
+    and 1
+    xor 1
+    ret nz
+    ld a, (CTX_FLAGS)
+    and 0x3b
+    cp 0x3b
+    ret
+test_bad_review_mode:
+    ld a, 41
     jp test_store_result
 test_bad_join_ip_port:
     ld a, 99
+    jp test_store_result
+test_bad_type_first:
+    ld a, 80
+    jp test_store_result
+test_bad_partner:
+    ld a, 81
     jp test_store_result
 test_bad_game_wipe:
     ld a, 70
@@ -1105,6 +1445,39 @@ test_bad_reselect_mqtt:
 test_bad_reselect_direct:
     ld a, 74
     jp test_store_result
+test_bad_broker_nav:
+    ld a, 82
+    jp test_store_result
+test_bad_broker_roll:
+    ld a, 83
+    jp test_store_result
+test_bad_broker_letter:
+    ld a, 84
+    jp test_store_result
+
+; A = broker letter. Types NA1234 over ROOM's editor and confirms it.
+; Z when the room was accepted (the editor closed), else NZ.
+test_broker_confirm:
+    push af
+    ld hl, test_room
+    ld de, _netchesszx_mqtt_code
+    ld bc, 7
+    ldir
+    pop af
+    ld (_netchesszx_mqtt_code + 1), a
+    ld a, 1
+    ld (_setup_choice), a
+    ld (_setup_choice + 1), a
+    ld (_setup_room_editing), a
+    ld a, 2
+    ld (_setup_cursor), a
+    ld (_setup_edit_row), a
+    ld a, 13
+    ld (CTX_KEY), a
+    call _setup_step_ovl_entry
+    ld a, (_setup_room_editing)
+    or a
+    ret
 test_bad_empty_room:
     ld a, 75
     jp test_store_result
@@ -1151,39 +1524,40 @@ test_editing_de:
     sbc hl, de
     ret
 
-; A = cursor (0 GAME, 1 LINK). SELECT with the focused value already stored
-; on a complete menu (ACTION visible). Returns NZ if anything but the cursor
-; step and its PAINT|SUPPRESS repaint happened, else A = new cursor.
-test_reselect:
+; A = cursor (0 GAME, 1 LINK). ENTER on a complete menu (ACTION visible).
+; Z when the cursor stayed, the row is marked to roll (PAINT and its bit in
+; CTX_FORCE) and the rows below render.
+test_answered:
     ld (_setup_cursor), a
+    ld (test_answered_row), a
     xor a
     ld (_setup_room_editing), a
-    ld a, 0x5a
-    ld (_setup_action_focus), a
     ld hl, 0x03ff
     ld (_setup_defined_mask), hl
     ld hl, 0x07ff
     ld (_setup_visible_mask), hl
-    ld a, 32
+    ld a, 13
     ld (CTX_KEY), a
     call _setup_step_ovl_entry
     ld a, (CTX_FLAGS)
-    cp 0x0a
-    ret nz
-    ld a, (CTX_CLEAR)
-    inc a
+    and 0x03
+    cp 0x03
     ret nz
     ld a, (_setup_room_editing)
     or a
     ret nz
-    ld a, (_setup_action_focus)
-    cp 0x5a
+    ld a, (test_answered_row)
+    ld hl, _setup_cursor
+    cp (hl)
     ret nz
-    ld de, 0x03ff
-    call test_mask_is
-    ret nz
-    ld a, (_setup_cursor)
+    inc a
+    ld b, a
+    ld hl, CTX_FORCE
+    and (hl)
+    cp b
     ret
+test_answered_row:
+    DEFB 0
 
 ; DE = expected CTX_FORCE / defined mask. Z when equal.
 test_force_is:
@@ -1198,7 +1572,7 @@ test_hl_is:
 
 ; A = direction (1 down, 0 up). Exercises the Setup visual-order stepper.
 test_step_row:
-    jp su_step_row
+    jp setup_row_step
 
 ; A = typed key while editing NAME. Returns the key forwarded to the editor.
 test_name_key:
@@ -1782,12 +2156,23 @@ _netchesszx_timezone:
     defb 0
 _netchesszx_timezone_last:
     defb 0
+_netchesszx_review_flags:
+    defb 0
+_netchesszx_review_every_x:
+    defb 0
+_netchesszx_audio_mute:
+    defb 0
 
 _netchesszx_session_send_ack_text:
     ret
 
-_NETCHESS_PROTO_ACK_PREFIX:
-    defb "ACK ",0
+; shrink_kernels.asm aliases ACK, DRAW and TAKEBACK to tails of these.
+_NETCHESS_PROTO_CANCEL_DRAW:
+    defm "CANCEL DRAW"
+    defb 0
+_NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX:
+    defm "CANCEL TAKEBACK "
+    defb 0
 _NETCHESS_PROTO_NACK_PREFIX:
     defb "NACK ",0
 _line_buf:

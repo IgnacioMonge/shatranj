@@ -300,8 +300,7 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_TAKEBACK_PLY": frozenset(("takeback_snapshot_ply",)),
     "SESSION_APP_RESTORE_CHUNK": frozenset(("restore_b64_pending",)),
     "SESSION_APP_RESTORE_DECODE_VALID": frozenset((
-        "restore_b64_pending", "restore_host_color_ok", "restore_snapshot",
-        "spectrum_restore_decode",
+        "restore_decode_session",
     )),
     "SESSION_APP_RESTORE_APPLY": frozenset((
         "saveload_apply_snapshot", "spectrum_gui_is_board_flipped",
@@ -379,30 +378,28 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_APPLY_PENDING_MOVE": frozenset(("apply_pending_local_move",)),
     "SESSION_APP_CLEAR_PENDING_MOVE": frozenset(("pending_local_clear",)),
     "SESSION_APP_REJECT_MOVE": frozenset(("notify_move_rejected",)),
+    # Our own illegal move: the same notice, without the ERROR cue.
+    "SESSION_APP_REJECT_LOCAL_MOVE": frozenset(("notify_local_move_rejected",)),
     "SESSION_APP_WAIT_FOR_ACK": frozenset(("notify_wait_opponent_ack",)),
     "SESSION_APP_SEND_BUSY_MOVE_REPLY": frozenset(("send_busy_move_reply",)),
     "SESSION_APP_MOVE_IS_LEGAL": frozenset(("spectrum_board_is_legal_move",)),
-    "SESSION_APP_SHOW_LOCAL_MOVE": frozenset((
-        "move_san_or_fallback", "spectrum_gui_notify_persistent",
-    )),
+    # Move text and verdict go through the game ports (game_ports.inc).
+    "SESSION_APP_SHOW_LOCAL_MOVE": frozenset(),
     "SESSION_APP_CLEAR_MOVE_HINTS": frozenset(("movement_hints_clear",)),
     "SESSION_APP_SHOW_LOCAL_RESIGN": frozenset(("spectrum_gui_notify_persistent",)),
-    "SESSION_APP_SHOW_WAITING_RESIGN_ACK": frozenset((
-        "spectrum_gui_notify_persistent",
-    )),
+    "SESSION_APP_SHOW_WAITING_RESIGN_ACK": frozenset(),
     "SESSION_APP_NOTICE_LOAD_CANCELLED": frozenset(("notify_info",)),
     "SESSION_APP_STOP_INPUT_SHOW_CURSOR": frozenset((
         "input_stop_and_show_cursor",
     )),
     "SESSION_APP_STOP_EDIT_CLEAR": frozenset(("edit_stop_clear",)),
     "SESSION_APP_APPLY_REMOTE_MOVE": frozenset((
-        "move_display_text", "move_san_prepare",
         "notify_move_rejected", "spectrum_board_apply_trusted_move_with_undo",
         "spectrum_board_cells", "spectrum_gui_prepare_move",
         "spectrum_gui_set_board_snapshot", "takeback_snapshot_save",
         "spectrum_stats_undo",
     )),
-    "SESSION_APP_FINISH_REMOTE_MOVE": frozenset(("finish_applied_move",)),
+    "SESSION_APP_FINISH_REMOTE_MOVE": frozenset(),
 }
 LEGACY_PENDING_STORAGE = re.compile(
     r"\bstatic\s+(?:uint8_t|uint16_t|char)\s+(?:game_ply|pending_local_ply|"
@@ -451,7 +448,8 @@ def check_session_storage_owners(sources: dict[str, str]) -> list[str]:
             for line in source.splitlines():
                 code = line.split(";", 1)[0].strip()
                 if SESSION_STORAGE.search(code) and not re.fullmatch(
-                    r"(?:EXTERN\s+\w+|ld\s+(?:a|bc|de|hl),\s*\(_\w+\))",
+                    r"(?:EXTERN\s+\w+|ld\s+(?:a|bc|de|hl),\s*"
+                    r"\(_\w+(?:\s*\+\s*\d+)?\))",
                     code, re.IGNORECASE,
                 ):
                     errors.append(f"{path}: session storage is read-only in ASM")
@@ -654,7 +652,9 @@ def self_test() -> None:
             raise SystemExit("[ERR] session storage guard accepted a foreign writer")
     for code in (
         "ld (_netchesszx_host_color), a",
+        "ld (_netchesszx_session_state+12), a",
         "ld hl, _netchesszx_mqtt_session_id",
+        "ld hl, _netchesszx_session_state+12",
         "defc alias = _netchesszx_session_state",
     ):
         if not check_session_storage_owners({"asm/overlay/probe.asm": code}):
@@ -663,7 +663,8 @@ def self_test() -> None:
             raise SystemExit("[ERR] session storage guard accepted an unregistered ASM owner")
     if check_session_storage_owners({
         "src/spectrum/app/app.c": "if (netchesszx_session_view()->game_ply == 1) {}",
-        "asm/overlay/probe.asm": "EXTERN _netchesszx_local_color\nld a, (_netchesszx_local_color)",
+        "asm/overlay/probe.asm": "EXTERN _netchesszx_local_color\n"
+            "ld a, (_netchesszx_local_color)\nld a, (_netchesszx_session_state+12)",
         "src/spectrum/session/state.h": "netchesszx_session_state.game_ply = value;",
     }):
         raise SystemExit("[ERR] session storage guard rejected owner/view/ASM read")

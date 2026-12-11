@@ -4,14 +4,12 @@ _spectrum_render_board:
     call clear_screen
     call draw_banner
     call draw_banner_separator
-    call restore_board_frame_attrs
-    call draw_board_coords
-    call draw_board
-    jp draw_board_frame
+    jr render_board_area_tail
 
 _spectrum_render_board_area:
     ld (board_ptr), hl
     call clear_board_coords
+render_board_area_tail:
     call restore_board_frame_attrs
     call draw_board_coords
     call draw_board

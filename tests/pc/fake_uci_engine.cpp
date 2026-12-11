@@ -8,6 +8,9 @@
 //                                   next process answers normally
 //   SHATRANJ_FAKE_UCI_CRASH_ALWAYS  exit on every "go"
 //   SHATRANJ_FAKE_UCI_START_LOG     append one line per process start
+//   SHATRANJ_FAKE_UCI_ID_DELAY_MS   sleep this long before answering "uci", to
+//                                   exercise the asynchronous name probe
+//   SHATRANJ_FAKE_UCI_READY_DELAY_MS delay the final startup acknowledgement
 #if defined(_MSC_VER)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -51,6 +54,8 @@ int main()
     }
     const char *delay = envOrNull("SHATRANJ_FAKE_UCI_DELAY_MS");
     const int delayMs = delay != nullptr ? std::atoi(delay) : 0;
+    const char *idDelay = envOrNull("SHATRANJ_FAKE_UCI_ID_DELAY_MS");
+    const int idDelayMs = idDelay != nullptr ? std::atoi(idDelay) : 0;
     const char *crashFile = envOrNull("SHATRANJ_FAKE_UCI_CRASH_FILE");
     const bool crashAlways = envOrNull("SHATRANJ_FAKE_UCI_CRASH_ALWAYS") != nullptr;
     std::vector<std::string> moves;
@@ -81,10 +86,16 @@ int main()
             line.pop_back();
         }
         if (line == "uci") {
+            if (idDelayMs > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(idDelayMs));
+            }
             std::puts("id name Stockfish Fake");
             std::puts("id author NetChessZX tests");
             std::puts("uciok");
         } else if (line == "isready") {
+            if (const char *delay = envOrNull("SHATRANJ_FAKE_UCI_READY_DELAY_MS")) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(delay)));
+            }
             std::puts("readyok");
         } else if (line.compare(0, 2, "go") == 0) {
             if (crashAlways || (crashFile != nullptr && !fileExists(crashFile))) {

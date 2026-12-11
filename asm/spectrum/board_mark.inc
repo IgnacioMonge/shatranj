@@ -1,4 +1,9 @@
 draw_square_mark:
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, c3d_store_mark
+ENDIF
     call compute_square_bc
     ld a, b
     ld (piece_row), a

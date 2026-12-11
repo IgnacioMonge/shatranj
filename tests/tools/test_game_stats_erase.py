@@ -21,17 +21,27 @@ UNEXPECTED_CALLS = (
     "_esx_fopen", "_esx_fcreate", "_esx_fcreate_new", "_esx_fopen_update",
     "_esx_commit", "_esx_fseek_end", "_spxn_xfs_fseek", "_stj_spxn_adopt_new",
     "_esx_fsync", "_esx_fseek_set", "_esx_fread", "_esx_fwrite",
-    "_esx_fclose", "_esx_mkdir", "_spxn_rom_error",
+    "_esx_fclose", "_esx_mkdir", "_spxn_rom_error", "_esx_fopen_write_trunc",
     "_spectrum_net_background_drain", "_spectrum_net_runtime_fat_date",
     "_spectrum_net_runtime_fat_time", "_spectrum_net_runtime_fat_day_delta",
 )
 
 
 def cases() -> list[tuple[str | None, bool, int]]:
-    valid = ("A", "01", "_", "aZ09_", "abcdefgh", "AZ09_z1_")
+    # A bare slot name gets .STJ; the review browser passes full 8.3 names
+    # (.STJ or .PGN), whose extension is kept.
+    # S-05 spike: esxDOS/NextZXOS READDIR returns the uppercase SFN alias
+    # (F_OPENDIR b=0); XFS returns the raw VFS name, case kept. The wider
+    # SpectraNext set (space, +,;=[]) was declined: all three targets accept
+    # only the conservative FAT 8.3 short-name set.
+    valid = ("A", "01", "_", "aZ09_", "abcdefgh", "AZ09_z1_",
+             "G14.PGN", "0168jf26.stj", "abcdefgh.pgn", "A.B",
+             "a-b", "MY-GAME.PGN", "CARLSE~1.PGN", "G14.P-N",
+             "!#$%&'()", "@^`{}~_1", "\xc9TUDE.PGN")
     invalid = (
-        None, "", "ABCDEFGHI", "a/b", "A.B", "a b", "a-b", ":",
-        "[", "`", "{", "\x7f",
+        None, "", "ABCDEFGHI", "a/b", "a b", ":", "[", "\x7f", "\x01", "\x1f",
+        'a"b', "a*b", "a+b", "a,b", "a;b", "a<b", "a=b", "a>b", "a?b",
+        "a\\b", "a]b", "a|b", ".PGN", "A.B.C", "LONGNAME9.PGN", "G14.PGNX",
     )
     return ([(name, True, result) for name in valid for result in (0, 1, 256)]
             + [(name, False, 1) for name in invalid])
@@ -50,7 +60,7 @@ def run_target(temp: Path, target: str) -> int:
         prefix = f"case_{index}"
         if name is not None:
             data.append(f"{prefix}_name: DEFB " +
-                        ",".join(str(b) for b in name.encode("ascii") + b"\0"))
+                        ",".join(str(b) for b in name.encode("latin-1") + b"\0"))
         lines.extend([
             f" ld hl,{prefix}_name" if name is not None else " ld hl,0",
             " ld (0x5fe0),hl",
@@ -101,13 +111,20 @@ def run_target(temp: Path, target: str) -> int:
     data.extend([
         "PUBLIC ja_io_buf, _esx_handle, _esx_count, _spxn_regs",
         "PUBLIC _spectrum_journal_fd, _spectrum_journal_pend",
+        "PUBLIC _spectrum_stj_info, _spectrum_stj_info_load",
         "_esx_result: DEFW 0\n_esx_buf: DEFW 0\n_esx_count: DEFW 0",
         "_esx_handle: DEFB 0\n_spxn_regs: DEFS 16",
         "_spectrum_journal_fd: DEFB 0\n_spectrum_journal_pend: DEFB 0",
+        "_spectrum_stj_info: DEFS 32\n_spectrum_stj_info_load: DEFS 33",
         "io_calls: DEFB 0\nio_kind: DEFB 0\nunexpected_calls: DEFB 0\nio_result: DEFW 0",
         "io_source: DEFW 0\nsource_copy: DEFW 0\ndestination_copy: DEFW 0",
         "ja_io_buf: DEFS 160",
     ])
+    if target == "classic":
+        # erase_classic copies the directory prefix of journal_append's ja_tmp.
+        append = (ROOT / "asm/overlay/saveload/journal_append.asm").read_text()
+        tmp_path = append.rsplit("ja_tmp:\n", 1)[1].split("\n", 1)[0].strip()
+        data.extend(["PUBLIC ja_tmp", "ja_tmp: " + tmp_path + "\n DEFB 0"])
     harness = temp / f"erase_{target}.asm"
     harness.write_text("\n".join(lines + data) + "\n", encoding="ascii")
     binary = harness.with_suffix(".bin")
@@ -150,7 +167,11 @@ def run_target(temp: Path, target: str) -> int:
         assert value(prefix + "_sp", 2) == 0xFF00, label
         if valid:
             directory = "/CFG/" if target == "spectranext" else "/SYS/CONFIG/"
-            expected = (directory + name.upper() + ".STJ").encode("ascii")
+            encoded = name.encode("latin-1")
+            # bytes.upper() folds ASCII only; SpectraNext keeps the XFS name.
+            expected = (directory.encode() +
+                        (encoded if target == "spectranext" else encoded.upper()) +
+                        (b"" if "." in name else b".STJ"))
             assert path(prefix + "_source") == expected, label
             assert path(prefix + "_after") == expected, label
             destination = (expected[:-3] + b"DEL" if target == "spectranext" else b"")

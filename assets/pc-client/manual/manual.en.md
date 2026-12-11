@@ -17,7 +17,7 @@ Internet (MQTT).
 
 Open **Preferences** (gear button, or Ctrl+, / Cmd+,) to set your name, the
 board and pieces, and the Stockfish engine. Press **?** or F1 at any time to
-open this manual.
+open this manual. Choose your language at the top of the window.
 
 ## Connecting
 
@@ -31,9 +31,13 @@ open this manual.
 
 ### MQTT (Internet)
 
-- Both players select `MQTT`, use the same broker (default
-  `broker.hivemq.com`, port 1883) and the same **room** code (`NC` followed by
-  four hexadecimal digits, for example `NC1A2B`).
+- Both players select `MQTT` and use the same **room** code: `N`, a broker
+  letter and four hexadecimal digits, for example `NC1A2B`. The letter picks
+  the broker (port 1883): `C` `broker.hivemq.com`, `D` `test.mosquitto.org`,
+  `E` `broker.emqx.io`.
+- The host can pick another broker from the list in the **HOST** field if one
+  is down; the room code changes with it. Typing the code sets the guest's
+  broker.
 - One player joins as **Host** and the other as **Guest**.
 
 When the opponent is ready, the bottom bar ends with `VS ZX`, `VS NXT`,
@@ -52,6 +56,10 @@ when playing desktop-to-Spectranext.
 - On your turn, click the piece and then the target square. Legal targets are
   highlighted when hints are enabled. You can also type a move such as `e2e4`
   (or `e7e8q` for a promotion) in the message box.
+- When a pawn reaches its last rank by clicking, four pieces appear beside
+  the destination. Click one to send the move. Use **Q/R/B/N** or the arrow
+  keys to preview a piece on the destination and **Enter** to send it.
+  **Esc** or the close button cancels. The opponent's ACK commits the move.
 - The message box sends chat to your opponent (up to 42 characters). Enter
   sends the line.
 - Commands typed in the message box:
@@ -81,22 +89,65 @@ before the next move commits, keeping both positions synchronized. Load's
 deadline covers approval, before the position is transferred. Older peers may
 need their operator to close a question that they cannot withdraw automatically.
 
-- `/save name` (or the save button) stores the current position in
-  `Documents/Shatranj/Saves` as a `.stj` file.
+- `/save` (or the save button) stores the position in the first free slot;
+  `/save name` stores it as `name.stj` and asks before replacing an existing
+  file. Named saves load with `/load name`. Saves live in
+  `Documents/Shatranj/Saves`.
 - `/load name` (or the load button) proposes that position to your opponent.
   The opponent must accept, and the host must play the same colour as in the
-  saved game.
+  saved game. It also opens `.stj` saves copied from a Spectrum.
 - Statistics restart from the loaded position.
+
+### Importing PGN and reviewing a game
+
+With no active connection or game, press **Review** and open a `.pgn` or `.stj`
+file. The window is read-only: **First**, **Previous**, **Next** and **Last**
+navigate the positions; the left/right arrows, **Home** and **End** work too.
+Close the window to return to the application. Review does not change the
+source file or send moves to an opponent.
+
+PGN supports one orthodox game from the initial position and checks every move
+for legality. Comments and analysis variations are skipped; FEN starts and
+multiple-game files are rejected. Limits are 1 MiB and 32,767 plies. A complete
+Spectrum STJ1 or STJ2 journal provides replayable history. STJ2 can also show
+the players, result, duration and a private note for the current position.
+Qt writes STJ2 snapshots with game information. Its own saves and partial
+journals open at the saved position.
 
 ## Preferences
 
-Preferences open in their own window. **OK** applies the changes and
-**Cancel** discards them.
+**OK** saves your preferences. **Cancel** discards edits to those settings.
+Installing, updating or uninstalling Stockfish changes the files on your
+computer immediately.
 
 ### Board
 
 Chessboard texture, piece set and legal-move hints. These can be changed at
 any time, even during a game.
+
+The **3D board** box on the **View** row, or the **3D** button in the board's
+top right corner (**2D** while in 3D), shows the board in perspective, as
+VIEW 3D does on the Spectrum: the chosen texture in a frame of the board's
+colour, seen from behind your side, and the chosen piece set as solid pieces
+with light, highlights and shadows (california, mpchess and totoy keep the
+shapes of the Next).
+Click a piece or a square to move. Clicking the visible part of a piece picks
+that piece, even where it covers the square behind it. With the board focused,
+the arrow keys move a dashed cursor and Enter or Space plays its square. Flip
+and typed moves work as in 2D.
+
+The board's corner buttons stay in the same place in 2D and 3D: flip at the
+bottom left, full screen at the bottom right, and the view buttons from the top
+right corner leftwards. In 3D, next to **2D**, the four-point star turns on
+camera moves: while it is lit, drag the board with either mouse button to walk
+the camera around it and up or down, and the wheel moves it closer or further;
+a click still plays. Turn it off and the camera stays put while you play. The
+house, shown once the camera has moved, brings it back behind your side.
+
+The full-screen button, or F11, shows the board full screen in 2D or 3D: the
+board takes the screen, with the move list and the chat in a strip on the
+right. F11 or Esc returns to the normal window. With merida the 3D pieces are a
+classic Staunton set.
 
 ### Player
 
@@ -145,7 +196,8 @@ again.
 While Stockfish plays you cannot move pieces yourself, ask for a takeback,
 offer a draw or resign: those buttons leave the window and `/takeback`,
 `/draw` and `/resign` are refused. You can still chat and answer the draw
-and takeback requests your opponent sends.
+and takeback requests your opponent sends. If Stockfish stops (the turn
+label shows `STOCKFISH STOPPED`), `/resign` is available again.
 
 ### What your opponent sees
 
@@ -173,7 +225,7 @@ same way as a desktop client:
   connection screen, or give it your local IP when it is the guest.
 - **MQTT**: both sides use the same broker and room code.
 
-The Spectrum promotes pawns to a queen automatically. Names, chat and
+Promotion choices use the same move protocol on desktop and Spectrum. Names, chat and
 announcements from Stockfish appear on the Spectrum screen as on the desktop.
 
 ## Troubleshooting

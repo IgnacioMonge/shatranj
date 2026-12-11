@@ -10,6 +10,7 @@ struct ClientPreferences {
     QString boardTexture;                     // empty: default board
     QString pieceSet = QStringLiteral("merida");
     bool showHints = true;
+    bool view3d = false;                      // perspective board instead of the flat grid
     QString playerName;                       // valid user name or empty
     bool engineShown = true;                  // Player: You/Stockfish in main window
     bool enginePlays = false;                 // Stockfish moves this side

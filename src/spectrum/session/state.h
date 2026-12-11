@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "spectrum/platform/text.h"
+#include "common/game_limits.h"
 
 #define CONTROL_PENDING_RESET 1u
 #define CONTROL_PENDING_DRAW_SENT 2u
@@ -15,13 +16,11 @@
 #define CONTROL_IS_CANCEL(value) \
     (((value) & 0x80u) != 0u)
 #define CONTROL_IS_RESET(value) \
-    ((value) == CONTROL_PENDING_RESET || \
-     (value) == CONTROL_PENDING_RESET_WAIT || \
-     (value) == CONTROL_PENDING_RESET_CANCEL)
+    (((value) & ~0x80u) == CONTROL_PENDING_RESET || \
+     (value) == CONTROL_PENDING_RESET_WAIT)
 #define CONTROL_IS_LOCAL_DRAW(value) \
-    ((value) == CONTROL_PENDING_DRAW_SENT || \
-     (value) == CONTROL_PENDING_DRAW_WAIT || \
-     (value) == CONTROL_PENDING_DRAW_CANCEL)
+    (((value) & ~0x80u) == CONTROL_PENDING_DRAW_SENT || \
+     (value) == CONTROL_PENDING_DRAW_WAIT)
 #define CONTROL_IS_WAIT(value) \
     ((value) == CONTROL_PENDING_RESET_WAIT || \
      (value) == CONTROL_PENDING_DRAW_WAIT)
@@ -63,7 +62,7 @@ typedef struct netchesszx_session_state {
     uint8_t start_pending;
     uint8_t control_pending;
     uint8_t mqtt_seat_probed;
-    char pending_local_move[6];
+    char pending_local_move[GAME_MOVE_TEXT_LEN + 1u];
 #ifndef NETCHESSZX_HOST_SESSION_TEST
     uint8_t answer_replay_polls;
     uint8_t answer_replay_event;

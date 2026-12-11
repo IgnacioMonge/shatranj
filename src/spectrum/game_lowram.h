@@ -1,0 +1,43 @@
+#ifndef NETCHESSZX_SPECTRUM_GAME_LOWRAM_H
+#define NETCHESSZX_SPECTRUM_GAME_LOWRAM_H
+
+/* Chess layout of the game-owned fixed low-RAM slots that lowram_map.h
+   reserves. Include spectrum/lowram_map.h, never this header directly. */
+#ifndef NETCHESSZX_LOWRAM_GAME_STATE_ADDR
+#error "include spectrum/lowram_map.h instead of spectrum/game_lowram.h"
+#endif
+
+/* Game state slot: the live board, then the rules overlay's board copy. */
+#define NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR 0x5f60
+#define NETCHESSZX_LOWRAM_BOARD_CELL_COUNT 64u
+#define NETCHESSZX_LOWRAM_RULES_BOARD_ADDR 0x5fa0
+#define NETCHESSZX_LOWRAM_CHESS_BOARD_END \
+    (NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR + NETCHESSZX_LOWRAM_BOARD_CELL_COUNT)
+#define NETCHESSZX_LOWRAM_RULES_BOARD_END \
+    (NETCHESSZX_LOWRAM_RULES_BOARD_ADDR + NETCHESSZX_LOWRAM_BOARD_CELL_COUNT)
+
+/* Game view slot: one hint bitmask per board row. */
+#define NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR 0x5ff0
+#define NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE 8u
+#define NETCHESSZX_LOWRAM_HINTED_ROWS_END \
+    (NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR + NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE)
+
+/* Game statistics slot: one pair of capture counters per piece type. */
+#define NETCHESSZX_LOWRAM_CHESS_CAPTURES_ADDR NETCHESSZX_LOWRAM_GAME_STATS_SLOT_ADDR
+#define NETCHESSZX_LOWRAM_CHESS_CAPTURES_SIZE 5u
+
+#if NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR != NETCHESSZX_LOWRAM_GAME_STATE_ADDR || \
+    NETCHESSZX_LOWRAM_CHESS_BOARD_END != NETCHESSZX_LOWRAM_RULES_BOARD_ADDR || \
+    NETCHESSZX_LOWRAM_RULES_BOARD_END != NETCHESSZX_LOWRAM_GAME_STATE_END
+#error "chess board and rules board must fill the game state slot"
+#endif
+#if NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR != NETCHESSZX_LOWRAM_GAME_VIEW_ADDR || \
+    NETCHESSZX_LOWRAM_HINTED_ROWS_END != NETCHESSZX_LOWRAM_GAME_VIEW_END
+#error "hinted rows must fill the game view slot"
+#endif
+#if NETCHESSZX_LOWRAM_CHESS_CAPTURES_ADDR != NETCHESSZX_LOWRAM_TURN_STATS_END || \
+    NETCHESSZX_LOWRAM_CHESS_CAPTURES_SIZE > NETCHESSZX_LOWRAM_GAME_STATS_SLOT_SIZE
+#error "chess captures must fit in the game statistics slot after timing"
+#endif
+
+#endif

@@ -23,7 +23,29 @@ static const negative_restore_vector_t negative_restore_vectors[] = {
     {"duplicate black king", 8u, 0x0fu, 0xd0u, NETCHESSZX_SAVE_ERR_BOARD},
     {"duplicate white king", 8u, 0x0fu, 0x60u, NETCHESSZX_SAVE_ERR_BOARD},
     {"white pawn on rank 8", 0u, 0x0fu, 0x10u, NETCHESSZX_SAVE_ERR_BOARD},
-    {"black pawn on rank 1", 31u, 0xf0u, 0x08u, NETCHESSZX_SAVE_ERR_BOARD}
+    {"black pawn on rank 1", 31u, 0xf0u, 0x08u, NETCHESSZX_SAVE_ERR_BOARD},
+    {"idle king in check", 26u, 0x0fu, 0xc0u, NETCHESSZX_SAVE_ERR_BOARD}
+};
+
+typedef struct {
+    const char *name;
+    uint8_t squares[4];
+    char pieces[5];
+    uint8_t side;
+    int common_rc;
+    uint8_t spectrum_ok;
+} attack_snapshot_t;
+
+/* Index = square (row 0 = rank 8); pieces[k] sits on squares[k]. */
+static const attack_snapshot_t attack_snapshots[] = {
+    {"knight check", {4u, 21u, 60u}, "kNK", 0u, NETCHESSZX_SAVE_ERR_BOARD, 0u},
+    {"white pawn check", {28u, 35u, 60u}, "kPK", 0u, NETCHESSZX_SAVE_ERR_BOARD, 0u},
+    {"black pawn check", {4u, 27u, 36u}, "kpK", 1u, NETCHESSZX_SAVE_ERR_BOARD, 0u},
+    {"far rook check", {7u, 4u, 60u}, "krK", 1u, NETCHESSZX_SAVE_ERR_BOARD, 0u},
+    {"far bishop check", {7u, 24u, 60u}, "kbK", 1u, NETCHESSZX_SAVE_ERR_BOARD, 0u},
+    {"blocked rook", {7u, 4u, 36u, 60u}, "krNK", 1u, NETCHESSZX_SAVE_OK, 1u},
+    {"white pawn behind", {28u, 19u, 60u}, "kPK", 0u, NETCHESSZX_SAVE_OK, 1u},
+    {"black pawn behind", {4u, 43u, 36u}, "kpK", 1u, NETCHESSZX_SAVE_OK, 1u}
 };
 
 static void expect_int(const char *name, int got, int want)
@@ -351,6 +373,107 @@ static void test_restore_frame_builder(void)
     }
 }
 
+static void expect_wire_roundtrip(const char *name,
+                                  const netchesszx_save_state_t *state)
+{
+    uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
+    netchesszx_save_state_t out;
+
+    expect_int(name, netchesszx_save_wire_pack(wire, sizeof(wire), state),
+               NETCHESSZX_SAVE_OK);
+    expect_int(name, netchesszx_save_wire_unpack(&out, wire, sizeof(wire)),
+               NETCHESSZX_SAVE_OK);
+}
+
+static void expect_spectrum_accepts(const char *name,
+                                    const netchesszx_save_state_t *state)
+{
+    uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
+    char b64[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+    spectrum_board_snapshot_t snap;
+    netchesszx_save_meta_t meta;
+
+    expect_true(name,
+                netchesszx_save_wire_pack(wire, sizeof(wire), state) ==
+                        NETCHESSZX_SAVE_OK &&
+                    netchesszx_save_wire_b64_encode(b64, sizeof(b64), wire,
+                                                    sizeof(wire)) ==
+                        NETCHESSZX_SAVE_OK &&
+                    spectrum_restore_decode(b64, &snap, &meta) == 1u);
+}
+
+static void test_attack_snapshots(void)
+{
+    size_t i;
+    uint8_t k;
+    char b64[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+    uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
+    char name[48];
+    spectrum_board_snapshot_t snap;
+    netchesszx_save_meta_t meta;
+    netchesszx_save_state_t decoded;
+    int rc;
+
+    for (i = 0u; i < sizeof(attack_snapshots) / sizeof(attack_snapshots[0]);
+         ++i) {
+        const attack_snapshot_t *row = &attack_snapshots[i];
+
+        memset(&snap, 0, sizeof(snap));
+        memset(snap.cells, '.', sizeof(snap.cells));
+        for (k = 0u; row->pieces[k] != '\0'; ++k) {
+            snap.cells[row->squares[k]] = row->pieces[k];
+        }
+        snap.side = row->side;
+        snap.castle = 0u;
+        snap.ep = -1;
+        memset(&meta, 0, sizeof(meta));
+        meta.ply = row->side ? 3u : 2u;
+        snprintf(name, sizeof(name), "build %s", row->name);
+        expect_true(name, spectrum_restore_build_b64(&snap, &meta, b64) == 1u);
+
+        rc = netchesszx_save_wire_b64_decode(wire, sizeof(wire), b64,
+                                             sizeof(b64));
+        if (rc == NETCHESSZX_SAVE_OK) {
+            rc = netchesszx_save_wire_unpack(&decoded, wire, sizeof(wire));
+        }
+        snprintf(name, sizeof(name), "common %s", row->name);
+        expect_int(name, rc, row->common_rc);
+
+        snprintf(name, sizeof(name), "Spectrum %s", row->name);
+        expect_int(name, spectrum_restore_decode(b64, &snap, &meta),
+                   row->spectrum_ok);
+    }
+}
+
+static void test_idle_king_in_check(void)
+{
+    netchesszx_save_state_t state = sample_state();   /* black to move */
+    expect_spectrum_accepts("Spectrum accepts sample position", &state);
+    state.cells[52] = 'q';                            /* attacks the idle white king on e1 */
+    expect_int("idle king in check", netchesszx_save_state_validate(&state),
+               NETCHESSZX_SAVE_ERR_BOARD);
+    /* White to move; idle black has no moves but is not in check. */
+    memset(state.cells, '.', 64u);
+    state.cells[0] = 'k'; state.cells[10] = 'Q'; state.cells[17] = 'K';
+    state.side = 0u; state.ply = 2u; state.castle = 0u;
+    state.ep = NETCHESSZX_SAVE_EP_NONE;
+    expect_int("idle side without moves accepted",
+               netchesszx_save_state_validate(&state), NETCHESSZX_SAVE_OK);
+    expect_wire_roundtrip("idle side without moves wire", &state);
+    expect_spectrum_accepts("Spectrum accepts idle side without moves", &state);
+    /* White to move and mated (fool's mate); the idle black king is safe. */
+    memcpy(state.cells,
+           "rnb.kbnr" "pppp.ppp" "........" "....p..."
+           "......Pq" ".....P.." "PPPPP..P" "RNBQKBNR", 64u);
+    state.side = 0u; state.ply = 4u; state.castle = 0x0fu;
+    state.ep = NETCHESSZX_SAVE_EP_NONE;
+    expect_int("mover in check accepted",
+               netchesszx_save_state_validate(&state), NETCHESSZX_SAVE_OK);
+    expect_wire_roundtrip("mover in check wire", &state);
+    expect_spectrum_accepts("Spectrum accepts mover in check", &state);
+    test_attack_snapshots();
+}
+
 int main(void)
 {
     test_rejects_bad_state();
@@ -360,6 +483,7 @@ int main(void)
     test_ep_rank();
     test_negative_restore_vectors();
     test_restore_frame_builder();
+    test_idle_king_in_check();
 
     if (failures != 0) {
         printf("%d failure(s)\n", failures);

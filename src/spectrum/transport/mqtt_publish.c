@@ -6,10 +6,25 @@
 extern void netchesszx_host_mqtt_set_context_payload(const char *payload);
 #endif
 
+#ifdef NETCHESSZX_SDCC_IY
+typedef char mqtt_publish_flags_asm_contract[
+    NETCHESSZX_MQTT_TX_CTX_FLAGS == 2 ? 1 : -1];
+
+/* A = publish flags, HL = text: the common tail of session/outgoing.c. */
+uint8_t spectrum_net_mqtt_send_routed(void) __naked
+{
+#asm
+    EXTERN _spectrum_overlay_context
+    ld (_spectrum_overlay_context+2),a
+    jp _spectrum_net_send_text
+#endasm
+}
+#else
 void spectrum_net_mqtt_set_publish_flags(uint8_t flags) NETCHESSZX_FASTCALL
 {
     spectrum_overlay_context[NETCHESSZX_MQTT_TX_CTX_FLAGS] = flags;
 }
+#endif
 
 uint8_t spectrum_net_mqtt_publish(const char *payload) NETCHESSZX_FASTCALL
 {

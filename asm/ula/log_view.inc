@@ -1,25 +1,6 @@
-_spectrum_render_moves:
-    ld (move_ptr), hl
-    ld a, NETCHESSZX_INFO_MOVES_CLEAR_Y
-    ld b, NETCHESSZX_INFO_MOVES_CLEAR_HEIGHT
-    call clear_right_pixel_band_abs
-    ld a, NETCHESSZX_INFO_MOVES_FIRST_Y
-    ld (tmp_scan), a
-    ld b, NETCHESSZX_MOVE_ROWS
-rm_loop:
-    push bc
-    call render_move_current_line
-    ld hl, (move_ptr)
-    ld de, NETCHESSZX_MOVE_SLOT_SIZE
-    add hl, de
-    ld (move_ptr), hl
-    ld a, (tmp_scan)
-    add a, NETCHESSZX_INFO_TIGHT_LINE_STEP
-    ld (tmp_scan), a
-    pop bc
-    djnz rm_loop
-    ret
-
+IFDEF NETCHESSZX_NEXT
+; Next runs the row heads beside the log view in the extension bank;
+; ULA builds run them from GUI_LOG (asm/overlay/gui_log/log_at.inc).
 _spectrum_render_move_at:
     ld de, NETCHESSZX_MOVE_LINES_BASE
     ld bc, NETCHESSZX_INFO_MOVES_FIRST_Y * 256 + NETCHESSZX_MOVE_SLOT_SIZE
@@ -48,14 +29,16 @@ render_log_at_y_loop:
     add a, NETCHESSZX_INFO_TIGHT_LINE_STEP
     djnz render_log_at_y_loop
 render_log_at_y_ready:
-    push af
+    ld (tmp_scan), a
     dec a
     ld b, NETCHESSZX_INFO_TIGHT_LINE_STEP
     call clear_right_pixel_band_abs
-    pop af
-    ld (tmp_scan), a
     ld a, 1
     ld (render_skip_clear), a
+ENDIF
+; Every move row sits above the chat area; the Y alone picks the renderer.
+ASSERT NETCHESSZX_INFO_MOVES_FIRST_Y + (NETCHESSZX_MOVE_ROWS - 1) * NETCHESSZX_INFO_TIGHT_LINE_STEP < NETCHESSZX_INFO_CHAT_FIRST_Y
+render_current_log_line:
     ld a, (tmp_scan)
     cp NETCHESSZX_INFO_CHAT_FIRST_Y
     jp nc, render_chat_current_line
@@ -64,22 +47,10 @@ render_move_current_line:
     ld a, ATTR_TEXT
     ld (current_attr), a
     ld hl, (move_ptr)
-    bit 7, (hl)
-    jr z, rmc_attr_ready
-    res 7, (hl)
-    ld a, ATTR_ERROR
-    ld (current_attr), a
-rmc_attr_ready:
     ld a, (tmp_scan)
     ld b, a
     ld c, NETCHESSZX_INFO_TEXT_COL
     call draw_ikkle_text_abs_y
-    ld a, (current_attr)
-    cp ATTR_ERROR
-    jr nz, rmc_no_restore
-    ld hl, (move_ptr)
-    set 7, (hl)
-rmc_no_restore:
     ld hl, (move_ptr)
     ld de, NETCHESSZX_MOVE_BLACK_OFFSET
     add hl, de
@@ -89,36 +60,51 @@ rmc_no_restore:
     jp draw_ikkle_text_abs_y
 
 ; ULA builds assemble the log scroll into GUI_LOG, its only caller.
-IFDEF NETCHESSZX_NEXT_BANKING
+IFDEF NETCHESSZX_NEXT
 INCLUDE "asm/ula/log_scroll.inc"
 ENDIF
 
+_spectrum_render_moves:
+    ld de, NETCHESSZX_INFO_MOVES_CLEAR_Y * 256 + NETCHESSZX_INFO_MOVES_CLEAR_HEIGHT
+    ld bc, NETCHESSZX_MOVE_ROWS * 256 + NETCHESSZX_MOVE_SLOT_SIZE
+    ld a, NETCHESSZX_INFO_MOVES_FIRST_Y
+    jr render_log_rows
+
 _spectrum_render_chat:
-    ld (move_ptr), hl
-    ld a, NETCHESSZX_INFO_CHAT_CLEAR_Y
-    ld b, NETCHESSZX_INFO_CHAT_CLEAR_HEIGHT
-    call clear_right_pixel_band_abs
+    ld de, NETCHESSZX_INFO_CHAT_CLEAR_Y * 256 + NETCHESSZX_INFO_CHAT_CLEAR_HEIGHT
+    ld bc, NETCHESSZX_CHAT_ROWS * 256 + NETCHESSZX_CHAT_SLOT_SIZE
     ld a, NETCHESSZX_INFO_CHAT_FIRST_Y
+; D/E = clear band Y/height, B/C = rows/slot size, A = first row Y.
+render_log_rows:
+    ld (move_ptr), hl
     ld (tmp_scan), a
-    ld b, NETCHESSZX_CHAT_ROWS
-rc_loop:
     push bc
-    call render_chat_current_line
+    ld a, d
+    ld b, e
+    call clear_right_pixel_band_abs
+    pop bc
+rlr_loop:
+    push bc
+    call render_current_log_line
+    pop bc
     ld hl, (move_ptr)
-    ld de, NETCHESSZX_CHAT_SLOT_SIZE
+    ld e, c
+    ld d, 0
     add hl, de
     ld (move_ptr), hl
     ld a, (tmp_scan)
     add a, NETCHESSZX_INFO_TIGHT_LINE_STEP
     ld (tmp_scan), a
-    pop bc
-    djnz rc_loop
+    djnz rlr_loop
     ret
 
+IFDEF NETCHESSZX_NEXT
 _spectrum_render_chat_at:
     ld de, NETCHESSZX_CHAT_LINES_BASE
     ld bc, NETCHESSZX_INFO_CHAT_FIRST_Y * 256 + NETCHESSZX_CHAT_SLOT_SIZE
     jp render_log_at
+
+ENDIF
 
 render_chat_current_line:
     ld a, ATTR_TEXT
@@ -139,12 +125,6 @@ rc_draw_label:
     call draw_chat_icon_at
     ld a, ATTR_TEXT
     ld (current_attr), a
-    ld hl, (move_ptr)
-    inc hl
-    ld a, (tmp_scan)
-    ld b, a
-    ld c, NETCHESSZX_CHAT_TIME_COL
-    jp draw_ikkle_text_abs_y
 rc_draw_ikkle_line:
     ld hl, (move_ptr)
     inc hl
@@ -154,87 +134,23 @@ rc_draw_ikkle_line:
     jp draw_ikkle_text_abs_y
 
 draw_chat_icon_at:
-    ld (sprite_ptr), hl
-    ld a, NETCHESSZX_CHAT_ICON_BYTE_COL
-    ld (tmp_col), a
-    ld a, 5
-    ld (tmp_char), a
-
-draw_icon_byte_abs_at_tmp:
-    xor a
-    ld (piece_scan), a
-diba_loop:
-    ld hl, (sprite_ptr)
-    ld a, (hl)
-    inc hl
-    ld (sprite_ptr), hl
-    ld c, a
+    ex de, hl
     ld a, (tmp_scan)
-    ld d, a
-    ld a, (piece_scan)
-    add a, d
+    ld c, NETCHESSZX_CHAT_ICON_BYTE_COL
+
+; DE = 5-byte pattern pointer, A = top pixel Y, C = screen byte column.
+blit_5_scanlines:
     call compute_pixel_base
-    ld a, (tmp_col)
+    ld a, c
     add a, l
     ld l, a
-    ld (hl), c
-    ld a, (piece_scan)
-    inc a
-    ld (piece_scan), a
-    ld c, a
-    ld a, (tmp_char)
-    cp c
-    jr nz, diba_loop
-    ret
-
-draw_icon_sprite_at_tmp:
-dci_loop:
-    ld a, (tmp_row)
-    call compute_screen_base
-    ld a, (tmp_scan)
-    add a, h
-    ld h, a
-    ld a, (tmp_col)
-    add a, l
-    ld l, a
-    ex de, hl
-    ld hl, (sprite_ptr)
-    ld a, (hl)
-    inc hl
-    ld (sprite_ptr), hl
-    ld c, a
-    ex de, hl
-    ld a, c
-    and 0xf0
-    rrca
-    rrca
-    rrca
-    rrca
-    ld b, a
-    ld a, (hl)
-    and 0xf0
-    or b
+    ld b, 5
+b5s_loop:
+    ld a, (de)
     ld (hl), a
-    inc hl
-    ld a, c
-    and 0x0f
-    rlca
-    rlca
-    rlca
-    rlca
-    ld b, a
-    ld a, (hl)
-    and 0x0f
-    or b
-    ld (hl), a
-    ld a, (tmp_scan)
-    inc a
-    ld (tmp_scan), a
-    ld a, (tmp_char)
-    ld c, a
-    ld a, (tmp_scan)
-    cp c
-    jr c, dci_loop
+    inc de
+    call pixel_down_hl
+    djnz b5s_loop
     ret
 
 _spectrum_render_input:

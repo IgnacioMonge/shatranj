@@ -4,7 +4,8 @@ PUBLIC test_start
 PUBLIC test_done
 PUBLIC test_result
 PUBLIC _line_buf
-PUBLIC _NETCHESS_PROTO_ACK_PREFIX
+PUBLIC _NETCHESS_PROTO_CANCEL_DRAW
+PUBLIC _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
 PUBLIC _NETCHESS_PROTO_NACK_PREFIX
 PUBLIC _spectrum_net_payload_scratch
 PUBLIC _netchesszx_session_send_ack_text
@@ -79,8 +80,12 @@ test_output:
 
 _line_buf:
     defs 64, 0
-_NETCHESS_PROTO_ACK_PREFIX:
-    defm "ACK "
+; shrink_kernels.asm aliases ACK, DRAW and TAKEBACK to tails of these.
+_NETCHESS_PROTO_CANCEL_DRAW:
+    defm "CANCEL DRAW"
+    defb 0
+_NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX:
+    defm "CANCEL TAKEBACK "
     defb 0
 _NETCHESS_PROTO_NACK_PREFIX:
     defm "NACK "

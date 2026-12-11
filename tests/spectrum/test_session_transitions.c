@@ -41,6 +41,7 @@ static uint8_t fixture_offline;
 static uint8_t fixture_started;
 static uint8_t fixture_peer_left;
 static uint8_t fixture_setup_exit;
+static uint8_t fixture_ack_text_sends;
 static char fixture_sends[2][24];
 static uint8_t fixture_finish_sends;
 static uint8_t fixture_finish_disconnects;
@@ -118,6 +119,7 @@ uint8_t netchesszx_session_role;
 #define SESSION_APP_APPLY_PENDING_MOVE(notation) ((void)0)
 #define SESSION_APP_CLEAR_PENDING_MOVE() ((void)0)
 #define SESSION_APP_REJECT_MOVE() ((void)0)
+#define SESSION_APP_REJECT_LOCAL_MOVE() ((void)0)
 #define SESSION_APP_WAIT_FOR_ACK() ((void)0)
 #define SESSION_APP_OPPONENT_TURN() ((void)0)
 #define SESSION_APP_GAME_NOT_STARTED() ((void)0)
@@ -191,6 +193,7 @@ uint8_t netchesszx_session_mqtt_publish_offline(uint8_t route)
 
 uint8_t netchesszx_session_send_ack_text(const char *text)
 {
+    ++fixture_ack_text_sends;
     return netchesszx_session_send_text(text);
 }
 
@@ -240,6 +243,7 @@ static void fixture_reset(uint8_t failed_send)
     fixture_started = 0u;
     fixture_peer_left = 0u;
     fixture_setup_exit = 0u;
+    fixture_ack_text_sends = 0u;
     fixture_confirmation = CONFIRM_NONE;
 }
 
@@ -635,6 +639,7 @@ static void check_real_decision_clock(void)
                 assert(fixture_confirmation == CONFIRM_NONE &&
                     netchesszx_session_view()->control_pending == 0u &&
                     netchesszx_session_view()->takeback_pending_ply == 0u);
+                if (kind == 7u) { assert(fixture_ack_text_sends == 0u); }
             } else if (kind == 2u) {
                 uint8_t retry;
                 for (retry = 0u; retry <= CONTROL_REPLY_RETRIES; ++retry) {
@@ -652,6 +657,16 @@ static void check_real_decision_clock(void)
 int main(void)
 {
     uint8_t failed_send;
+    unsigned pending;
+
+    for (pending = 0u; pending < 256u; ++pending) {
+        assert(CONTROL_IS_RESET(pending) ==
+            (pending == CONTROL_PENDING_RESET || pending == CONTROL_PENDING_RESET_WAIT ||
+             pending == CONTROL_PENDING_RESET_CANCEL));
+        assert(CONTROL_IS_LOCAL_DRAW(pending) ==
+            (pending == CONTROL_PENDING_DRAW_SENT || pending == CONTROL_PENDING_DRAW_WAIT ||
+             pending == CONTROL_PENDING_DRAW_CANCEL));
+    }
     check_production_answer_replay();
     check_production_declined_replay();
     check_game_over_reset_supersedes_restart_offer();

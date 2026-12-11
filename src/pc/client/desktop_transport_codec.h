@@ -3,6 +3,8 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <cstdint>
@@ -10,6 +12,15 @@
 
 class DesktopTransportCodec final {
 public:
+    static bool isMqttRoomSyntaxOk(const QString &room);
+    // The room's second letter names its broker (docs/wire-contract.md):
+    // C HiveMQ, D Mosquitto, E EMQX. Hosts in letter order; an empty host or
+    // a null letter for anything else.
+    static QStringList mqttBrokerHosts();
+    static QString mqttBrokerForRoom(const QString &room);
+    static QChar mqttRoomLetterForBroker(const QString &host);
+    static bool isDirectIpSyntaxOk(const QString &host);
+
     struct DirectFeedResult {
         bool delivered = false;
         bool overflow = false;
@@ -40,8 +51,12 @@ public:
     void clearMqtt();
     void clear();
 
-    QVector<QByteArray> feedMqtt(const QByteArray &data, bool *malformed);
+    QVector<QByteArray> feedMqtt(const QByteArray &data,
+                                 bool *malformed,
+                                 QVector<uint16_t> *discardedQos1Ids = nullptr);
     static bool decodeMqttPacket(const QByteArray &raw, MqttPacket *packet);
+    // Packet id of a QoS 1 PUBLISH whose header, topic and id fit in raw; 0 otherwise.
+    static uint16_t mqttQos1PublishId(const QByteArray &raw);
 
     static QByteArray encodeMqttConnect(const QByteArray &clientId,
                                         uint16_t keepAliveSeconds,
@@ -60,11 +75,23 @@ public:
     static QByteArray encodeMqttPing();
 
 private:
-    int availableMqttPacketLength(const QByteArray &buffer,
-                                  qsizetype offset) const;
+    int mqttPacketLength() const;
+
+    enum class MqttDiscardStage : uint8_t {
+        Body,
+        TopicLenHi,
+        TopicLenLo,
+        SkipTopic,
+        PacketIdHi,
+        PacketIdLo,
+    };
 
     QHash<uint8_t, QByteArray> directBuffers_;
     QByteArray mqttBuffer_;
+    uint32_t mqttDiscardRemaining_ = 0u;
+    MqttDiscardStage mqttDiscardStage_ = MqttDiscardStage::Body;
+    uint16_t mqttDiscardTopicRemaining_ = 0u;
+    uint16_t mqttDiscardPacketId_ = 0u;
 };
 
 #endif

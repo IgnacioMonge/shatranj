@@ -161,6 +161,25 @@ draw_one_board_square:
     ld a, ' '
 dobs_piece_ready:
     ld (piece_char), a
+IFDEF NETCHESSZX_NEXT_EXTENSION
+    ld a, (next3d_mode)
+    or a
+    jr z, dobs_2d
+    call next_square_sprite_slot
+    ld e, a
+    ld d, 0
+    ld hl, next3d_cache
+    add hl, de
+    ld a, (piece_char)
+    ld (hl), a
+    ld de, 64
+    add hl, de
+    ld (hl), 0
+    ld a, 1
+    ld (next3d_cache_dirty), a
+    ret
+dobs_2d:
+ENDIF
     call square_parity
     jr z, dobs_light
     ld a, (_netchesszx_board_dark_attr)
@@ -289,6 +308,23 @@ nmsm_flags_ready:
 
 next_marker_or_current_square:
     ld (tmp_char), a
+IFDEF NETCHESSZX_NEXT_EXTENSION
+    ld a, (next3d_mode)
+    or a
+    jr z, nmos_2d
+    call next_square_sprite_slot
+    ld e, a
+    ld d, 0
+    ld hl, next3d_cache + 64
+    add hl, de
+    ld a, (tmp_char)
+    or (hl)
+    ld (hl), a
+    ld a, 1
+    ld (next3d_cache_dirty), a
+    ret
+nmos_2d:
+ENDIF
     call next_square_sprite_slot
     ld (tmp_attr), a
     call next_find_marker_slot

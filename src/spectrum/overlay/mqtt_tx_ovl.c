@@ -4,6 +4,41 @@
 #include "spectrum/transport/net.h"
 #include "spectrum/config/session.h"
 #include "spectrum/lowram_map.h"
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_SPECTRANEXT)
+#include "spectrum/app/time.h"
+
+void spectrum_gui_time_changed(uint8_t dirty) __z88dk_fastcall;
+
+void spectrum_net_runtime_set_clock(uint8_t hour, uint8_t minute, uint8_t second)
+{
+    if (hour >= 24u || minute >= 60u || second >= 60u) {
+        return;
+    }
+    spectrum_time_set_clock(hour, minute, second);
+    spectrum_gui_time_changed(SPECTRUM_TIME_DIRTY_CLOCK);
+}
+
+void spectrum_net_runtime_set_fat_stamp(uint16_t date, uint16_t time)
+{
+    (void)time;
+    spectrum_time_set_fat_date(date);
+}
+
+#ifndef NETCHESSZX_NEXT
+/* Classic RTC: TIME_CONFIG left seconds, minutes, hours and the FAT date
+   in ctx[0..4]. */
+uint8_t mqtt_tx_apply_clock_ovl(void)
+{
+    spectrum_net_runtime_set_clock(spectrum_overlay_context[2],
+                                   spectrum_overlay_context[1],
+                                   spectrum_overlay_context[0]);
+    spectrum_net_runtime_set_fat_stamp(
+        (uint16_t)spectrum_overlay_context[3] |
+        ((uint16_t)spectrum_overlay_context[4] << 8), 0u);
+    return 1u;
+}
+#endif
+#endif
 
 extern uint16_t mqtt_next_id;
 extern char line_buf[];
@@ -109,6 +144,15 @@ static char *mqtt_format_sntp_cfg_ovl(int8_t timezone) __z88dk_fastcall
     return spectrum_append_u16(p, (uint8_t)timezone);
 }
 
+#ifndef MQTT_TIME_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define MQTT_TIME_ASM 1
+#else
+#define MQTT_TIME_ASM 0
+#endif
+#endif
+
+#if !MQTT_TIME_ASM
 static uint8_t mqtt_parse_2digits_ovl(const char *p) __z88dk_fastcall
 {
     uint8_t tens = (uint8_t)(p[0] - '0');
@@ -142,9 +186,254 @@ static uint8_t mqtt_month_ovl(const char *p) __z88dk_fastcall
         return 0u;
     }
 }
+#endif
 
-static void mqtt_set_fat_stamp_ovl(const char *base, const char *p,
-                                   uint8_t hour, uint8_t minute)
+#if MQTT_TIME_ASM
+static const char mqtt_epoch[] = " 1970";
+
+/* Find "hh:mm:ss" in the SNTP answer, set the clock from it and, when the
+   text around it is "Mon dd hh:mm:ss 20yy", the FAT date too. Returns 0 for
+   no time, an hour past 23 or the 1970 of an unsynchronized module. */
+static uint8_t mqtt_time_payload_ovl(const char *p) __z88dk_fastcall __naked
+{
+    (void)p;
+#asm
+    push hl                         ; base
+mqtt_time_scan:
+    ld a, (hl)
+    or a
+    jr z, mqtt_time_none
+    push hl                         ; p
+    ld e, 3
+    call mqtt_time_field
+    jr c, mqtt_time_next
+    ld c, a                         ; hour
+    call mqtt_time_colon
+    jr c, mqtt_time_next
+    ld b, a                         ; minute
+    call mqtt_time_colon
+    jr nc, mqtt_time_found
+mqtt_time_next:
+    pop hl
+    inc hl
+    jr mqtt_time_scan
+mqtt_time_fail:
+    pop hl
+mqtt_time_none:
+    pop hl
+    ld l, 0
+    ret
+mqtt_time_found:                    ; A = second, HL = p + 8
+    ld d, a
+    push bc
+    push de
+    ld de, _mqtt_epoch
+    push de
+    push hl
+    call _netchess_after_prefix
+    ld a, h
+    or l
+    pop de
+    pop bc
+    jr nz, mqtt_time_fail
+    ld a, c
+    cp 24
+    jr nc, mqtt_time_fail
+    ld a, d
+    push af
+    inc sp
+    push bc
+    call _spectrum_net_runtime_set_clock
+    pop af
+    inc sp
+    pop de                          ; p
+    pop hl                          ; base
+    call mqtt_time_date
+    ld l, 1
+    ret
+
+; DE = the time found, HL = the start of the text: set the FAT date when the
+; text reads "Mon dd hh:mm:ss 20yy".
+mqtt_time_date:
+    ex de, hl
+    push hl
+    or a
+    sbc hl, de
+    ld de, 11
+    sbc hl, de
+    pop hl
+    ret c                           ; no room for the date before the time
+    dec hl
+    ld a, (hl)                      ; p[-1]
+    cp 0x20
+    ret nz
+    dec hl
+    ld a, (hl)                      ; p[-2]: the units of the day
+    sub 0x30
+    cp 10
+    ret nc
+    ld b, a
+    dec hl
+    ld a, (hl)                      ; p[-3]: its tens, or a space
+    cp 0x20
+    jr z, mqtt_time_day
+    sub 0x30
+    cp 10
+    ret nc
+    ld c, a
+    add a, a
+    add a, a
+    add a, c
+    add a, a
+    add a, b
+    ld b, a
+mqtt_time_day:                      ; B = day
+    dec hl
+    ld a, (hl)                      ; p[-4]
+    cp 0x20
+    ret nz
+    dec hl
+    dec hl
+    dec hl                          ; p - 7: the month
+    push hl
+    push bc
+    call mqtt_time_month
+    pop bc
+    pop hl
+    or a
+    ret z
+    ld c, a                         ; C = month
+    ld de, 15
+    add hl, de                      ; p + 8: " 20yy", read left to right
+    ld a, (hl)
+    cp 0x20
+    ret nz
+    inc hl
+    ld a, (hl)
+    cp 0x32
+    ret nz
+    inc hl
+    ld a, (hl)
+    cp 0x30
+    ret nz
+    inc hl
+    call mqtt_time_field            ; E = 15: tens past 9 fail the range below
+    ret c
+    sub 20
+    cp 32
+    ret nc            ; FAT years 2020..2051
+    add a, 40
+    ld d, a                         ; D = year - 1980
+    ld a, b
+    dec a
+    cp 31
+    ret nc
+    ld a, c
+    cp 8
+    ccf
+    ld a, d
+    adc a, a
+    ld h, a                         ; year << 1 | month >> 3
+    ld a, c
+    rrca
+    rrca
+    rrca
+    and 0xe0
+    or b
+    ld l, a                         ; month << 5 | day
+    ld de, 0
+    push de
+    push hl
+    call _spectrum_net_runtime_set_fat_stamp
+    pop af
+    pop af
+    ret
+
+; HL = ":dd" -> the field below with a tens limit of 6; CY without the colon.
+mqtt_time_colon:
+    ld a, (hl)
+    inc hl
+    cp 0x3a
+    scf
+    ret nz
+    ld e, 6
+; HL = two digits, E = limit of the tens -> A = their value, HL past them;
+; CY when either is not a digit in range. Reads no further than a bad one.
+mqtt_time_field:
+    ld a, (hl)
+    inc hl
+    sub 0x30
+    cp e
+    ccf
+    ret c
+    ld d, a
+    add a, a
+    add a, a
+    add a, d
+    add a, a
+    ld d, a
+    ld a, (hl)
+    inc hl
+    sub 0x30
+    cp 10
+    ccf
+    ret c
+    add a, d
+    ret
+
+; HL = three letters -> A = the month, 0 for none, by the letters that tell
+; the English names apart: a row matches on the first and then gives one
+; month if another letter is its second byte and one if not (0: next row).
+mqtt_time_month:
+    ld d, (hl)
+    inc hl
+    ld c, (hl)
+    inc hl
+    ld b, (hl)
+    ld hl, mqtt_time_months
+mqtt_time_month_row:
+    ld a, (hl)
+    or a
+    ret z
+    inc hl
+    cp d
+    ld a, (hl)
+    inc hl
+    jr nz, mqtt_time_month_next
+    ld e, c
+    bit 7, a                        ; set: the third letter, not the second
+    jr z, mqtt_time_month_letter
+    ld e, b
+mqtt_time_month_letter:
+    and 0x7f
+    cp e
+    ld a, (hl)
+    ret z
+    inc hl
+    ld a, (hl)
+    or a
+    ret nz
+    jr mqtt_time_month_skip
+mqtt_time_month_next:
+    inc hl
+mqtt_time_month_skip:
+    inc hl
+    jr mqtt_time_month_row
+mqtt_time_months:
+    defb 0x41, 0x70, 4, 8           ; Ap, A
+    defb 0x44, 0, 12, 12            ; D
+    defb 0x46, 0, 2, 2              ; F
+    defb 0x4a, 0x61, 1, 0           ; Ja
+    defb 0x4a, 0xee, 6, 7           ; J.n, J
+    defb 0x4d, 0xf2, 3, 5           ; M.r, M
+    defb 0x4e, 0, 11, 11            ; N
+    defb 0x4f, 0, 10, 10            ; O
+    defb 0x53, 0, 9, 9              ; S
+    defb 0
+#endasm
+}
+#else
+static void mqtt_set_fat_stamp_ovl(const char *base, const char *p)
 {
     uint8_t month;
     uint8_t day;
@@ -152,9 +441,11 @@ static void mqtt_set_fat_stamp_ovl(const char *base, const char *p,
     union {
         uint16_t word;
         uint8_t byte[2];
-    } date, time;
+    } date;
 
-    if (p < base + 11u || p[-1] != ' ' || p[-4] != ' ' ||
+    /* Not p[-4]: SDCC writes that index as 0xfffffffc and z80asm saturates
+       it to 0xffff, which tested p[-1] twice. */
+    if (p < base + 11u || p[-1] != ' ' || (p - 7u)[3] != ' ' ||
         p[8] != ' ' || p[9] != '2' || p[10] != '0' ||
         p[11] < '0' || p[11] > '9' ||
         p[12] < '0' || p[12] > '9') {
@@ -176,10 +467,9 @@ static void mqtt_set_fat_stamp_ovl(const char *base, const char *p,
     }
     date.byte[0] = (uint8_t)((month << 5) | day);
     date.byte[1] = (uint8_t)(((year + 20u) << 1) | (month >> 3));
-    time.byte[0] = (uint8_t)(minute << 5);
-    time.byte[1] = (uint8_t)((hour << 3) | (minute >> 3));
-    spectrum_net_runtime_set_fat_stamp(date.word, time.word);
+    spectrum_net_runtime_set_fat_stamp(date.word, 0u);
 }
+
 static uint8_t mqtt_time_payload_ovl(const char *p) __z88dk_fastcall
 {
     const char *base = p;
@@ -205,7 +495,7 @@ static uint8_t mqtt_time_payload_ovl(const char *p) __z88dk_fastcall
             second = mqtt_parse_2digits_ovl(p + 6);
             if (hour < 24u) {
                 spectrum_net_runtime_set_clock(hour, minute, second);
-                mqtt_set_fat_stamp_ovl(base, p, hour, minute);
+                mqtt_set_fat_stamp_ovl(base, p);
                 return 1u;
             }
             return 0u;
@@ -214,6 +504,7 @@ static uint8_t mqtt_time_payload_ovl(const char *p) __z88dk_fastcall
     }
     return 0u;
 }
+#endif
 
 static uint8_t mqtt_capture_time_ovl(void)
 {
@@ -347,15 +638,17 @@ uint8_t next_rtc_sync_time(void);
 #else
 #include "spectrum/transport/msdos_time.h"
 
+typedef char next_rtc_time_const_check[NETCHESSZX_TIME_RTC == 127 ? 1 : -1];
+
 /* NextZXOS RTC via RST 8: M_DRVAPI 0x92 first, M_GETDATE 0x8E as backup.
    reset_line_buf() zeroes line_buf[0..5]; a failed call leaves date 0, which
-   msdos_time_valid rejects — no success flag needed. Volatile reads because
-   the asm stores behind the compiler's back. */
-static uint8_t next_rtc_sync_time(void)
+   msdos_time_valid rejects — no success flag needed. Kept __naked so inline
+   defb opcodes do not trip SDCC's peephole instruction-size parser (info 218). */
+static uint8_t next_rtc_sync_time(void) __naked
 {
-    reset_line_buf();
+    (void)msdos_time_valid;
 #asm
-    push hl
+    call _reset_line_buf
     push ix
     push iy
     ld iy, 0x5C3A
@@ -391,13 +684,24 @@ next_rtc_store:
 next_rtc_done:
     pop iy
     pop ix
-    pop hl
+    ld a, (_netchesszx_timezone)
+    cp 0x7f
+    ld d, 1
+    jr z, next_rtc_apply
+    dec d
+next_rtc_apply:
+    ld bc, (_line_buf + 2)
+    ld hl, (_line_buf)
+    push de
+    inc sp
+    push bc
+    push hl
+    call _msdos_time_valid
+    pop af
+    pop af
+    inc sp
+    ret
 #endasm
-    /* Z80 little-endian: BC/DE landed in line_buf as LSB-first words.
-       Read the mode after firmware clobbers the C argument registers. */
-    return msdos_time_valid(*(volatile uint16_t *)&line_buf[0],
-                            *(volatile uint16_t *)&line_buf[2],
-                            (uint8_t)(netchesszx_timezone == NETCHESSZX_TIME_RTC));
 }
 #endif
 #endif
@@ -471,7 +775,7 @@ static uint8_t mqtt_tx_publish_flags_ovl(uint8_t flags, const char *payload)
         suffix = spectrum_net_mqtt_out_ack_suffix();
         break;
     case NETCHESSZX_SESSION_ROUTE_GAME:
-        suffix = spectrum_net_mqtt_out_suffix();
+        suffix = spectrum_net_mqtt_side_suffix(0u);
         break;
     default:
         return 0u;

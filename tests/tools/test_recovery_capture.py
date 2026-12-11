@@ -94,10 +94,13 @@ SECTION code_user
 EXTERN _recovery_capture_ovl, _recovery_retire_ovl
 PUBLIC _recovery_write_ovl_entry, _spectrum_time_snapshot
 PUBLIC _side_to_move, _castle_rights, _ep_square
-PUBLIC _netchesszx_session_state, _netchesszx_host_color
+PUBLIC _netchesszx_session_state, _netchesszx_host_color, _netchesszx_session_role
 PUBLIC _spectrum_board_view_flipped
-PUBLIC _netchesszx_asm_push_frame_arg, _netchesszx_asm_leave_ix
+PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
+PUBLIC _spectrum_stj_info, _netchesszx_local_color, _netchesszx_transport
+PUBLIC _spectrum_net_runtime_fat_date, _spectrum_net_runtime_fat_time
+PUBLIC _spectrum_net_runtime_fat_day_delta
 
 test_start:
     ld sp, 0xff00
@@ -183,7 +186,7 @@ test_start:
     ld a, (write_calls)
     ld (final_write_calls), a
 
-    ; RETIRE after a chosen exit: nothing outside a live game; a live game
+    ; RETIRE after a chosen exit: nothing outside a guest's live game; a live game
     ; becomes one WRITE of the exact position marked OVER, never offered,
     ; into the record even when the context still holds an output pointer.
     xor a
@@ -292,7 +295,22 @@ retire_payload_ptr: DEFW 0
 retire_payload: DEFS 60
 checkpoint_payload: DEFS 60
 _netchesszx_session_state: DEFS 21
+; STJ2 INFO fill (host oracle: tests/spectrum/test_recovery_capture.c):
+; clock set on 2026-11-30 18:30, DIRECT, local white.
+_spectrum_net_runtime_fat_date:
+    ld hl, (46 << 9) | (11 << 5) | 30
+    ret
+_spectrum_net_runtime_fat_time:
+    ld hl, (18 << 11) | (30 << 5)
+    ret
+_spectrum_net_runtime_fat_day_delta:
+    ld hl, 0
+    ret
+_spectrum_stj_info: DEFS 32
+_netchesszx_local_color: DEFB 0
+_netchesszx_transport: DEFB 0
 _netchesszx_host_color: DEFB 0
+_netchesszx_session_role: DEFB 1       ; JOIN: idle RETIRE writes nothing
 _spectrum_board_view_flipped: DEFB 0
 test_time: DEFB 0,0,0,0,0,1,2,3,4,5,6
 snapshot_initial:
@@ -341,7 +359,7 @@ def run_target(label: str, scratch: int, defines: tuple[str, ...]) -> None:
         # production ones.
         kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
         frame_helpers = kernels[
-            kernels.index("_netchesszx_asm_push_frame_arg:")
+            kernels.index("_netchesszx_asm_ld_hl_ix4:")
             : kernels.index("; Fixed RESTORE RS state kernel.")
         ]
         harness.write_text(HARNESS + "\n" + frame_helpers, encoding="ascii")
@@ -399,6 +417,10 @@ def run_target(label: str, scratch: int, defines: tuple[str, ...]) -> None:
 
         # The checkpoint snapshot is encoded in place at RCV_REC + 6 in the
         # overlay scratch (asm/overlay/recovery/rcv_layout.inc).
+        # The first checkpoint fills INFO's link and start stamp once.
+        info = data("_spectrum_stj_info", 32)
+        assert info[20] == 1, info.hex()  # DIRECT
+        assert info[24:28] == bytes((0x7E, 0x5D, 0xC0, 0x93)), info.hex()
         payload_ptr = value("success_payload_ptr", 2)
         assert payload_ptr == scratch + 6, hex(payload_ptr)
         # C supplies only PLAYED (ply 17); WRITE adds the resident bits.

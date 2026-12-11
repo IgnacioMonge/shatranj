@@ -15,7 +15,10 @@ uint16_t esx_buf;
 uint16_t esx_count;
 uint16_t esx_result;
 uint8_t setup_config_record[NETCHESSZX_APP_CONFIG_READ_SIZE];
+uint8_t spectrum_next_3d_start_view;
 uint8_t netchesszx_link_match;
+char netchesszx_match_code[NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE];
+uint8_t netchesszx_match_code_on;
 
 static int failures;
 
@@ -65,9 +68,10 @@ void esx_fcreate(const char *path)
     esx_handle = 0u;
 }
 
-void esx_fread(void)
+uint8_t config_read_close(void)
 {
     esx_result = 0u;
+    return mock_close_result;
 }
 
 void esx_fwrite(void)
@@ -158,6 +162,25 @@ int main(void)
     uint8_t record[NETCHESSZX_APP_CONFIG_READ_SIZE];
     uint8_t ctx[SPECTRUM_OVERLAY_CONTEXT_SIZE] = {0u};
 
+    {
+        uint8_t set;
+        uint8_t view;
+
+        for (view = 0u; view < 2u; ++view) {
+            for (set = 0u; set < 3u; ++set) {
+                reset_mock();
+                set_valid_runtime();
+                spectrum_next_3d_start_view = view;
+                netchesszx_piece_set_index = set;
+                config_pack(record);
+                CHECK(netchesszx_app_config_validate(record));
+                config_apply(record);
+                CHECK(spectrum_next_3d_start_view == view);
+                CHECK(netchesszx_piece_set_index == set);
+            }
+        }
+    }
+
     reset_mock();
     netchesszx_timezone = 9;
     netchesszx_timezone_last = -4;
@@ -209,14 +232,21 @@ int main(void)
                                  NETCHESSZX_TRANSPORT_DIRECT,
                                  NETCHESSZX_COLOR_WHITE);
     netchesszx_link_match = 1u;
+    netchesszx_match_code_on = 1u;
     config_pack(record);
     CHECK(record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] ==
-          (NETCHESSZX_APP_CONFIG_FLAG_ROLE | NETCHESSZX_APP_CONFIG_FLAG_MATCH));
+          (NETCHESSZX_APP_CONFIG_FLAG_ROLE | NETCHESSZX_APP_CONFIG_FLAG_MATCH |
+           NETCHESSZX_APP_CONFIG_FLAG_MATCH_CODE));
     CHECK(netchesszx_app_config_validate(record));
     netchesszx_link_match = 0u;
+    netchesszx_match_code_on = 0u;
+    strcpy(netchesszx_match_code, "7Q2X");
     config_apply(record);
     CHECK(netchesszx_link_match == 1u);
     CHECK(netchesszx_transport_is_match());
+    /* The CODE choice is saved; the typed code is not. */
+    CHECK(netchesszx_match_code_on == 1u);
+    CHECK(netchesszx_match_code[0] == '\0');
     /* Never with MQTT; plain JOIN DIRECT still needs its IP. */
     record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] |=
         NETCHESSZX_APP_CONFIG_FLAG_TRANSPORT;
@@ -225,7 +255,7 @@ int main(void)
     record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] = NETCHESSZX_APP_CONFIG_FLAG_ROLE;
     record[NETCHESSZX_APP_CONFIG_CRC_OFF] = netchesszx_app_config_crc8(record);
     CHECK(!netchesszx_app_config_validate(record));
-    record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] = 0x08u;
+    record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] = 0x10u;
     record[NETCHESSZX_APP_CONFIG_CRC_OFF] = netchesszx_app_config_crc8(record);
     CHECK(!netchesszx_app_config_validate(record));
     /* A stale flag under MQTT is never written. */
@@ -236,8 +266,11 @@ int main(void)
     config_pack(record);
     CHECK((record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] &
            NETCHESSZX_APP_CONFIG_FLAG_MATCH) == 0u);
+    netchesszx_match_code_on = 1u;
+    strcpy(netchesszx_match_code, "7Q2X");
     CHECK(config_defaults_ovl(NULL) == 1u);
     CHECK(netchesszx_link_match == 0u);
+    CHECK(netchesszx_match_code_on == 0u && netchesszx_match_code[0] == '\0');
     /* The flag is low RAM the TAP never zeroes: a boot without a stored
        record must clear whatever the byte held. */
     netchesszx_link_match = 0xa5u;

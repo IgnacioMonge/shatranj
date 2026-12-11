@@ -4,16 +4,20 @@
 ; wire-snapshot C bodies.
 
 SECTION code_user
+INCLUDE "asm/app/overlay_layout.inc"
 
 PUBLIC _saveload_load_nczs_ovl
 PUBLIC _saveload_save_nczs_ovl
 PUBLIC _saveload_erase_nczs_ovl
+PUBLIC _saveload_stage_ovl
 
 EXTERN _stj_load_ovl
 EXTERN _stj_save_ovl
+EXTERN _stj_stage_ovl
 
 DEFC _saveload_load_nczs_ovl = _stj_load_ovl
 DEFC _saveload_save_nczs_ovl = _stj_save_ovl
+DEFC _saveload_stage_ovl = _stj_stage_ovl
 
 EXTERN stj_build_path, stj_path, _esx_result
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -25,7 +29,7 @@ ENDIF
 ; Entry 2 shares the codec's validated 8.3 path. No second C path builder,
 ; overlay path buffer or SpectraNext staging copy is needed.
 _saveload_erase_nczs_ovl:
-    ld hl, (0x5fe0)
+    ld hl, (OVL_CONTEXT)
     ld a, h
     or l
     jr z, se_bad_name
@@ -33,7 +37,7 @@ _saveload_erase_nczs_ovl:
     call stj_build_path
     jr nz, se_bad_name
     ld a, 2
-    ld (0x5fe4), a
+    ld (OVL_CONTEXT + 4), a
     ld hl, stj_path
 IFDEF NETCHESSZX_SPECTRANEXT
     ; Rename to the same-name .DEL tombstone, preserving flash/XFS semantics.
@@ -59,11 +63,11 @@ ENDIF
     or l
     ret z
     xor a
-    ld (0x5fe4), a
+    ld (OVL_CONTEXT + 4), a
     ld hl, 1
     ret
 se_bad_name:
     ld a, 1
-    ld (0x5fe4), a
+    ld (OVL_CONTEXT + 4), a
     ld hl, 0
     ret

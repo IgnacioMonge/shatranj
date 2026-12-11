@@ -2,6 +2,30 @@
   "description": "Explicit resident variable imports used by cold overlays. New extern state in src/spectrum/overlay/*.c must be added here deliberately; extern functions are checked by overlay capabilities instead.",
   "allowed_extern_state": [
     {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "board_coords_dirty",
+      "owner": "gui",
+      "reason": "GUI_LOG owns the board coordinate sync before its board animations."
+    },
+    {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "active_coord_valid",
+      "owner": "gui",
+      "reason": "GUI_LOG owns the board coordinate sync before its board animations."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "uart_ring_head",
+      "owner": "platform",
+      "reason": "Classic MQTT_CONNECT runs the cold-start UART flush, which resyncs the RX ring."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "uart_ring_tail",
+      "owner": "platform",
+      "reason": "Classic MQTT_CONNECT runs the cold-start UART flush, which resyncs the RX ring."
+    },
+    {
       "path": "src/spectrum/overlay/board_apply_ovl.c",
       "symbol": "side_to_move",
       "owner": "board",
@@ -36,6 +60,12 @@
       "symbol": "ep_square",
       "owner": "board",
       "reason": "RECOVERY RETIRE reads the live position; the BOARD snapshot helper would be a nested overlay call."
+    },
+    {
+      "path": "src/spectrum/overlay/recovery_ovl.c",
+      "symbol": "spectrum_stj_info",
+      "owner": "journal",
+      "reason": "RECOVERY's checkpoint fills the live STJ2 INFO block (names, link, start date, result) that SAVE writes; asm/spectrum/journal.asm owns it."
     },
     {
       "path": "src/spectrum/overlay/direct_ovl.c",
@@ -206,6 +236,12 @@
       "reason": "Spectranext GUI_LOG restores cold side-panel visibility outside nested overlay paths."
     },
     {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "next3d_mode",
+      "owner": "ui/render",
+      "reason": "GUI_LOG animate_board skips the 2D reveal when the 3D board view is active."
+    },
+    {
       "path": "src/spectrum/overlay/menu_logic_ovl.c",
       "symbol": "setup_choice",
       "owner": "app/setup",
@@ -264,6 +300,12 @@
       "symbol": "mqtt_stream_active",
       "owner": "transport/mqtt",
       "reason": "MQTT_CONNECT packet wait stops when a PUBACK failure aborts the resident stream."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "mqtt_discard_remaining",
+      "owner": "transport/mqtt",
+      "reason": "Next MQTT_CONNECT clears pending oversized-packet discard when entering the transparent stream."
     },
     {
       "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
@@ -405,6 +447,12 @@
     },
     {
       "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "spectrum_next_3d_start_view",
+      "owner": "app/setup",
+      "reason": "Next CONFIG stores and restores the confirmed startup board view."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
       "symbol": "setup_config_record",
       "owner": "app/setup",
       "reason": "CONFIG serializes the connection record in Setup's phase-exclusive workspace."
@@ -444,6 +492,60 @@
       "symbol": "spectrum_fileui_used_mask",
       "owner": "fileui",
       "reason": "FILEUI overlay publishes occupied save slots so PICK can generate the first free timestamped 8.3 name without rescanning the SD."
+    },
+    {
+      "path": "src/spectrum/overlay/fileui_ovl.c",
+      "symbol": "spectrum_fileui_review",
+      "owner": "fileui",
+      "reason": "Unified SpectraNext FILEUI overlay reads the resident review-mode selector set by resident fileui.c."
+    },
+    {
+      "path": "src/spectrum/overlay/review_io_ovl.c",
+      "symbol": "esx_handle",
+      "owner": "study/esxdos",
+      "reason": "REVIEW_IO owns its local file adapter; the source is read-only and writes target only the review cache and its notes."
+    },
+    {
+      "path": "src/spectrum/overlay/review_io_ovl.c",
+      "symbol": "esx_buf",
+      "owner": "study/esxdos",
+      "reason": "REVIEW_IO owns its local file adapter; the source is read-only and writes target only the review cache and its notes."
+    },
+    {
+      "path": "src/spectrum/overlay/review_io_ovl.c",
+      "symbol": "esx_count",
+      "owner": "study/esxdos",
+      "reason": "REVIEW_IO owns its local file adapter; the source is read-only and writes target only the review cache and its notes."
+    },
+    {
+      "path": "src/spectrum/overlay/review_io_ovl.c",
+      "symbol": "esx_result",
+      "owner": "study/esxdos",
+      "reason": "REVIEW_IO owns its local file adapter; the source is read-only and writes target only the review cache and its notes."
+    },
+    {
+      "path": "src/spectrum/overlay/review_notes_ovl.c",
+      "symbol": "esx_handle",
+      "owner": "study/esxdos",
+      "reason": "The cold STJ note helper owns its file adapter; only disposable review indexes are written."
+    },
+    {
+      "path": "src/spectrum/overlay/review_notes_ovl.c",
+      "symbol": "esx_buf",
+      "owner": "study/esxdos",
+      "reason": "The cold STJ note helper owns its file adapter; only disposable review indexes are written."
+    },
+    {
+      "path": "src/spectrum/overlay/review_notes_ovl.c",
+      "symbol": "esx_count",
+      "owner": "study/esxdos",
+      "reason": "The cold STJ note helper owns its file adapter; only disposable review indexes are written."
+    },
+    {
+      "path": "src/spectrum/overlay/review_notes_ovl.c",
+      "symbol": "esx_result",
+      "owner": "study/esxdos",
+      "reason": "The cold STJ note helper owns its file adapter; only disposable review indexes are written."
     }
   ]
 }

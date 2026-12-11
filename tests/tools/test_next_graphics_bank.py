@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from PIL import Image
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from asm_source import read_asm
@@ -18,7 +19,12 @@ from gen_next_nex import (  # noqa: E402
     BANK_SIZE,
     BundleRegion,
     EXTENSION_TABLE_SIZE,
+    HEADER_BUNDLE_OFFSET,
+    HEADER_MAP_OFFSET,
+    HEADER_PALETTE_OFFSET,
+    HEADER_SIZE,
     append_bundle_region,
+    header_data,
     render_bundle,
     validate_graphics_bank,
 )
@@ -41,6 +47,33 @@ def expect_rejected(blob: bytes, offset: int, origin: int, used=()) -> None:
     except SystemExit:
         return
     raise AssertionError("invalid graphics-bank layout accepted")
+
+
+def check_header(layout: str) -> None:
+    assert numeric(layout, "next_header_bundle_offset", "EQU") == HEADER_BUNDLE_OFFSET
+    assert numeric(layout, "next_header_size", "EQU") == HEADER_SIZE
+    assert numeric(layout, "next_header_map_offset", "EQU") == HEADER_MAP_OFFSET
+    assert numeric(layout, "next_header_palette_offset", "EQU") == HEADER_PALETTE_OFFSET
+    assert HEADER_BUNDLE_OFFSET % 8192 + HEADER_SIZE <= 8192
+    assets = ROOT / "assets/next/banner"
+    logo_path = assets / "shatranj-bevel.png"
+    badge_path = assets / "next-badge.png"
+    data = header_data(logo_path, badge_path)
+    expected = Image.new("RGB", (512, 16))
+    with Image.open(logo_path) as logo, Image.open(badge_path) as badge:
+        expected.paste(logo, (0, 0), logo)
+        expected.paste(badge.convert("RGB"), (468, 0))
+    colors = []
+    for i in range(HEADER_PALETTE_OFFSET, HEADER_PALETTE_OFFSET + 26, 2):
+        first, second = data[i : i + 2]
+        rgb = (first >> 5, (first >> 2) & 7, (first & 3) * 2 + second)
+        colors.append(tuple(round(c * 255 / 7) for c in rgb))
+    for y in range(16):
+        for x in range(512):
+            tile = data[HEADER_MAP_OFFSET + (4 + y // 8) * 80 + 8 + x // 8]
+            packed = data[tile * 32 + (y % 8) * 4 + (x % 8) // 2]
+            color = colors[(packed & 15) if x & 1 else (packed >> 4)]
+            assert color == expected.getpixel((x, y)), (x, y, color)
 
 
 def main() -> int:
@@ -99,6 +132,7 @@ def main() -> int:
     )
     uart = (ROOT / "asm/uart/next_uart.asm").read_text(encoding="utf-8")
     layout = (ROOT / "asm/next/extension_bank_layout.asm").read_text(encoding="utf-8")
+    check_header(layout)
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     sprite_rule = makefile[
         makefile.index("$(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PALETTE_ASM)") :
@@ -172,9 +206,10 @@ def main() -> int:
 
     assert not re.search(r"(?mi)^\s*ei(?:\s|$)", source), "cold bank enables interrupts"
     assert not re.search(r"(?mi)^\s*rst(?:\s|$)", source), "cold bank calls ROM"
-    assert "next_map_slot0" not in source, "cold bank remaps its executing slot"
+    assert "next_map_slot0" not in source, "bundle reads must restore slot 0"
+    assert "next_map_slot1" not in source, "cold bank remaps its executing slot"
     assert "next_copy_bundle_ei" not in source, "cold bank uses the EI copy entry"
-    assert stubs.count("call next_extension_restore") == 47  # two retired timer slots
+    assert stubs.count("call next_ext_call") == 51  # two retired timer slots; S7 log panel
     assert not re.search(r"(?m)^\s*[^;\n]*:\s+jp\s+next_ext_", stubs)
     assert "DEFB 0xed, 0x91, next_mmu_slot1, next_extension_page" in loader
     assert "out (c), a\n    jp ngb_success" not in source
@@ -187,7 +222,7 @@ def main() -> int:
         re.findall(r"(?mi)^\s*(?:call|jp)\s+([A-Za-z_][A-Za-z0-9_]*)", source)
     )
     allowed_resident = {
-        "_spectrum_next_sprites_hide_all",
+        "ngb_hide_sprites_resident",
         "next_copy_bundle",
         "nextreg_read",
         "nextreg_write",
@@ -202,11 +237,10 @@ def main() -> int:
     assert "ld a, (next_saved_mmu0)" in copy
     assert "call next_map_slot0" in copy
     assert "next_map_slot1" not in copy
-    assert "NEXT_RESIDENT_ASM := asm/next/graphics_bank_next.asm" in makefile
-    extension = (ROOT / "asm/next/extension_bank_next.asm").read_text(
-        encoding="utf-8"
-    )
-    assert "graphics_bank_next.asm" not in extension
+    assert "NEXT_EXTENSION_INCLUDES := asm/next/graphics_bank_next.asm" in makefile
+    extension = (ROOT / "asm/next/extension_bank_next.asm").read_text(encoding="utf-8")
+    assert "graphics_bank_next.asm" in extension
+    assert "next_graphics_bank_call:\n    di\n    call next_extension_restore" in loader
     print("Next graphics-bank contract ok")
     return 0
 

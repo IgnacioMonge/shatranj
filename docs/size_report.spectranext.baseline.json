@@ -1,0 +1,91 @@
+{
+  "artifacts": {
+    "code_bin": 35219,
+    "dat": 10585,
+    "ovl": 65582,
+    "tap": 42767
+  },
+  "code": {
+    "bss_trim_saved_bytes": 125,
+    "full_bytes": 35219,
+    "resident_bytes": 35094,
+    "trimmed_bytes": 35094
+  },
+  "markers": {
+    "TAR__register_sp": "0xFF58",
+    "__BSS_END_tail": "0x5B4B",
+    "__BSS_head": "0xF916",
+    "__CODE_head": "0x7000",
+    "__CODE_tail": "0x7003",
+    "__DATA_END_tail": "0xF916",
+    "__DATA_head": "0xF8DF",
+    "__bss_compiler_tail": "0xF993",
+    "__bss_user_head": "0x5B00",
+    "__bss_user_tail": "0x5B4B",
+    "__data_compiler_tail": "0xF90A",
+    "__register_sp": "0x0000",
+    "_overlay_code_slot": "0x2000"
+  },
+  "memory": {
+    "bss_bytes": 200,
+    "bss_end": "0xF993",
+    "bss_head": "0x5B00",
+    "bss_regions": [
+      {
+        "bytes": 75,
+        "head": "0x5B00",
+        "tail": "0x5B4B"
+      },
+      {
+        "bytes": 125,
+        "head": "0xF916",
+        "tail": "0xF993"
+      }
+    ],
+    "ram_end": "0xF993",
+    "register_sp": "0x10000",
+    "register_sp_gap_bytes": 1645,
+    "stack_guard": "0xFE00",
+    "stack_guard_gap_bytes": 1133
+  },
+  "origin": 28672,
+  "overlays": {
+    "ABOUT": 1720,
+    "BOARD": 2198,
+    "CONFIG": 2223,
+    "CONTROL": 2301,
+    "DIRECT": 513,
+    "FILEUI": 3601,
+    "GUI_LOG": 2255,
+    "HINTS": 0,
+    "INPUT_EDIT": 1990,
+    "LINK": 3575,
+    "MENU_CONFIG": 2407,
+    "MENU_LOGIC": 2046,
+    "MQTT_CONNECT": 1510,
+    "MQTT_TX": 427,
+    "PGN_SAN": 1870,
+    "PGN_TAG": 1756,
+    "PGN_TEXT": 2202,
+    "RECOVERY": 3924,
+    "RESTORE": 1765,
+    "REVIEW": 1502,
+    "REVIEW_IO": 1807,
+    "REVIEW_PGN": 1392,
+    "RULES": 1842,
+    "SAVELOAD": 4008,
+    "SETUP": 2331,
+    "STATUS": 0,
+    "STUDY": 1516,
+    "TIME": 2901,
+    "TIME_CONFIG": 1680,
+    "total": 65582
+  },
+  "spectranext_pages": {
+    "extra_pages": 0,
+    "overlay_pages": 17,
+    "page_budget": 18,
+    "unreserved_headroom_pages": 1
+  },
+  "version": 1
+}

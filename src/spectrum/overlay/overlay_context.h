@@ -19,6 +19,9 @@
 #define SPECTRUM_OVL_DIRECT_MATCH_UNMARK 1u
 #define SPECTRUM_OVL_DIRECT_MATCH_PICK 2u
 #define SPECTRUM_OVL_DIRECT_MATCH_JOIN 3u
+/* Spectranext DIRECT MATCH_SETUP, once per Setup frame after LISTEN:
+   non-zero is one host lobby registration step, zero cancels the lobby. */
+#define SPECTRUM_OVL_CTX_DIRECT_MATCH_WANT 0u
 
 /* MQTT TX consumes the payload during the synchronous overlay call. Route and
    retain share one byte so no mutable request state outlives that call. */
@@ -95,17 +98,27 @@
 #define SPECTRUM_OVL_SAVELOAD_ERR_OPEN 2u
 #define SPECTRUM_OVL_SAVELOAD_ERR_IO 3u
 #define SPECTRUM_OVL_SAVELOAD_ERR_DATA 4u
+/* JOURNAL LOAD: an "STJ" file of a version above 2 (stj_codec.asm). */
+#define SPECTRUM_OVL_SAVELOAD_ERR_NEWER 5u
 
 #define SPECTRUM_OVL_CTX_FILEUI_KEY 0u
 #define SPECTRUM_OVL_CTX_FILEUI_SEL 1u
 #define SPECTRUM_OVL_CTX_FILEUI_ACTION 3u
 #define SPECTRUM_OVL_CTX_FILEUI_NAME_LO 4u
 #define SPECTRUM_OVL_CTX_FILEUI_NAME_HI 5u
+/* REVIEW_FILES skips PAGE * 10 entries and flags another page in
+   spectrum_fileui_used_mask. PAGE uses both context bytes. */
+#define SPECTRUM_OVL_CTX_FILEUI_PAGE 6u
+#define SPECTRUM_OVL_CTX_FILEUI_PAGE_HI 7u
 
 #define SPECTRUM_OVL_FILEUI_ACT_NONE 0u
 #define SPECTRUM_OVL_FILEUI_ACT_LOAD 1u
 #define SPECTRUM_OVL_FILEUI_ACT_SAVE 2u
 #define SPECTRUM_OVL_FILEUI_ACT_ERASE 3u
+/* After checking the esxDOS transaction record, rescan without checking it twice. */
+#define SPECTRUM_OVL_FILEUI_RENDER_AFTER_REPAIR 2u
+#define SPECTRUM_OVL_FILEUI_ACT_REPAIR 5u
+#define SPECTRUM_OVL_FILEUI_ACT_IO 0xfeu
 #define SPECTRUM_OVL_FILEUI_ACT_FAIL 0xffu
 #define SPECTRUM_OVL_CTX_PREFLIGHT_OK 0u
 #define SPECTRUM_OVL_CTX_PREFLIGHT_RETRY 1u
@@ -116,6 +129,9 @@
 #define SPECTRUM_OVL_PREFLIGHT_RETRY_AGAIN 1u
 
 #define SPECTRUM_OVL_CTX_STATUS_PHASE 0u
+/* Moves header entry: nonzero paints the review header (colour words, even
+   with the side panels hidden); spectrum_gui_moves_header() clears it. */
+#define SPECTRUM_OVL_CTX_STATUS_REVIEW 0u
 #define SPECTRUM_OVL_STATUS_LINE_TEXT_SIZE 53u
 #define SPECTRUM_OVL_STATUS_LINE_SIZE (SPECTRUM_OVL_STATUS_LINE_TEXT_SIZE + 1u)
 
@@ -137,6 +153,8 @@
 #define SPECTRUM_OVL_SETUP_ACTION_SET 2u
 #define SPECTRUM_OVL_SETUP_ACTION_START 3u
 #define SPECTRUM_OVL_SETUP_ACTION_SAVE 4u
+#define SPECTRUM_OVL_SETUP_ACTION_REVIEW 6u
+#define SPECTRUM_OVL_SETUP_ACTION_HELP 7u
 
 #define SPECTRUM_OVL_SETUP_NOTICE_NONE 0u
 #define SPECTRUM_OVL_SETUP_NOTICE_SELECT 1u

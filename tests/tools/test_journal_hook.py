@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 
 from test_spectrum_asm_vectors import (
+    JOURNAL_INFO,
     JOURNAL_SNAPSHOT,
     check_journal_stj,
     journal_body,
+    journal_note,
     journal_stj,
     run_journal_scenario,
 )
@@ -130,7 +132,40 @@ def main() -> None:
         assert samples[2][:16] == samples[0][:16], samples[2].hex()
         assert samples[2][16:19] == bytes(3), samples[2].hex()
         assert samples[2][28:33] == samples[0][28:33], samples[2].hex()
-    print("[OK] journal resident hook: 10 failure/recovery scenarios, capture/undo lifetime")
+
+        # STJ2 notes through the resident port: on the card, no sample; a
+        # lost note (page-in failure) neither marks the history partial nor
+        # warns, and leaves the timing flags alone.
+        state = run("note_port", [
+            ("move", "e2e4"), ("note", "plan"), fail, ("note", "lost"),
+            recover, notify, ("move", "e7e5"), ("save", "01NOTE"),
+        ], pend=0x80)
+        outcomes = [step for step in state["steps"] if step is not None]
+        assert outcomes[1][0] == 1 and outcomes[2][0] == 0, outcomes
+        assert not outcomes[2][2] & 0x40 and state["warnings"][3] == 0, outcomes
+        assert state["notices"][-1] == 0, state["notices"]
+        samples = [sample for sample in state["stats_steps"] if sample is not None]
+        assert samples[2] == samples[1] == samples[0], samples
+        check_journal_stj(state["STJ"], ["e2e4", journal_note("plan"), "e7e5"],
+                          True, "note_port")
+
+        # The apply adopts a LOADed STJ2's INFO; SAVE writes it back. An apply
+        # with nothing staged (GAME START, RESTORE) empties it.
+        loaded2 = journal_stj(JOURNAL_SNAPSHOT, journal_body(["e2e4"]),
+                              info=JOURNAL_INFO)
+        state = run("stj2_info_apply", [
+            ("load", "LOAD"), ("arm",), ("move", "e7e5"), ("save", "01INFO"),
+        ], files={"LOAD": loaded2}, pend=0x80)
+        assert state["info"] == JOURNAL_INFO and state["info_load"][32] == 0, state
+        check_journal_stj(state["STJ"], ["e2e4", "e7e5"], True, "stj2_info_apply",
+                          JOURNAL_INFO)
+        state = run("stj2_info_cleared", [
+            ("info", JOURNAL_INFO), ("arm",), ("move", "e2e4"), ("save", "01CLEAR"),
+        ], pend=0x80)
+        assert state["info"] == bytes(32), state["info"]
+        check_journal_stj(state["STJ"], ["e2e4"], True, "stj2_info_cleared")
+    print("[OK] journal resident hook: 13 failure/recovery scenarios, capture/undo "
+          "lifetime, STJ2 notes and INFO apply")
 
 
 if __name__ == "__main__":

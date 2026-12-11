@@ -25,6 +25,7 @@ private:
 
     QLabel *countLabel_ = nullptr;
     QStringList history_;
+    QString historyDraft_;
     int historyIndex_ = 0;
     bool submissionEnabled_ = false;
 };

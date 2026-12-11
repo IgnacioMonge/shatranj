@@ -5,15 +5,23 @@ PUBLIC test_done
 PUBLIC test_result
 PUBLIC _gui_log_add_move_ovl
 PUBLIC _gui_log_remove_last_move_ovl
+PUBLIC _gui_log_animate_board_ovl
+PUBLIC _gui_log_morph_board_ovl
+PUBLIC _gui_log_restore_side_panels_ovl
 PUBLIC _spectrum_gui_notify
 PUBLIC _spectrum_gui_notify_persistent
-PUBLIC _spectrum_gui_notify_success
-PUBLIC _spectrum_render_chat_at
+PUBLIC _notify_internal
+PUBLIC clear_right_pixel_band_abs
+PUBLIC render_current_log_line
+PUBLIC move_ptr
+PUBLIC render_skip_clear
 PUBLIC _chat_line_count
 PUBLIC compute_pixel_base
 PUBLIC pixel_down_hl
 PUBLIC tmp_scan
 PUBLIC piece_scan
+PUBLIC _spectrum_audio_cue
+PUBLIC _netchesszx_local_color
 
 EXTERN _gui_log_notify_msg_ovl_entry
 
@@ -29,7 +37,7 @@ test_start:
 
 test_message_loop:
     ld a, (test_id)
-    cp 51                       ; SPECTRUM_GUI_MSG_COUNT
+    cp 65                       ; SPECTRUM_GUI_MSG_COUNT
     jr z, test_kinds
     ld (test_context), a
     xor a
@@ -86,7 +94,7 @@ test_kind_loop:
     cp 4
     jr c, test_kind_loop
 
-    ld a, 51                    ; first invalid id
+    ld a, 65                    ; first invalid id
     ld (test_context), a
     xor a
     ld (test_context + 1), a
@@ -139,8 +147,31 @@ _spectrum_gui_notify_persistent:
     ld a, 2
     jr notify_record
 
-_spectrum_gui_notify_success:
+; GUI_LOG calls notify_internal(text, 0, 1, 250) for SUCCESS.
+_notify_internal:
+    ld hl, 4
+    add hl, sp
+    ld a, (hl)
+    inc hl
+    or a
+    jr nz, notify_internal_args
+    ld a, (hl)
+    inc hl
+    dec a
+    jr nz, notify_internal_args
+    ld a, (hl)
+    cp 250
+    jr nz, notify_internal_args
+    ld hl, 2
+    add hl, sp
+    ld a, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, a
     ld a, 3
+    jr notify_record
+notify_internal_args:
+    ld a, 0xee
 notify_record:
     ld (notify_ptr), hl
     ld (notify_kind), a
@@ -148,17 +179,36 @@ notify_record:
     inc (hl)
     ret
 
+; Keeps the cue (L) under the id being shown; the driver checks which ring.
+_spectrum_audio_cue:
+    ld a, (test_context)
+    ld e, a
+    ld d, 0
+    ld a, l
+    ld hl, test_audio_cues
+    add hl, de
+    ld (hl), a
+    ret
+
 _gui_log_add_move_ovl:
 _gui_log_remove_last_move_ovl:
-_spectrum_render_chat_at:
+_gui_log_animate_board_ovl:
+_gui_log_morph_board_ovl:
+_gui_log_restore_side_panels_ovl:
+clear_right_pixel_band_abs:
+render_current_log_line:
 ; Resident helpers of the ULA log scroll; this vector never scrolls.
 compute_pixel_base:
 pixel_down_hl:
     ret
 
 tmp_scan: DEFB 0
+move_ptr: DEFW 0
+render_skip_clear: DEFB 0
 piece_scan: DEFB 0
 _chat_line_count: DEFB 0
+_netchesszx_local_color: DEFB 0
+test_audio_cues: DEFS 65
 
 test_context: DEFB 0, 0
 test_id: DEFB 0
@@ -199,7 +249,7 @@ expected_messages:
     DEFB "No move to take back", 0
     DEFB "Game saved", 0
     DEFB "Game loaded", 0
-    DEFB "Save failed", 0
+    DEFB "Write failed", 0
     DEFB "Load failed", 0
     DEFB "Load unavailable", 0
     DEFB "OPPONENT WANTS LOAD Y/N", 0
@@ -221,3 +271,17 @@ expected_messages:
     DEFB "HINTS OFF", 0
     DEFB "HINTS ON", 0
     DEFB "S:STATS  WAITING OPPONENT", 0
+    DEFB "ARROWS=MOVE ENTER/SPC=CHANGE", 0
+    DEFB "Set load failed", 0
+    DEFB "FILE I/O FAILED", 0
+    DEFB "Recovery failed", 0
+    DEFB "NEWER SAVE VERSION", 0
+    DEFB "NOTE LIMIT", 0
+    DEFB "NOTE SAVED", 0
+    DEFB "NOTE NOT SAVED", 0
+    DEFB "Type move/cmd/chat", 0
+    DEFB "Waiting host", 0
+    DEFB "WAITING RESIGN ACK", 0
+    DEFB "Start failed", 0
+    DEFB "SOUND OFF", 0
+    DEFB "Save note? Y/N", 0

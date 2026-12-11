@@ -9,8 +9,9 @@ PUBLIC tmp_scan
 PUBLIC current_attr
 PUBLIC draw_ikkle_text_at
 PUBLIC _line_buf
-PUBLIC _NETCHESS_PROTO_ACK_PREFIX
 PUBLIC _NETCHESS_PROTO_NACK_PREFIX
+PUBLIC _NETCHESS_PROTO_CANCEL_DRAW
+PUBLIC _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
 PUBLIC _spectrum_net_payload_scratch
 PUBLIC _netchesszx_session_send_ack_text
 
@@ -19,6 +20,7 @@ EXTERN draw_ikkle_inline
 EXTERN _netchess_text_is
 EXTERN _netchess_after_prefix
 EXTERN _netchesszx_asm_direct_parse_role_owner
+EXTERN _netchesszx_asm_restore_chunk_step
 
 test_start:
     ld sp, 0xff00
@@ -134,6 +136,8 @@ test_start:
     jp nz, test_bad_text
     call test_role_owner
     jp nz, test_bad_role_owner
+    call test_restore_chunk
+    jp nz, test_bad_restore
 
     xor a
     jr test_store
@@ -143,6 +147,9 @@ test_bad_text:
     jr test_store
 test_bad_role_owner:
     ld a, 11
+    jr test_store
+test_bad_restore:
+    ld a, 12
     jr test_store
 test_bad_first_arg:
     ld a, 1
@@ -267,18 +274,14 @@ txt_hostx: defm "HOSTX"
 call_text_is:
     push de
     push hl
-    call _netchess_text_is
-    pop de
-    pop de
+    call _netchess_text_is              ; callee: it pops its arguments
     ld a, l
     ret
 
 call_after_prefix:
     push de
     push hl
-    call _netchess_after_prefix
-    pop de
-    pop de
+    call _netchess_after_prefix         ; callee: it pops its arguments
     ret
 
 txt_ping: defm "PING"
@@ -393,11 +396,15 @@ tmp_scan: defb 0
 current_attr: defb 0
 
 _line_buf: defs 64, 0
-_NETCHESS_PROTO_ACK_PREFIX:
-    defm "ACK "
-    defb 0
+; shrink_kernels.asm aliases ACK, DRAW and TAKEBACK to these tails.
 _NETCHESS_PROTO_NACK_PREFIX:
     defm "NACK "
+    defb 0
+_NETCHESS_PROTO_CANCEL_DRAW:
+    defm "CANCEL DRAW"
+    defb 0
+_NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX:
+    defm "CANCEL TAKEBACK "
     defb 0
 dummy_payload: defs 64, 0
 
@@ -408,3 +415,157 @@ _spectrum_net_payload_scratch:
 _netchesszx_session_send_ack_text:
     ld l, 1
     ret
+
+; Returns Z when netchesszx_asm_restore_chunk_step() follows the C contract
+; (tests/session/test_direct_session_parity.c): RECEIVE 0x10, APPLIED 0x20,
+; chunk bits 0x03, 30-byte halves at frame + 5, APPLIED checked first.
+test_restore_chunk:
+    ld hl, rc_cache
+    ld de, rc_cache + 1
+    ld bc, 59
+    ld (hl), 0
+    ldir
+    ; Neither RECEIVE nor APPLIED: REJECT, mask and cache untouched.
+    xor a
+    ld (rc_mask), a
+    ld hl, rc_frame0
+    call call_restore_chunk
+    ld a, l
+    or a
+    ret nz
+    ld a, (rc_mask)
+    or a
+    ret nz
+    ld hl, rc_cache
+    ld b, 60
+    call rc_zero
+    ret nz
+    ; RECEIVE, chunk 1: the second half fills, PARTIAL.
+    ld a, 0x10
+    ld (rc_mask), a
+    ld hl, rc_frame1
+    call call_restore_chunk
+    ld a, l
+    cp 1
+    ret nz
+    ld a, (rc_mask)
+    cp 0x12
+    ret nz
+    ld hl, rc_cache
+    ld b, 30
+    call rc_zero
+    ret nz
+    ld hl, rc_cache + 30
+    ld de, rc_frame1 + 5
+    call rc_same30
+    ret nz
+    ; Chunk 0 completes the set: COMPLETE.
+    ld hl, rc_frame0
+    call call_restore_chunk
+    ld a, l
+    cp 2
+    ret nz
+    ld a, (rc_mask)
+    cp 0x13
+    ret nz
+    ld hl, rc_cache
+    ld de, rc_frame0 + 5
+    call rc_same30
+    ret nz
+    ; APPLIED and a matching chunk 1: REACK, mask kept.
+    ld a, 0x23
+    ld (rc_mask), a
+    ld hl, rc_frame1
+    call call_restore_chunk
+    ld a, l
+    cp 3
+    ret nz
+    ld a, (rc_mask)
+    cp 0x23
+    ret nz
+    ; APPLIED wins over RECEIVE.
+    ld a, 0x30
+    ld (rc_mask), a
+    ld hl, rc_frame0
+    call call_restore_chunk
+    ld a, l
+    cp 3
+    ret nz
+    ld a, (rc_mask)
+    cp 0x30
+    ret nz
+    ; APPLIED and different bytes: REJECT clears the mask, cache kept.
+    ld hl, rc_frame0 + 34
+    inc (hl)
+    ld hl, rc_frame0
+    call call_restore_chunk
+    ld a, (rc_frame0 + 34)
+    dec a
+    ld (rc_frame0 + 34), a
+    ld a, l
+    or a
+    ret nz
+    ld a, (rc_mask)
+    or a
+    ret nz
+    ld hl, rc_cache
+    ld de, rc_frame0 + 5
+    call rc_same30
+    ret nz
+    ld hl, rc_cache + 30
+    ld de, rc_frame1 + 5
+    call rc_same30
+    ret nz
+    push ix
+    pop hl
+    ld de, 0x1234
+    or a
+    sbc hl, de
+    ret nz
+    push iy
+    pop hl
+    ld de, 0x5c3a
+    or a
+    sbc hl, de
+    ret
+
+; HL = frame. Pushes the C arguments right to left, as SDCC does.
+call_restore_chunk:
+    push hl
+    ld hl, rc_cache
+    push hl
+    ld hl, rc_mask
+    push hl
+    call _netchesszx_asm_restore_chunk_step
+    pop bc
+    pop bc
+    pop bc
+    ret
+
+; Z when the B bytes at HL are all zero.
+rc_zero:
+    ld a, (hl)
+    or a
+    ret nz
+    inc hl
+    djnz rc_zero
+    ret
+
+; Z when the 30 bytes at HL and DE match.
+rc_same30:
+    ld b, 30
+rc_same_loop:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz rc_same_loop
+    ret
+
+rc_mask: defb 0
+rc_cache: defs 60, 0
+rc_frame0: defm "RS 0 "
+           defm "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
+rc_frame1: defm "RS 1 "
+           defm "abcdefghijklmnopqrstuvwxyz4567"

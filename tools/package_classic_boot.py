@@ -13,11 +13,15 @@ try:
         basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
         validate_classic_boot_tap,
     )
+    from gen_assets import parse_screen_asset_equ
+    import gen_ula_3d_kernel
 except ModuleNotFoundError:
     from tools.check_tap_image import (
         basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
         validate_classic_boot_tap,
     )
+    from tools.gen_assets import parse_screen_asset_equ
+    from tools import gen_ula_3d_kernel
 
 
 BOOT_ORG = 0x6800
@@ -25,6 +29,9 @@ RESIDENT_ORG = 0x7000
 BOOT_SYMBOLS = (
     "asset_load_addr",
     "asset_load_size",
+    "asset_piece_offset",
+    "piece_sprite_set_size",
+    "ovl_piece_cache_ready",
     "frame_clock_frames",
     "ovl_close_overlay_file",
     "asset_filename",
@@ -37,7 +44,36 @@ BOOT_SYMBOLS = (
     "assets_fail",
     "classic_boot_frame_clock_isr",
     "_last_frame_count",
+    "_spectrum_classic_128k",
+    "ovl_filename",
+    "ovl_bank_load_end",
+    "_overlay_scratch_base",
+    # The capsule zeroes the high BSS above the IM2 table up to here.
+    "_classic_high_zero_end",
+    # The banner, painted once by the capsule.
+    "fill_attr_line",
+    "draw_ikkle_text_abs_y",
+    "font_scanline",
+    "compute_pixel_base",
+    "current_attr",
+    "tmp_col",
+    "tmp_scan",
+    "piece_char",
+    # VIEW 3D: the kernel loader (asm/ula3d).
+    "c3d_ready",
+    # C1: the 48K divMMC overlay cache.
+    "ovl_div_ready",
 )
+# Banner texts in the loaded DAT. No resident code reads them on Classic, so
+# the map lacks them: take their offsets from screen.asm.
+BOOT_ASSETS = (
+    "title_msg",
+    "version_banner_msg",
+    "banner_info_top_msg",
+    "badge_pattern",
+    "expand_2x",
+)
+SCREEN_ASM = Path(__file__).resolve().parents[1] / "asm/spectrum/screen.asm"
 
 
 def write_boot_defs(map_path: Path, output: Path) -> None:
@@ -57,7 +93,14 @@ def write_boot_defs(map_path: Path, output: Path) -> None:
         "",
     ]
     lines.extend(f"DEFC {name} = ${symbols[name]:04X}" for name in BOOT_SYMBOLS)
+    offsets = parse_screen_asset_equ(SCREEN_ASM.read_text(encoding="utf-8"))
+    lines.extend(
+        f"DEFC {name} = ${symbols['asset_load_addr'] + offsets[name]:04X}"
+        for name in BOOT_ASSETS
+    )
+    key = gen_ula_3d_kernel.resident_key(gen_ula_3d_kernel.resident_addresses(map_path))
     lines.extend((
+        f"DEFC c3d_resident_key = ${key:04X}",
         f"DEFC frame_clock_vector_pointer = ${vector:04X}",
         f"DEFC frame_clock_vector_page = ${vector >> 8:02X}",
     ))

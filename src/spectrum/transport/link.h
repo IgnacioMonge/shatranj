@@ -49,6 +49,8 @@ void spectrum_net_background_drain_clock(void);
 uint8_t spectrum_net_preflight_run(uint8_t quiet) NETCHESSZX_FASTCALL;
 const char *spectrum_net_last_ip(void);
 uint8_t spectrum_net_sync_time(void);
+/* Classic RTC: MQTT_TX applies the clock TIME_CONFIG left in ctx[0..4]. */
+void spectrum_net_apply_rtc_clock(void);
 void spectrum_net_clock_retry_start(void);
 void spectrum_net_clock_retry_cancel(void);
 
@@ -58,6 +60,23 @@ void spectrum_net_clock_retry_cancel(void);
 void spectrum_net_close_direct(uint8_t wait_frames) NETCHESSZX_FASTCALL;
 uint8_t spectrum_net_select_host(void);
 uint8_t spectrum_net_join_host(void);
+/* Setup's CODE row drives the MATCH host lobby a frame at a time after
+   spectrum_net_listen registered it: non-zero is one registration step
+   (stop once netchesszx_match_code holds the controller's code), zero
+   drops the code and is one cancel step. Returns non-zero while the lobby
+   is still open: keep calling with zero until it returns 0. */
+uint8_t spectrum_net_match_setup(uint8_t want) NETCHESSZX_FASTCALL;
+/* Setup's CODE ON lobby: QUIET while it only holds the code, its name without
+   the role mark the picker lists; ANNOUNCE from START until the overlay adds
+   the mark. Any other registration carries the mark from the start. */
+#define NETCHESSZX_SETUP_LOBBY_QUIET 1u
+#define NETCHESSZX_SETUP_LOBBY_ANNOUNCE 2u
+#ifdef NETCHESSZX_FIXED_LOW_RAM
+#define netchesszx_setup_lobby \
+    (*(uint8_t *)NETCHESSZX_LOWRAM_SPXN_DAT_SPARE_ADDR)
+#else
+extern uint8_t netchesszx_setup_lobby;
+#endif
 #endif
 #define spectrum_link_wait_pc_connect spectrum_net_wait_pc_connect
 #define spectrum_link_direct_peer_mark_valid spectrum_net_direct_peer_mark_valid
@@ -74,7 +93,11 @@ uint8_t spectrum_net_join_host(void);
 uint8_t spectrum_net_mqtt_connect(uint8_t flags) NETCHESSZX_FASTCALL;
 uint8_t spectrum_net_mqtt_subscribe_side(void);
 uint8_t spectrum_net_mqtt_subscribe_seat(void);
+#ifdef NETCHESSZX_SDCC_IY
+uint8_t spectrum_net_mqtt_send_routed(void);
+#else
 void spectrum_net_mqtt_set_publish_flags(uint8_t flags) NETCHESSZX_FASTCALL;
+#endif
 uint8_t spectrum_net_mqtt_publish(const char *payload) NETCHESSZX_FASTCALL;
 uint8_t spectrum_net_mqtt_publish_setup(uint8_t mode) NETCHESSZX_FASTCALL;
 uint8_t spectrum_net_mqtt_publish_presence(uint8_t flags) NETCHESSZX_FASTCALL;

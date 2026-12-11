@@ -47,10 +47,10 @@ REQUIRED_SYMBOLS = [
     "_spectrum_overlay_exec_cached",
     "_NETCHESS_PROTO_GAME_START",
     "ovl_close_overlay_file",
+    "ovl_dat_read",
     "_spectrum_frame_wait",
     "_spectrum_gui_tick",
     "_spectrum_key_poll",
-    "_spectrum_uart_flush",
     "_spectrum_uart_send_string",
     "_spectrum_uart_send_bytes",
     "_spectrum_uart_send_crlf",
@@ -60,12 +60,11 @@ REQUIRED_SYMBOLS = [
     "_spectrum_append_u16",
     "_spectrum_streq",
     "_spectrum_gui_set_status",
-    "_spectrum_gui_set_status_error",
     "_spectrum_gui_draw_status",
     "_spectrum_gui_set_connected",
     "_spectrum_gui_notify",
     "_spectrum_gui_notify_persistent",
-    "_spectrum_gui_notify_success",
+    "_notify_internal",
     "_spectrum_gui_add_move",
     "_spectrum_gui_side_panels_visible",
     "_spectrum_gui_add_chat",
@@ -74,15 +73,24 @@ REQUIRED_SYMBOLS = [
     "_spectrum_gui_set_input",
     "_spectrum_gui_redraw_board_squares",
     "_spectrum_gui_redraw_square",
+    "_spectrum_gui_toggle_board_view",
+    "_spectrum_gui_restore_board_area",
+    "_spectrum_gui_handle_menu_key",
+    "_spectrum_gui_hide_menu",
+    "_taboption_set_menu",
+    "_taboption_menu",
+    "_netchesszx_board_theme_apply",
     "_spectrum_board_view_redraw_square",
     "_spectrum_net_runtime_clock_ready",
-    "_spectrum_net_runtime_set_clock",
-    "_spectrum_net_runtime_set_fat_stamp",
+    "_spectrum_gui_time_changed",
+    "_spectrum_time_state",
+    "_spectrum_time_clock_frames",
+    "_spectrum_time_day_delta",
+    "_spectrum_time_runtime_fat_date",
     "_spectrum_net_runtime_fat_date",
     "_spectrum_net_runtime_fat_time",
     "_spectrum_net_runtime_fat_day_delta",
     "_spectrum_net_last_ip",
-    "_spectrum_net_start_uart",
     "_spectrum_render_board",
     "_spectrum_render_status",
     "_spectrum_render_status_error",
@@ -90,14 +98,15 @@ REQUIRED_SYMBOLS = [
     "_spectrum_info_show_preflight",
     "_spectrum_info_line",
     "_spectrum_render_moves",
-    "_spectrum_render_move_at",
     "_spectrum_render_chat",
-    "_spectrum_render_chat_at",
     "_spectrum_render_square",
     "_spectrum_render_square_attr",
     "_spectrum_render_square_mark",
     "_spectrum_render_input",
     "_spectrum_render_input_cell",
+    "_spectrum_editor_note_counter",
+    "_spectrum_editor_floor",
+    "_spectrum_editor_max_len",
     "compute_square_bc",
     "compute_attr_base",
     "set_square_attr_2x2",
@@ -106,6 +115,7 @@ REQUIRED_SYMBOLS = [
     "board_col",
     "tmp_attr",
     "board_theme_hint_inks",
+    "render_square_hint_loaded",
     "_spectrum_gui_board_flipped",
     "_spectrum_board_view_flipped",
     "_netchesszx_board_theme_index",
@@ -113,7 +123,6 @@ REQUIRED_SYMBOLS = [
     "_spectrum_board_reset",
     "_spectrum_board_cells",
     "_spectrum_board_cell",
-    "_spectrum_board_apply_trusted_move",
     "_side_to_move",
     "_castle_rights",
     "_ep_square",
@@ -129,6 +138,7 @@ REQUIRED_SYMBOLS = [
     "_spectrum_render_fileui_select",
     "_spectrum_fileui_count",
     "_spectrum_fileui_used_mask",
+    "_spectrum_fileui_review",
     *EDITOR_PRIVATE_SYMBOLS,
     "_spectrum_gui_edit_hide",
     "_spectrum_gui_edit_show",
@@ -149,16 +159,47 @@ SPECTRANEXT_OMITTABLE_REQUIRED_SYMBOLS = {
 
 LINK_ONLY_SYMBOLS = [
     "ovl_read_chunked",
+    "ovl_bank_copy",
+    "ovl_piece_cache_ready",
+    "ovl_review_ram_capacity",
+    "_spectrum_classic_128k",
     "_spectrum_uart_init",
     "_spectrum_uart_set_baud_230400",
+    # Next MQTT_CONNECT owns stream entry and prompt polling.
+    "_spectrum_uart_error",
+    "_mqtt_discard_remaining",
     "_netchesszx_session_state",
     "_spectrum_time_snapshot",
+    "_spectrum_next_3d_start_view",
+    "c3d_ready",
     # Frame helpers targeted by tools/netchesszx_overlay_copt.
     "_netchesszx_asm_leave_ix",
     "_netchesszx_asm_enter_ix_hl",
+    "_netchesszx_asm_ld_hl_ix4",
+    "_netchesszx_asm_ld_hl_ix6",
+    "_netchesszx_asm_ld_hl_ixm2",
+    "_netchesszx_asm_ld_hl_ixm4",
+    "_netchesszx_asm_ld_hl_ixm8",
+    "_netchesszx_asm_ld_bc_ix4",
+    "_netchesszx_asm_ld_de_ix6",
+    "_netchesszx_asm_ld_de_sp2",
+    "_netchesszx_asm_ld_hl_ix_d",
 ]
 
 OPTIONAL_SYMBOLS = [
+    # SpectraNext keeps the clock setters resident (TIME overlay).
+    "_spectrum_net_runtime_set_clock",
+    "_spectrum_net_runtime_set_fat_stamp",
+    # Classic assembles both into MQTT_CONNECT.
+    "_spectrum_uart_flush",
+    "_spectrum_net_start_uart",
+    # Classic MQTT_CONNECT runs the UART flush itself.
+    "_uart_ring_head",
+    "_uart_ring_tail",
+    "_net_uart_ready",
+    "_net_uart_read",
+    "_direct_reset_rx_state",
+    "_net_uart_direct_idle_ticks",
     "clear_right_pixel_band_abs",
     "draw_text64_line_attr_fast",
     "current_attr",
@@ -172,7 +213,23 @@ OPTIONAL_SYMBOLS = [
     "draw_right_hline",
     "game_setup_msg",
     "session_setup_msg",
-    # Changelog text page (menu_logic/changelog.asm); ULA targets only.
+    # Classic MENU_CONFIG clears Setup lines with the resident panel clears.
+    "clear_right_text_row",
+    "_spectrum_info_clear_tail",
+    # Classic Setup row walk, resident for SETUP and MENU_CONFIG.
+    "setup_row_step",
+    "setup_row_order_step",
+    "setup_row_shown",
+    "setup_row_mask_has_bc",
+    "setup_row_bit_bc",
+    "setup_row_visible",
+    # Classic VIEW 3D: RULES asks the ULA 3D kernel for a redraw.
+    "next3d_mode",
+    "_next3d_mode",
+    "c3d_change",
+    # REVIEW's THEME > VIEW switches the board view from STUDY.
+    "_spectrum_next_3d_toggle",
+    # Packed font: the changelog page (ULA targets) and Next's Setup roll.
     "font_packed",
     "font_lut",
     "_spectrum_game_stats",
@@ -185,9 +242,17 @@ OPTIONAL_SYMBOLS = [
     "_spectrum_journal_count",
     "_spectrum_journal_crc",
     "_spectrum_rcv_cache",
+    # STJ2 INFO: SAVE/LOAD (JOURNAL or SAVELOAD) and RECOVERY's fill.
+    "_spectrum_stj_info",
+    "_spectrum_stj_info_load",
     "_netchesszx_asm_move_parse_coords",
     "_spectrum_uart_background_pump",
-    "_spectrum_gui_sync_board_coords",
+    "_spectrum_render_board_coords",
+    "_board_coords_dirty",
+    "_active_coord_valid",
+    "render_current_log_line",
+    "move_ptr",
+    "render_skip_clear",
     "_spectrum_gui_flash_square",
     "_spectrum_gui_board_pieces_visible",
     "_spectrum_gui_hide_board_pieces",
@@ -196,15 +261,31 @@ OPTIONAL_SYMBOLS = [
     "_spectrum_gui_side_panels_visible_state",
     "_spectrum_moves_header_shown",
     "_spectrum_info_show_game",
+    # The review panel drops CHAT unless Setup's NOTES/INFO keep it
+    # (_spectrum_info_clear_tail and _netchesszx_review_flags, listed above).
     # ULA log scroll: resident on Next, assembled into GUI_LOG elsewhere.
     "_spectrum_render_moves_scroll",
+    # Next: extension-bank stubs; ULA builds keep these in GUI_LOG.
+    "_spectrum_render_move_at",
+    "_spectrum_render_chat_at",
     "_spectrum_render_chat_scroll",
     "compute_pixel_base",
     "pixel_down_hl",
     "tmp_scan",
+    # Setup's value roll (MENU_CONFIG) on Classic and Spectranext; Next
+    # decodes font_packed itself (its font_scanline is in the extension page).
+    "font_scanline",
     "piece_scan",
     "_netchess_after_prefix",
+    "_netchess_text_is",
+    "_netchess_direct_hello_guest",
+    "_netchess_direct_host_hello_prefix",
+    "_netchess_direct_start_prefix",
+    "netchesszx_load_stack_args2",
     "_netchess_mqtt_session_parse_u16_token",
+    "_netchess_mqtt_session_parse_host",
+    "_netchess_mqtt_session_parse_sid_end",
+    "_netchesszx_session_peer_ready_state",
     "_NETCHESS_PROTO_ACK_PREFIX",
     "_NETCHESS_PROTO_NACK_PREFIX",
     "_NETCHESS_PROTO_MOVE_PREFIX",
@@ -238,6 +319,8 @@ OPTIONAL_SYMBOLS = [
     "_reset_line_buf",
     "_read_line",
     "_line_has",
+    "_netchesszx_asm_line_has",
+    "_netchesszx_asm_direct_pop",
     "_wait_for_ok",
     "_wait_for_prompt",
     "_mqtt_next_id",
@@ -280,6 +363,14 @@ OPTIONAL_SYMBOLS = [
     "_netchesszx_notation",
     "_netchesszx_movement_hints",
     "_netchesszx_piece_set_index",
+    # Setup's session-only REVIEW options: LIST for REVIEW_FILES, AUTO and
+    # EVERY for STUDY.
+    "_netchesszx_review_flags",
+    "_netchesszx_review_every_x",
+    # AY cues: GUI_LOG rings OFFER/CHAT; SETUP, MENU_CONFIG and CONFIG own
+    # the SOUND byte.
+    "_spectrum_audio_cue",
+    "_netchesszx_audio_mute",
     "_netchesszx_text_game_start",
     "_netchesszx_mqtt_host",
     "_netchesszx_mqtt_code",
@@ -290,7 +381,7 @@ OPTIONAL_SYMBOLS = [
     "_netchesszx_timezone",
     "_netchesszx_timezone_last",
     "_netchesszx_rtc_available",
-    "_spectrum_net_mqtt_out_suffix",
+    "_spectrum_net_mqtt_side_suffix",
     "_spectrum_net_mqtt_out_ack_suffix",
     "_spectrum_net_mqtt_in_suffix",
     "_spectrum_net_mqtt_in_ack_suffix",
@@ -299,7 +390,8 @@ OPTIONAL_SYMBOLS = [
     "_spectrum_net_mqtt_presence_payload",
     "_spectrum_net_mqtt_setup_payload",
     "_spectrum_net_sync_time",
-    "_spectrum_mqtt_subscribe",
+    "_netchesszx_asm_mqtt_strlen8",
+    "_netchesszx_asm_mqtt_copy",
     "_spectrum_mqtt_publish",
     "_spectrum_mqtt_type",
     "_spectrum_mqtt_parse_publish",
@@ -346,14 +438,7 @@ OPTIONAL_SYMBOLS = [
 
 SPECTRANEXT_ONLY_SYMBOLS = {
     "_netchesszx_asm_move_parse_coords",
-    "_spectrum_uart_background_pump",
-    "_spectrum_gui_sync_board_coords",
     "_spectrum_gui_flash_square",
-    "_spectrum_gui_board_pieces_visible",
-    "_spectrum_gui_hide_board_pieces",
-    "_spectrum_gui_set_board_pieces_visible",
-    "_spectrum_gui_side_panels_visible_state",
-    "_spectrum_info_show_game",
 }
 
 PORT_OPTIONAL_SYMBOLS = [
@@ -379,7 +464,9 @@ PORT_OPTIONAL_SYMBOLS = [
     "_spxn_rom_error",
     "_spxn_rom_error_clear",
     "_spxn_rom_error_set",
+    "_spxn_rom_last_error",  # spxf_replace.asm preserves errors across cleanup
     "_spxn_regs",
+    "_spxn_rom_held",  # spxmatch.c in DIRECT
     "_esx_fopen",
     "_esx_fcreate",
     "_esx_freplace",
@@ -403,6 +490,8 @@ PORT_OPTIONAL_SYMBOLS = [
     "_esx_count",
     "_esx_result",
     "_direct_rx_discard",
+    # Setup's cursor-key alias, reused by the DIRECT MATCH picker.
+    "_netchesszx_setup_nav_key_alias",
 ]
 
 AUTO_RUNTIME_PREFIXES = (
@@ -425,6 +514,21 @@ def parse_map(path):
     return symbols
 
 
+def overlay_symbol_enabled(name, symbols):
+    if name == "_netchesszx_asm_mqtt_copy":
+        return "_spxn_detect" in symbols
+    return name not in SPECTRANEXT_ONLY_SYMBOLS or "_spxn_detect" in symbols
+
+
+def required_overlay_symbols(symbols):
+    return [
+        name
+        for name in REQUIRED_SYMBOLS
+        if name not in SPECTRANEXT_OMITTABLE_REQUIRED_SYMBOLS
+        or "_spxn_detect" not in symbols
+    ]
+
+
 def main(argv):
     if len(argv) != 2:
         print("Usage: gen_overlay_defs.py <map_file>", file=sys.stderr)
@@ -432,12 +536,7 @@ def main(argv):
 
     map_path = Path(argv[1])
     symbols = parse_map(map_path)
-    required = [
-        name
-        for name in REQUIRED_SYMBOLS
-        if name not in SPECTRANEXT_OMITTABLE_REQUIRED_SYMBOLS
-        or "_spxn_detect" not in symbols
-    ]
+    required = required_overlay_symbols(symbols)
     missing = [name for name in required if name not in symbols]
 
     print(";; AUTO-GENERATED by tools/gen_overlay_defs.py -- DO NOT EDIT")
@@ -447,9 +546,7 @@ def main(argv):
     for name in (
         REQUIRED_SYMBOLS + LINK_ONLY_SYMBOLS + OPTIONAL_SYMBOLS + PORT_OPTIONAL_SYMBOLS
     ):
-        if name in symbols and (
-            name not in SPECTRANEXT_ONLY_SYMBOLS or "_spxn_detect" in symbols
-        ):
+        if name in symbols and overlay_symbol_enabled(name, symbols):
             print(f"PUBLIC {name}")
             print(f"DEFC {name} = ${symbols[name]:04X}")
             emitted.add(name)

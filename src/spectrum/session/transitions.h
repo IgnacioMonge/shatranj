@@ -35,14 +35,9 @@ static uint8_t netchesszx_session_active_peer_ready(void)
       (RESTORE_TX_PENDING | RESTORE_TX_AWAIT_ACK | RESTORE_RX_RECEIVE)) != 0u)
 
 /* The caller supplies the exit label and therefore owns the return value. */
+/* Only reached with a ready peer: FILE LOAD sits behind SESSION_PEER_GATE and
+   the resume offer is made on peer ready and dropped with the peer. */
 #define SESSION_LOAD_PREPARED(meta, done) do { \
-    if (!netchesszx_session_peer_view()) { \
-        SESSION_APP_BOARD_APPLY(SESSION_APP_APPLY_LOADED(meta), \
-            SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_LOAD_FAIL); \
-            goto done); \
-        SESSION_APP_NOTICE_INFO_MSG(SPECTRUM_GUI_MSG_LOAD_OK); \
-        goto done; \
-    } \
     if (!SESSION_APP_BUILD_LOADED(meta)) { \
         SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_LOAD_FAIL); \
         goto done; \

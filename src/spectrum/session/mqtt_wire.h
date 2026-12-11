@@ -18,6 +18,9 @@
 #define NETCHESSZX_SESSION_MQTT_SETUP_CLEAR 2u
 
 const char *spectrum_net_mqtt_out_suffix(void);
+/* 0 OUT, 1 IN, 2 OUT_ACK, 3 IN_ACK, 4 PRESENCE, 5 PEER_PRESENCE. */
+const char *spectrum_net_mqtt_side_suffix(uint8_t pair_index)
+    NETCHESSZX_FASTCALL;
 const char *spectrum_net_mqtt_in_suffix(void);
 const char *spectrum_net_mqtt_out_ack_suffix(void);
 const char *spectrum_net_mqtt_in_ack_suffix(void);

@@ -25,6 +25,7 @@ CAPTURED_BY_WHITE = "QRPP"
 CAPTURED_BY_BLACK = "RBNPP"
 ALL_CAPTURED = "QRRBBNNPPPPPPPP"
 VALUE_X = (32, 84)  # ikkle half-columns 8 / 21
+CAPTURE_X = (12, 84)  # white's label / black's value column; 12 characters
 # Pixel row, label, white, black: 751 s vs 545 s over 31/30 moves.
 METRICS = ((91, "TIME", "12:31", "09:05"),
            (97, "AVG", "0:24", "0:18"),
@@ -90,27 +91,6 @@ class Screen:
         rows = bytes([0x3c, *([0x7e if black else 0x42] * 4), 0x3c])
         self.pattern(x, row * 8 + 1, rows)
 
-    def capture(self, piece: str, x: int, row: int, black: bool):
-        # Dark paper: outlined black pieces, filled white pieces. These are
-        # the game's black/dark and white/dark masks, not light-square masks.
-        offset = "KQRBNP".index(piece) * 64 + (0 if black else 32)
-        source = self.sprites[offset:offset + 32]
-        rows = [int.from_bytes(source[y:y + 2], "big") for y in range(0, 32, 2)]
-        # Keep thin outlines in dark pieces; use majority sampling for filled
-        # light pieces. Both miniatures are derived from the active 16x16 set.
-        threshold = 1 if black else 2
-        miniature = []
-        for y in range(0, 16, 2):
-            bits = 0
-            for col in range(8):
-                mask = 0xc000 >> (col * 2)
-                area = ((rows[y] & mask).bit_count() +
-                        (rows[y + 1] & mask).bit_count())
-                if area >= threshold:
-                    bits |= 0x80 >> col
-            miniature.append(bits)
-        self.pattern(x, row * 8, miniature)
-
     def image(self) -> Image.Image:
         palette = [(0, 0, 0), (0, 0, 192), (192, 0, 0), (192, 0, 192),
                    (0, 192, 0), (0, 192, 192), (192, 192, 0), (192, 192, 192)]
@@ -131,7 +111,7 @@ def draw_context(screen: Screen):
     screen.small("STATS PREVIEW", 72, 4)
     screen.small("ONLINE CHESS FOR ZX SPECTRUM", 72, 10)
     screen.attr(2, 0, 20, 0x38)
-    screen.small("FILE NTWRK OFFER FLIP THEME ABOUT", 4, 18, 0x38)
+    screen.small("FILE NTWRK OFFER THEME STATS ABOUT", 4, 18, 0x38)
     screen.small("12:31 / 09:05", 164, 18)
     screen.small("GAME FINISHED", 204, 26)
     # Actual board frame and board_light_line_attr, with coordinates cleared.
@@ -188,13 +168,12 @@ def build_mockup(theme: int = 0, piece_set: int = 0,
     screen.attr(8, 1, 16, screen.light)
     screen.small("DRAW AGREED" if kings_only else "CHECKMATE:YOU WON",
                  48 if kings_only else 40, 66, screen.light)
-    # Discs start at the value columns (ink from x32 / x84); names follow
-    # two half-columns later, so ten characters stay 4 px off the frame.
+    # Left-align each disc/name group inside its 64-pixel half.
     screen.attr(10, 1, 16, screen.light)
-    screen.disc(VALUE_X[0] - 1, 10, False)
-    screen.disc(VALUE_X[1] - 1, 10, True)
-    screen.small(names[0], VALUE_X[0] + 8, 82, screen.light)
-    screen.small(names[1], VALUE_X[1] + 8, 82, screen.light)
+    screen.disc(11, 10, False)
+    screen.disc(75, 10, True)
+    screen.small(names[0], 20, 82, screen.light)
+    screen.small(names[1], 84, 82, screen.light)
     for y, label, white, black in METRICS:
         screen.small(label, 12, y)
         screen.small(white, VALUE_X[0], y)
@@ -204,15 +183,16 @@ def build_mockup(theme: int = 0, piece_set: int = 0,
         text = f"{share}%"
         screen.small(text, VALUE_X[side] + (12 - len(text)) * 4, METRICS[0][0])
     values = dict(P=1, N=3, B=3, R=5, Q=9)
-    screen.small("CAPTURED", 12, 130, 0x06)
     for side, captured in enumerate((white_captures, black_captures)):
-        text = str(sum(values[p] for p in captured))
-        screen.small(text, VALUE_X[side] + (12 - len(text)) * 4, 130, 0x06)
-    for captured, x, black in ((white_captures, 32, True), (black_captures, 80, False)):
+        material = str(sum(values[p] for p in captured))
+        screen.small("CAPTURED:", CAPTURE_X[side], 130, 0x06)
+        screen.small(material, CAPTURE_X[side] + (12 - len(material)) * 4, 130, 0x06)
+    for side, captured in enumerate((white_captures, black_captures)):
         assert len(captured) <= 15
-        # One sprite per capture; 3 rows x 5 pieces covers king against king.
+        # One initial per capture under the label; 3 rows x 5 covers king
+        # against king.
         for i, piece in enumerate(captured):
-            screen.capture(piece, x + i % 5 * 8, 17 + i // 5, black)
+            screen.small(piece, CAPTURE_X[side] + i % 5 * 8, 136 + i // 5 * 6)
     screen.small("ANY KEY: BACK", 48, 162, 0x06)
     return screen.image()
 

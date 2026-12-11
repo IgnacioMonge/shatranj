@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
 
+from gen_abi_manifest import active_lines, parse_constants
 from gen_overlay_atlas import ORDER
 
 
@@ -26,6 +28,17 @@ LOWRAM_DEFINE_RE = re.compile(
 )
 
 C_WRAPPERS = {
+    "asm/overlay/review_io/entry_review_io.asm::_review_io_ovl_entry": "_review_io_ovl",
+    "asm/overlay/review/entry_review.asm::_review_step_ovl_entry": "_review_step_ovl",
+    "asm/overlay/study/entry_study.asm::_study_step_ovl_entry": "_study_step_ovl",
+    "asm/overlay/review_pgn/entry_review_pgn.asm::_review_pgn_step_ovl_entry": "_review_pgn_step_ovl",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_pgn_feed_ovl_entry": "_pgn_feed_ovl",
+    "asm/overlay/pgn_tag/entry_pgn_tag.asm::_pgn_tag_ovl_entry": "_pgn_tag_ovl",
+    "asm/overlay/pgn_tag/entry_pgn_tag.asm::_pgn_init_ovl_entry": "_pgn_init_ovl",
+    "asm/overlay/pgn_tag/entry_pgn_tag.asm::_pgn_finish_ovl_entry": "_pgn_finish_ovl",
+    "asm/overlay/pgn_san/entry_pgn_san.asm::_pgn_parse_san_ovl_entry": "_pgn_parse_san_ovl",
+    "asm/overlay/board/entry_board.asm::_board_review_notes_ovl_entry":
+        "_review_notes_ovl",
     "asm/overlay/board/entry_board.asm::_board_apply_ovl_entry":
         "_board_apply_trusted_ovl",
     "asm/overlay/board/entry_board.asm::_board_snapshot_restore_ovl_entry":
@@ -48,6 +61,10 @@ C_WRAPPERS = {
         "_fileui_render_ovl",
     "asm/overlay/fileui/entry_fileui.asm::_fileui_pick_ovl_entry":
         "_fileui_pick_ovl",
+    "asm/overlay/review_files/entry_review_files.asm::_review_files_render_ovl_entry":
+        "_fileui_render_ovl",
+    "asm/overlay/review_files/entry_review_files.asm::_review_files_pick_ovl_entry":
+        "_fileui_pick_ovl",
     "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_add_move_ovl_entry":
         "_gui_log_add_move_ovl",
     "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_add_chat_ovl_entry":
@@ -56,6 +73,12 @@ C_WRAPPERS = {
         "_gui_log_notify_msg_ovl",
     "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_remove_last_move_ovl_entry":
         "_gui_log_remove_last_move_ovl",
+    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_animate_board_ovl_entry":
+        "_gui_log_animate_board_ovl",
+    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_morph_board_ovl_entry":
+        "_gui_log_morph_board_ovl",
+    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_restore_side_panels_ovl_entry":
+        "_gui_log_restore_side_panels_ovl",
     "asm/overlay/input_edit/entry_input_edit.asm::_input_edit_render_ovl_entry":
         "_input_edit_render_ovl",
     "asm/overlay/input_edit/entry_input_edit.asm::_input_edit_begin_empty_ovl_entry":
@@ -88,12 +111,22 @@ C_WRAPPERS = {
         "_saveload_erase_nczs_ovl",
     "asm/overlay/saveload/entry_saveload.asm::_saveload_journal_append_ovl_entry":
         "_saveload_journal_append_ovl",
+    "asm/overlay/saveload/entry_saveload.asm::_saveload_stage_ovl_entry":
+        "_saveload_stage_ovl",
     # JOURNAL delegates to the shared STJ1 codec (asm/overlay/journal/
     # stj_codec.asm) so Next can link the same codec inside SAVELOAD.
     "asm/overlay/journal/entry_journal.asm::_journal_load_ovl_entry":
         "_stj_load_ovl",
     "asm/overlay/journal/entry_journal.asm::_journal_save_ovl_entry":
         "_stj_save_ovl",
+    "asm/overlay/journal/entry_journal.asm::_journal_stage_ovl_entry":
+        "_stj_stage_ovl",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_prepare_ovl_entry":
+        "_overwrite_prepare_ovl",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_publish_ovl_entry":
+        "_overwrite_publish_ovl",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_repair_ovl_entry":
+        "_overwrite_repair_ovl",
     "asm/overlay/recovery/entry_recovery.asm::_recovery_capture_ovl_entry":
         "_recovery_capture_ovl",
     "asm/overlay/recovery/entry_recovery.asm::_recovery_retire_ovl_entry":
@@ -106,18 +139,22 @@ C_WRAPPERS = {
 ASM_ENTRIES = {
     "asm/overlay/journal/entry_journal.asm::_journal_load_ovl_entry",
     "asm/overlay/journal/entry_journal.asm::_journal_save_ovl_entry",
+    "asm/overlay/journal/entry_journal.asm::_journal_stage_ovl_entry",
+    "asm/overlay/saveload/entry_saveload.asm::_saveload_stage_ovl_entry",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_prepare_ovl_entry",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_publish_ovl_entry",
+    "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_repair_ovl_entry",
     "asm/overlay/recovery/entry_recovery.asm::_recovery_write_ovl_entry",
     # SpectraNext journal builds jump to rcv_replay.asm; others return.
     "asm/overlay/recovery/entry_recovery.asm::_recovery_replay_ovl_entry",
+    "asm/overlay/recovery/entry_recovery.asm::_recovery_config_commit_ovl_entry",
     "asm/overlay/control/entry_control.asm::_control_recovery_resume_ovl_entry",
     "asm/overlay/about/entry_about.asm::_about_render_ovl_entry",
     "asm/overlay/about/entry_about.asm::_game_stats_render_ovl_entry",
     "asm/overlay/menu_logic/entry_menu_logic.asm::_chlog_render_ovl_entry",
+    "asm/overlay/menu_logic/entry_menu_logic.asm::_help_render_ovl_entry",
     "asm/overlay/board/entry_board.asm::_board_snapshot_save_ovl_entry",
     "asm/overlay/control/entry_control.asm::_control_format_busy_ovl_entry",
-    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_animate_board_ovl_entry",
-    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_morph_board_ovl_entry",
-    "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_restore_side_panels_ovl_entry",
     "asm/overlay/gui_log/entry_gui_log.asm::_gui_log_apply_move_ovl_entry",
     "asm/overlay/input_edit/entry_input_edit.asm::input_edit_parse_move_ovl_entry",
     "asm/overlay/menu_config/entry_menu_config.asm::_menu_config_run_ovl_entry",
@@ -147,6 +184,24 @@ PRIVATE_ENTRY_MACROS = {
 }
 
 ENTRY_TABLES = {
+    "asm/overlay/review_io/entry_review_io.asm": [("SPECTRUM_OVL_REVIEW_IO_RUN", "_review_io_ovl_entry")],
+    "asm/overlay/review/entry_review.asm": [("SPECTRUM_OVL_REVIEW_STEP", "_review_step_ovl_entry")],
+    "asm/overlay/study/entry_study.asm": [("SPECTRUM_OVL_STUDY_STEP", "_study_step_ovl_entry")],
+    "asm/overlay/review_pgn/entry_review_pgn.asm": [("SPECTRUM_OVL_REVIEW_PGN_STEP", "_review_pgn_step_ovl_entry")],
+    "asm/overlay/pgn_text/entry_pgn_text.asm": [
+        ("SPECTRUM_OVL_PGN_TEXT_FEED", "_pgn_feed_ovl_entry"),
+        ("SPECTRUM_OVL_STORAGE_PREPARE", "_storage_prepare_ovl_entry"),
+        ("SPECTRUM_OVL_STORAGE_PUBLISH", "_storage_publish_ovl_entry"),
+        ("SPECTRUM_OVL_STORAGE_REPAIR", "_storage_repair_ovl_entry"),
+    ],
+    "asm/overlay/pgn_tag/entry_pgn_tag.asm": [
+        ("SPECTRUM_OVL_PGN_TAG_FEED", "_pgn_tag_ovl_entry"),
+        ("SPECTRUM_OVL_PGN_TAG_INIT", "_pgn_init_ovl_entry"),
+        ("SPECTRUM_OVL_PGN_TAG_FINISH", "_pgn_finish_ovl_entry"),
+    ],
+    "asm/overlay/pgn_san/entry_pgn_san.asm": [
+        ("SPECTRUM_OVL_PGN_SAN_PARSE", "_pgn_parse_san_ovl_entry"),
+    ],
     "asm/overlay/about/entry_about.asm": [
         ("SPECTRUM_OVL_ABOUT_RENDER", "_about_render_ovl_entry"),
         ("SPECTRUM_OVL_ABOUT_STATS", "_game_stats_render_ovl_entry"),
@@ -156,6 +211,7 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_BOARD_SNAPSHOT_SAVE", "_board_snapshot_save_ovl_entry"),
         ("SPECTRUM_OVL_BOARD_SNAPSHOT_RESTORE", "_board_snapshot_restore_ovl_entry"),
         ("SPECTRUM_OVL_BOARD_UNDO_RESTORE", "_board_undo_restore_ovl_entry"),
+        ("SPECTRUM_OVL_BOARD_REVIEW_NOTES", "_board_review_notes_ovl_entry"),
     ],
     "asm/overlay/control/entry_control.asm": [
         ("SPECTRUM_OVL_CONTROL_CLASSIFY", "_control_classify_ovl_entry"),
@@ -173,6 +229,7 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_DIRECT_WAIT_CONNECT", "_direct_wait_pc_connect_ovl"),
         ("SPECTRUM_OVL_DIRECT_READ", "_direct_read_payload_ovl_entry"),
         ("SPECTRUM_OVL_DIRECT_SEND", "_direct_send_text_ovl_entry"),
+        ("SPECTRUM_OVL_DIRECT_HANDSHAKE", "_direct_handshake_ovl"),
     ],
     "asm/overlay/gui_log/entry_gui_log.asm": [
         ("SPECTRUM_OVL_GUI_LOG_ADD_MOVE", "_gui_log_add_move_ovl_entry"),
@@ -199,12 +256,16 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_STATUS_PHASE", "_status_phase_ovl_entry"),
         ("SPECTRUM_OVL_STATUS_MOVES_HEADER", "_status_moves_header_ovl_entry"),
         ("SPECTRUM_OVL_STATUS_CHLOG", "_chlog_render_ovl_entry"),
+        ("SPECTRUM_OVL_STATUS_HELP", "_help_render_ovl_entry"),
+        ("SPECTRUM_OVL_STATUS_HELP_STEP", "_status_help_step_ovl"),
     ],
     "asm/overlay/mqtt_connect/entry_mqtt_connect.asm": [
         ("SPECTRUM_OVL_MQTT_CONNECT_START", "_mqtt_connect_start_ovl"),
         ("SPECTRUM_OVL_MQTT_CONNECT_ACTIVATE", "_mqtt_activate_side_ovl"),
         ("SPECTRUM_OVL_NET_PREFLIGHT", "_net_preflight_ovl"),
         ("SPECTRUM_OVL_MQTT_CONNECT_PROBE_SEAT", "_mqtt_probe_seat_ovl"),
+        ("SPECTRUM_OVL_MQTT_CONNECT_CLASSIFY", "_mqtt_classify_presence_ovl"),
+        ("SPECTRUM_OVL_MQTT_CONNECT_HOST_FLAGS", "_mqtt_host_flags_ovl"),
     ],
     "asm/overlay/mqtt_tx/entry_mqtt_tx.asm": [
         ("SPECTRUM_OVL_MQTT_TX_SEND_TEXT", "_mqtt_tx_send_text_ovl_entry"),
@@ -213,20 +274,27 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_MQTT_TX_PUBLISH_PRESENCE", "_mqtt_tx_publish_presence_ovl"),
         ("SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_START", "_mqtt_tx_clock_retry_start_ovl"),
         ("SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_POLL", "_mqtt_tx_clock_retry_poll_ovl"),
+        ("SPECTRUM_OVL_MQTT_TX_APPLY_CLOCK", "_mqtt_tx_apply_clock_ovl"),
     ],
     "asm/overlay/restore/entry_restore.asm": [
         ("SPECTRUM_OVL_RESTORE_BUILD_FRAME", "_restore_build_frame_ovl_entry"),
         ("SPECTRUM_OVL_RESTORE_DECODE", "_restore_decode_ovl_entry"),
+        ("SPECTRUM_OVL_RESTORE_REVIEW_INFO", "_review_info_ovl"),
     ],
     "asm/overlay/rules/entry_rules.asm": [
         ("SPECTRUM_OVL_RULES_PLAY", "_rules_play_ovl"),
         ("SPECTRUM_OVL_RULES_CHECK", "_rules_check_ovl"),
         ("SPECTRUM_OVL_HINTS_SHOW", "_rules_hints_ovl"),
         ("SPECTRUM_OVL_HINTS_CLEAR", "_rules_hints_clear_ovl"),
+        ("SPECTRUM_OVL_RULES_RESOLVE", "_rules_resolve_ovl"),
     ],
     "asm/overlay/fileui/entry_fileui.asm": [
         ("SPECTRUM_OVL_FILEUI_RENDER", "_fileui_render_ovl_entry"),
         ("SPECTRUM_OVL_FILEUI_PICK", "_fileui_pick_ovl_entry"),
+    ],
+    "asm/overlay/review_files/entry_review_files.asm": [
+        ("SPECTRUM_OVL_REVIEW_FILES_RENDER", "_review_files_render_ovl_entry"),
+        ("SPECTRUM_OVL_REVIEW_FILES_PICK", "_review_files_pick_ovl_entry"),
     ],
     "asm/overlay/saveload/entry_saveload.asm": [
         ("SPECTRUM_OVL_SAVELOAD_LOAD_NCZS", "_saveload_load_nczs_ovl_entry"),
@@ -234,16 +302,19 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_SAVELOAD_ERASE_NCZS", "_saveload_erase_nczs_ovl_entry"),
         ("SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND",
          "_saveload_journal_append_ovl_entry"),
+        ("SPECTRUM_OVL_SAVELOAD_STAGE", "_saveload_stage_ovl_entry"),
     ],
     "asm/overlay/journal/entry_journal.asm": [
         ("SPECTRUM_OVL_JOURNAL_LOAD", "_journal_load_ovl_entry"),
         ("SPECTRUM_OVL_JOURNAL_SAVE", "_journal_save_ovl_entry"),
+        ("SPECTRUM_OVL_JOURNAL_STAGE", "_journal_stage_ovl_entry"),
     ],
     "asm/overlay/recovery/entry_recovery.asm": [
         ("SPECTRUM_OVL_RECOVERY_WRITE", "_recovery_write_ovl_entry"),
         ("SPECTRUM_OVL_RECOVERY_CAPTURE", "_recovery_capture_ovl_entry"),
         ("SPECTRUM_OVL_RECOVERY_REPLAY", "_recovery_replay_ovl_entry"),
         ("SPECTRUM_OVL_RECOVERY_RETIRE", "_recovery_retire_ovl_entry"),
+        ("SPECTRUM_OVL_RECOVERY_CONFIG_COMMIT", "_recovery_config_commit_ovl_entry"),
     ],
     "asm/overlay/input_edit/entry_input_edit.asm": [
         ("SPECTRUM_OVL_INPUT_EDIT_RENDER", "_input_edit_render_ovl_entry"),
@@ -362,6 +433,8 @@ def check_dispatchers(root: Path) -> list[str]:
                 "call spxn_pop_page_b",
                 "ld a, (ovl_entry_id)",
                 "ld hl, _overlay_code_slot",
+                "ld hl, ovl_atlas_page_of",
+                "ld hl, (ovl_spxn_base)",
                 "ld bc, ovl_spxn_return",
                 "ld bc, ovl_return",
                 "ld de, _spectrum_overlay_context",
@@ -377,6 +450,9 @@ def check_dispatchers(root: Path) -> list[str]:
                 errors.append(f"{path}: dispatcher must consume the canonical entry id directly")
 
         selector = instructions_after_label(lines, "ovl_select_atlas_entry")
+        if selector[:1] == ["call ovl_atlas_size"]:
+            # Classic shares the id check with its 128K bank copy.
+            selector = instructions_after_label(lines, "ovl_atlas_size")
         if selector[:4] != [
             "ld a, (ovl_id)",
             "cp ovl_atlas_count",
@@ -442,6 +518,11 @@ def check_setup_editability(root: Path) -> list[str]:
         "cp 2",
         "jr nz, su_re_false",
         "ld hl, _netchesszx_direct_host",
+        "ifdef netchesszx_spectranext",
+        "ld a, (link_match)",
+        "or a",
+        "call nz, su_re_code",
+        "endif",
         "ld a, (_setup_choice)",
         "or a",
         "ret",
@@ -485,41 +566,54 @@ def check_setup_editability(root: Path) -> list[str]:
     ]:
         errors.append(f"{path}: CREATE DIRECT must keep a valid PORT and "
                       "continue at TIME")
-    focus = instructions_after_label(lines, "su_visible_a")
-    if focus != ["ld e, a"]:
-        errors.append(f"{path}: endpoint controls must remain navigable")
-    focus_mask = instructions_after_label(lines, "su_va_mask")
+    # The row walk is shared with MENU_CONFIG (resident on Classic).
+    rows_path = root / "asm" / "app" / "setup_rows.inc"
+    rows = rows_path.read_text(encoding="utf-8").splitlines()
+    # Only the SpectraNext MATCH rule may sit between the row and its mask.
+    focus = instructions_after_label(rows, "setup_row_visible")
+    if not focus or focus[0] != "ld e, a" or (
+            len(focus) > 1 and focus[1] != "ifdef netchesszx_spectranext"):
+        errors.append(f"{rows_path}: endpoint controls must remain navigable")
+    if len(focus) > 1 and instructions_after_label(
+            rows, "setup_row_va_not_match") != ["ld a, e", "endif"]:
+        errors.append(f"{rows_path}: MATCH must hand the row back to the mask rule")
+    focus_mask = instructions_after_label(rows, "setup_row_va_mask")
     if focus_mask != [
-        "ld a, e",
-        "cp 2",
-        "jr nz, su_va_check_port",
+        "cp row_link2",
+        "jr nz, setup_row_va_audio",
         "ld a, (_setup_choice + 1)",
         "or a",
-        "jr nz, su_va_bit_restore",
+        "jr nz, setup_row_va_bit_restore",
         "ld a, (_setup_choice)",
         "or a",
-        "jp z, su_re_false",
+        "jr z, setup_row_false",
     ]:
-        errors.append(f"{path}: CREATE DIRECT must skip static IP navigation")
-    if instructions_after_label(lines, "su_va_bit_restore") != ["ld a, e"]:
-        errors.append(f"{path}: endpoint navigation must restore its logical row")
-    port_mask = instructions_after_label(lines, "su_va_check_port")
-    if port_mask != [
-        "cp 3",
-        "jr nz, su_va_bit",
-        "ld a, (_setup_choice + 1)",
-        "or a",
-        "jp nz, su_re_false",
-        "ld a, e",
+        errors.append(f"{rows_path}: CREATE DIRECT must skip static IP navigation")
+    if instructions_after_label(rows, "setup_row_va_bit_restore") != ["ld a, e"]:
+        errors.append(f"{rows_path}: endpoint navigation must restore its logical row")
+    if instructions_after_label(rows, "setup_row_va_audio") != [
+        "cp row_audio",
+        "jr nz, setup_row_shown",
+        "ld hl, _setup_defined_mask + 1",
+        "bit 4, (hl)",
+        "jr nz, setup_row_false",
     ]:
-        errors.append(f"{path}: row 3 must navigate PORT for DIRECT and skip MQTT")
+        errors.append(f"{rows_path}: GAME REVIEW must skip read-only SOUND navigation")
+    # Row 3 is DIRECT's PORT or MQTT's broker: only the visible mask hides it.
+    if "setup_row_va_check_port" in "\n".join(rows):
+        errors.append(f"{rows_path}: row 3 must navigate PORT for DIRECT and "
+                      "the broker for MQTT")
     return errors
 
 
-def parse_overlay_defines(path: Path) -> dict[str, int]:
+def parse_overlay_defines(
+    path: Path, defines: set[str] | None = None
+) -> dict[str, int]:
     values: dict[str, int] = {}
     aliases: dict[str, str] = {}
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    lines = (path.read_text(encoding="utf-8").splitlines()
+             if defines is None else active_lines(path, defines))
+    for raw_line in lines:
         match = DEFINE_RE.match(raw_line.strip())
         if not match:
             continue
@@ -592,6 +686,7 @@ def check_expected_addr(
 def check_lowram_addresses(root: Path) -> list[str]:
     errors: list[str] = []
     lowram = parse_lowram_defines(root / "src" / "spectrum" / "lowram_map.h")
+    lowram.update(parse_lowram_defines(root / "src" / "spectrum" / "game_lowram.h"))
     screen = parse_asm_equ(root / "asm" / "spectrum" / "screen.asm")
     hints = parse_asm_equ(root / "asm" / "app" / "board_hints_contract.inc")
     loader = parse_asm_equ(root / "asm" / "esxdos" / "overlay_loader.asm")
@@ -646,6 +741,172 @@ def parse_entry_table(path: Path) -> tuple[int, list[str]] | None:
     return count, entries
 
 
+# Preprocessor view of overlay.h per shipped target, as its Makefile builds it.
+TARGET_DEFINES = {
+    "classic": set(),
+    "next": {"NETCHESSZX_NEXT", "NETCHESSZX_NEXT_BANKING"},
+    "spectranext": {"NETCHESSZX_SPECTRANEXT"},
+}
+# Entry tables whose ids differ per target, checked against that target's
+# overlay.h (the others against every definition in the file).
+TABLE_TARGETS = {
+    "asm/overlay/direct/entry_direct.asm": "classic",
+    "asm/overlay/direct/entry_direct_spectranext.asm": "spectranext",
+    "asm/overlay/direct/entry_link_spectranext.asm": "spectranext",
+    "asm/overlay/time/entry_time.asm": "spectranext",
+}
+# Composition roots that mirror overlay.h ids/entries as EQUs.
+SCREEN_ROOTS = {
+    "classic": ("asm/spectrum/screen.asm", "asm/app/board_hints_contract.inc"),
+    "next": ("asm/next/screen.asm",),
+}
+
+
+def overlay_macro(name: str) -> str:
+    return "SPECTRUM_OVL_STATUS" if name == "MENU_LOGIC" else f"SPECTRUM_OVL_{name}"
+
+
+def atlas_extras(root: Path) -> dict[str, list[str]]:
+    """Return each target's ATLAS_EXTRA order from the Makefile."""
+    text = (root / "Makefile").read_text(encoding="utf-8")
+    study = re.search(r"^STUDY_OVERLAYS\s*:=\s*(.+)$", text, re.M)
+    default = re.search(r"^ATLAS_EXTRA\s*\?=\s*(.+)$", text, re.M)
+    if not study or not default:
+        return {}
+    study_names = study.group(1).split()
+
+    def expand(value: str) -> list[str]:
+        return [name for token in value.split()
+                for name in (study_names if token == "$(STUDY_OVERLAYS)" else [token])]
+
+    extras = {"classic": expand(default.group(1))}
+    for profile, value in re.findall(
+            r"ATLAS_SEED_PROFILE=(\w+) ATLAS_EXTRA='([^']*)'", text):
+        extras[profile] = expand(value)
+    return extras
+
+
+def check_target_overlay_ids(root: Path) -> list[str]:
+    """Check atlas indexes and ownership ranges for every target."""
+    errors: list[str] = []
+    header = root / "src" / "spectrum" / "overlay" / "overlay.h"
+    policy = root / "docs" / "overlay_capabilities.json"
+    owners = {name.upper(): overlay["owner"]
+              for name, overlay in json.loads(policy.read_text(encoding="utf-8"))["overlays"].items()
+              if "owner" in overlay}
+    for name in ("ABOUT", "JOURNAL", "RECOVERY", "RESTORE", "SAVELOAD"):
+        if owners.get(name) != "mixed":
+            errors.append(f"{policy.relative_to(root)}: {name} must have mixed ownership")
+    extras = atlas_extras(root)
+    for target in TARGET_DEFINES:
+        if target not in extras:
+            errors.append(f"Makefile: ATLAS_EXTRA for {target} not found")
+    names = set(ORDER).union(owners, *extras.values())
+    for target, defines in TARGET_DEFINES.items():
+        values = parse_overlay_defines(header, defines)
+        atlas = ORDER + extras.get(target, [])
+        errors.extend(check_overlay_ranges(header, defines, target, atlas, owners))
+        for name in sorted(names):
+            macro = overlay_macro(name)
+            index = atlas.index(name) if name in atlas else None
+            if values.get(macro) != index:
+                errors.append(
+                    f"{header.relative_to(root).as_posix()}: {target} {macro} "
+                    f"{values.get(macro)!r} != atlas index {index!r}"
+                )
+        for rel in SCREEN_ROOTS.get(target, ()):
+            for macro, value in parse_screen_equ(root / rel).items():
+                if macro in values and values[macro] != value:
+                    errors.append(
+                        f"{rel}: {macro} {value} != overlay.h {target} {values[macro]}"
+                    )
+    return errors
+
+
+def check_overlay_ranges(
+    header: Path, defines: set[str], target: str, atlas: list[str], owners: dict[str, str]
+) -> list[str]:
+    bounds = {
+        item["name"]: item["value"]
+        for item in parse_constants(header, "NETCHESSZX_OVERLAY_", defines=defines)
+    }
+    core_first = bounds.get("NETCHESSZX_OVERLAY_CORE_FIRST")
+    optional_first = bounds.get("NETCHESSZX_OVERLAY_OPTIONAL_FIRST")
+    count = bounds.get("NETCHESSZX_OVERLAY_COUNT")
+    if (core_first != 2 or count != len(atlas) or not isinstance(optional_first, int)
+            or not core_first < optional_first < count):
+        return [f"{header}: {target} invalid overlay ID range boundaries "
+                f"{core_first!r}, {optional_first!r}, {count!r} for {len(atlas)} entries"]
+
+    errors: list[str] = []
+    if atlas[:core_first] != ["RULES", "BOARD"]:
+        errors.append(f"{header}: {target} requires RULES and BOARD at IDs 0 and 1")
+    if len(set(atlas)) != count:
+        errors.append(f"{header}: {target} atlas has duplicate entries")
+    for index, name in enumerate(atlas):
+        expected = ("core", "mixed") if core_first <= index < optional_first else ("game",)
+        owner = owners.get(name)
+        if owner not in expected:
+            errors.append(f"{header}: {target} {name} at ID {index} has owner {owner!r}, "
+                          f"expected {' or '.join(expected)}")
+    return errors
+
+
+# SpectraNext runs every overlay under DI from cartridge Page B; only the
+# resident frame_wait opens an interrupt window. An overlay EI or HALT must
+# sit in a branch the SpectraNext build cannot take.
+SPXN_DEFINE = "NETCHESSZX_SPECTRANEXT"
+SPXN_ABSENT_DEFINES = {"NETCHESSZX_NEXT", "NETCHESSZX_NEXT_BANKING",
+                       "NETCHESSZX_NEXT_RESIDENT", "NETCHESSZX_CLASSIC_BOOT"}
+SPXN_IRQ_RE = re.compile(r"(?i)^\s*(?:\w+:\s*)?(?:ei|halt)\b|\bintrinsic_(?:ei|halt)\b")
+
+
+def spxn_condition(directive: str, expr: str) -> bool | None:
+    """Whether SpectraNext takes a conditional branch; None if unknown."""
+    if directive in ("ifdef", "ifndef"):
+        name = expr.split()[0] if expr.split() else ""
+        taken = True if name == SPXN_DEFINE else (
+            False if name in SPXN_ABSENT_DEFINES else None)
+        return taken if directive == "ifdef" or taken is None else not taken
+    if "||" in expr:
+        return None
+    for term in (term.replace(" ", "") for term in expr.split("&&")):
+        if term == f"!defined({SPXN_DEFINE})" or any(
+                term == f"defined({name})" for name in SPXN_ABSENT_DEFINES):
+            return False
+    return None
+
+
+def check_spectranext_interrupts(root: Path) -> list[str]:
+    errors: list[str] = []
+    for base in ("asm/overlay", "src/spectrum/overlay"):
+        c_tree = base.startswith("src")
+        for path in sorted((root / base).rglob("*")):
+            if path.suffix not in (".asm", ".inc", ".c", ".h"):
+                continue
+            frames: list[bool | None] = []
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for line_no, raw_line in enumerate(lines, 1):
+                code = raw_line.split("//" if c_tree else ";", 1)[0]
+                match = re.match(r"\s*#\s*(\w+)\s*(.*)" if c_tree else r"\s*(\w+)\s*(.*)",
+                                 code)
+                directive = match.group(1).lower() if match else ""
+                if directive in ("if", "ifdef", "ifndef"):
+                    frames.append(spxn_condition(directive, match.group(2)))
+                elif directive == "elif" and frames:
+                    frames[-1] = None
+                elif directive == "else" and frames:
+                    frames[-1] = None if frames[-1] is None else not frames[-1]
+                elif directive == "endif" and frames:
+                    frames.pop()
+                elif False not in frames and SPXN_IRQ_RE.search(code):
+                    errors.append(
+                        f"{path.relative_to(root).as_posix()}:{line_no}: EI/HALT "
+                        f"reachable in a SpectraNext overlay ({raw_line.strip()})"
+                    )
+    return errors
+
+
 def check_entry_tables(root: Path) -> list[str]:
     errors: list[str] = []
     overlay_values = parse_overlay_defines(
@@ -653,35 +914,36 @@ def check_entry_tables(root: Path) -> list[str]:
     )
     screen_values = parse_screen_equ(root / "asm" / "spectrum" / "screen.asm")
     screen_values.update(parse_screen_equ(root / "asm" / "app" / "board_hints_contract.inc"))
-
-    for index, name in enumerate(ORDER):
-        macro = "SPECTRUM_OVL_STATUS" if name == "MENU_LOGIC" else f"SPECTRUM_OVL_{name}"
-        if overlay_values.get(macro) != index:
-            errors.append(
-                f"tools/gen_overlay_atlas.py: {name} index {index} != {macro} {overlay_values.get(macro)!r}"
-            )
-
-    # JOURNAL is the first atlas extra (Makefile ATLAS_EXTRA); its id follows ORDER.
-    if overlay_values.get("SPECTRUM_OVL_JOURNAL") != len(ORDER):
-        errors.append(
-            f"src/spectrum/overlay/overlay.h: SPECTRUM_OVL_JOURNAL "
-            f"{overlay_values.get('SPECTRUM_OVL_JOURNAL')!r} != first atlas extra {len(ORDER)}"
-        )
-    if overlay_values.get("SPECTRUM_OVL_RECOVERY") != len(ORDER) + 1:
-        errors.append(
-            f"src/spectrum/overlay/overlay.h: SPECTRUM_OVL_RECOVERY "
-            f"{overlay_values.get('SPECTRUM_OVL_RECOVERY')!r} != Classic second atlas extra {len(ORDER) + 1}"
-        )
+    next_screen_values = parse_screen_equ(root / "asm" / "next" / "screen.asm")
+    errors.extend(check_target_overlay_ids(root))
 
     tables = dict(ENTRY_TABLES)
+    # SpectraNext splits DIRECT: the data phase stays in DIRECT, LINK sets the
+    # link up. Their entry ids are SpectraNext's own.
     tables["asm/overlay/direct/entry_direct_spectranext.asm"] = [
-        *ENTRY_TABLES["asm/overlay/direct/entry_direct.asm"][:3],
         ("SPECTRUM_OVL_DIRECT_READ", "_direct_read_payload_ovl"),
         ("SPECTRUM_OVL_DIRECT_SEND", "_direct_send_text_ovl"),
         ("SPECTRUM_OVL_DIRECT_CLOSE", "_direct_close_wait_ovl"),
     ]
+    tables["asm/overlay/direct/entry_link_spectranext.asm"] = [
+        *ENTRY_TABLES["asm/overlay/direct/entry_direct.asm"][:3],
+        ("SPECTRUM_OVL_DIRECT_MATCH_SETUP", "_direct_match_setup_ovl"),
+    ]
+    # SpectraNext TIME dispatches its C entries directly, without wrappers.
+    tables["asm/overlay/time/entry_time.asm"] = [
+        ("SPECTRUM_OVL_TIME_SYNC", "_spectranext_time_sync_ovl"),
+        ("SPECTRUM_OVL_TIME_CLOCK_RETRY_START", "_spectranext_time_retry_start_ovl"),
+        ("SPECTRUM_OVL_TIME_CLOCK_RETRY_POLL", "_spectranext_time_retry_poll_ovl"),
+        ("SPECTRUM_OVL_TIME_CLOCK_RETRY_CANCEL", "_spectranext_time_retry_cancel_ovl"),
+    ]
+    header = root / "src" / "spectrum" / "overlay" / "overlay.h"
+    target_values = {
+        target: {**overlay_values, **parse_overlay_defines(header, TARGET_DEFINES[target])}
+        for target in ("classic", "spectranext")
+    }
     for rel, expected in tables.items():
         path = root / rel
+        values = target_values[TABLE_TARGETS[rel]] if rel in TABLE_TARGETS else overlay_values
         parsed = parse_entry_table(path)
         if parsed is None:
             errors.append(f"{path}: missing DEFB count + DW entry table")
@@ -699,10 +961,15 @@ def check_entry_tables(root: Path) -> list[str]:
                     errors.append(
                         f"{path}: private {macro} in screen.asm is {screen_values.get(macro)!r}, expected {index}"
                     )
+                if next_screen_values.get(macro, index) != index:
+                    errors.append(
+                        f"{path}: private {macro} in asm/next/screen.asm is "
+                        f"{next_screen_values[macro]!r}, expected {index}"
+                    )
                 continue
-            if overlay_values.get(macro) != index:
+            if values.get(macro) != index:
                 errors.append(
-                    f"{path}: {macro} in overlay.h is {overlay_values.get(macro)!r}, expected {index}"
+                    f"{path}: {macro} in overlay.h is {values.get(macro)!r}, expected {index}"
                 )
             if macro in screen_values and screen_values[macro] != index:
                 errors.append(
@@ -724,6 +991,7 @@ def main(argv: list[str]) -> int:
     errors.extend(check_setup_editability(root))
     errors.extend(check_entry_tables(root))
     errors.extend(check_lowram_addresses(root))
+    errors.extend(check_spectranext_interrupts(root))
 
     if errors:
         for error in errors:

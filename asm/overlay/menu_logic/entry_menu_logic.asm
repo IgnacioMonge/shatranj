@@ -3,14 +3,27 @@ SECTION code_user
 PUBLIC _status_phase_ovl_entry
 PUBLIC _status_moves_header_ovl_entry
 PUBLIC _chlog_render_ovl_entry
+PUBLIC _help_render_ovl_entry
 
 EXTERN _status_phase_ovl
 EXTERN _status_moves_header_ovl
+IFDEF NETCHESSZX_NEXT
+EXTERN _status_help_step_ovl
+ENDIF
 
-    DEFB 3
+    DEFB 5
     DW _status_phase_ovl_entry
     DW _status_moves_header_ovl_entry
     DW _chlog_render_ovl_entry
+    DW _help_render_ovl_entry
+    DW _status_help_step_ovl
+
+IFNDEF NETCHESSZX_NEXT
+; Classic and SpectraNext keep the Help keys resident.
+_status_help_step_ovl:
+    ld l, 0
+    ret
+ENDIF
 
 DEFC _status_phase_ovl_entry = _status_phase_ovl
 DEFC _status_moves_header_ovl_entry = _status_moves_header_ovl
@@ -53,3 +66,14 @@ _chlog_render_ovl_entry:
 ELSE
 INCLUDE "asm/overlay/menu_logic/changelog.asm"
 ENDIF
+
+IFDEF NETCHESSZX_NEXT
+; STATUS_HELP_STEP's C passes the context in HL only (fastcall); the
+; dispatcher loads HL and DE, and the renderer reads it from DE.
+PUBLIC _help_render_ovl_entry_hl
+_help_render_ovl_entry_hl:
+    ld d, h
+    ld e, l
+ENDIF
+_help_render_ovl_entry:
+INCLUDE "asm/overlay/menu_logic/help_render.asm"

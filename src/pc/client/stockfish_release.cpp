@@ -1,12 +1,25 @@
 #include "stockfish_release.h"
 
+#include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 namespace StockfishRelease {
+
+constexpr qint64 kMaxArchiveBytes = 256LL * 1024 * 1024;
+
+static bool isAllowedAssetHost(const QString &host)
+{
+    const QString lower = host.toLower();
+    constexpr char kUserContent[] = ".githubusercontent.com";
+    return lower == QLatin1String("github.com") ||
+           (lower.endsWith(QLatin1String(kUserContent)) &&
+            lower.size() > static_cast<qsizetype>(sizeof(kUserContent) - 1));
+}
 
 static QString assetCpu(const QString &cpu)
 {
@@ -27,9 +40,22 @@ QStringList platformPrefixes(const QString &os, const QString &cpu, const QStrin
     return prefixes;
 }
 
+bool safePathComponent(const QString &name)
+{
+    // \A...\z: a plain $ would also accept a trailing newline.
+    static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z"));
+    // unpack and replaced are the installer's working directories; Windows and
+    // macOS file systems ignore case, and Windows drops a trailing dot.
+    return pattern.match(name).hasMatch() && !name.endsWith(QLatin1Char('.')) &&
+           name.compare(QStringLiteral("unpack"), Qt::CaseInsensitive) != 0 &&
+           name.compare(QStringLiteral("replaced"), Qt::CaseInsensitive) != 0;
+}
+
 bool pickAsset(const QByteArray &releaseJson, const QStringList &prefixes, StockfishAsset *out)
 {
     const QJsonObject release = QJsonDocument::fromJson(releaseJson).object();
+    const QString tag = release.value(QStringLiteral("tag_name")).toString();
+    if (!safePathComponent(tag)) return false;
     const QJsonArray assets = release.value(QStringLiteral("assets")).toArray();
     for (const QString &prefix : prefixes) {
         for (const QJsonValue &value : assets) {
@@ -39,16 +65,26 @@ bool pickAsset(const QByteArray &releaseJson, const QStringList &prefixes, Stock
             const bool archive = name.endsWith(QStringLiteral(".zip")) ||
                                  name.endsWith(QStringLiteral(".tar.gz"));
             // Without a published digest the download cannot be verified.
-            if (!name.startsWith(prefix) || !archive ||
+            if (!name.startsWith(prefix) || !archive || !safePathComponent(name) ||
                 !digest.startsWith(QStringLiteral("sha256:"))) {
                 continue;
             }
-            out->tag = release.value(QStringLiteral("tag_name")).toString();
+            const QUrl url(asset.value(QStringLiteral("browser_download_url")).toString());
+            const qint64 size = asset.value(QStringLiteral("size")).toInteger();
+            const QByteArray sha256 = digest.mid(7).toLatin1().toLower();
+            if (!url.isValid() || url.scheme() != QStringLiteral("https") ||
+                !url.userInfo().isEmpty() || !isAllowedAssetHost(url.host()) ||
+                size <= 0 || size > kMaxArchiveBytes ||
+                sha256.size() != 64 ||
+                QByteArray::fromHex(sha256).toHex() != sha256) {
+                continue;
+            }
+            out->tag = tag;
             out->name = name;
-            out->url = QUrl(asset.value(QStringLiteral("browser_download_url")).toString());
-            out->sha256 = digest.mid(7).toLatin1().toLower();
-            out->size = asset.value(QStringLiteral("size")).toInteger();
-            return out->url.scheme() == QStringLiteral("https") && out->sha256.size() == 64;
+            out->url = url;
+            out->sha256 = sha256;
+            out->size = size;
+            return true;
         }
     }
     return false;
@@ -89,16 +125,58 @@ QString findBinary(const QString &dir)
 {
     QString best;
     qint64 bestSize = 0;
-    QDirIterator it(dir, QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator it(dir, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QFileInfo info(it.next());
-        if (info.fileName().startsWith(QStringLiteral("stockfish")) &&
+        const QString name = info.fileName();
+#ifdef Q_OS_WIN
+        const bool executable = info.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0;
+#else
+        const bool executable = info.isExecutable();
+#endif
+        if (executable && name.startsWith(QStringLiteral("stockfish")) &&
             info.size() > bestSize) {
             best = info.absoluteFilePath();
             bestSize = info.size();
         }
     }
     return best;
+}
+
+QString findInstalledBinary(const QString &root)
+{
+    QString best;
+    qint64 bestSize = 0;
+    const auto releases = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    for (const QFileInfo &release : releases) {
+        if (!safePathComponent(release.fileName())) continue;
+        const QFileInfo binary(findBinary(release.absoluteFilePath()));
+        if (binary.size() > bestSize) {
+            best = binary.absoluteFilePath();
+            bestSize = binary.size();
+        }
+    }
+    return best;
+}
+
+bool adoptUnpacked(const QString &root, const QString &unpackDir, const QString &tag)
+{
+    if (!safePathComponent(tag)) return false;
+    const QString target = root + QLatin1Char('/') + tag;
+    const QString replaced = root + QStringLiteral("/replaced");
+    QDir(replaced).removeRecursively(); // left behind by an earlier crash
+    // Only a directory is set aside; a file named like the tag blocks the install.
+    const bool setAside = QDir(target).exists();
+    if (setAside && !QDir().rename(target, replaced)) return false;
+    if (!QDir().rename(unpackDir, target)) {
+        if (setAside) QDir().rename(replaced, target);
+        return false;
+    }
+    // Keep only the new release so installedBinary() finds one engine.
+    for (const QString &old : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (old != tag) QDir(root + QLatin1Char('/') + old).removeRecursively();
+    }
+    return true;
 }
 
 } // namespace StockfishRelease

@@ -124,7 +124,10 @@ outer_entry:
     ret
 fail:
     ld a, 255
+done:
     ld (0xF800), a
+    ; ticks -output dumps 64K from the slot-0 host page; unmap it so the dump is flat RAM.
+    DEFB 0xed, 0x91, next_mmu_slot0, 0xff
     jp 0
 setters:
 """
@@ -162,7 +165,7 @@ setters:
     sbc hl, de
     jp nz, fail
 """
-    harness += "xor a\nld (0xF800),a\njp 0\n"
+    harness += "xor a\njp done\n"
     (work / "vector.asm").write_text(harness + prefix + production)
     for cmd in (
         [shutil.which("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.", f"-I{ROOT}",
@@ -174,6 +177,9 @@ setters:
         run = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
         assert run.returncode == 0, run.stdout + run.stderr
     ram = (work / "vector.ram").read_bytes()
+    assert len(ram) >= 0x10008, (
+        f"z88dk-ticks dump truncated ({len(ram)} bytes); MMU slot 0 left mapped or vector timed out"
+    )
     assert ram[0xF800] == 0 and int.from_bytes(ram[0x10006:0x10008], "little") == 0, (
         f"Next dispatcher/register/IFF vector failed: {ram[0xF800]}"
     )

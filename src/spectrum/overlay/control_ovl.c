@@ -8,6 +8,7 @@
 #include "spectrum/overlay/overlay_context.h"
 #include "spectrum/overlay/overlay_api.h"
 #include "spectrum/lowram_map.h"
+#include "spectrum/session/identity.h"
 #endif
 
 #define SESSION_CONTROL_ACK 0u
@@ -158,9 +159,16 @@ netchesszx_session_event_t netchesszx_session_classify_game_payload(
             }
         } else if (payload[1] == 'S' && payload[2] == '0' &&
             (payload[3] == '0' || payload[3] == '1') &&
-            payload[4] == ' ' &&
-            payload[NETCHESSZX_SAVE_RESTORE_FRAME_MAX] == '\0') {
-            return NETCHESSZX_SESSION_EVENT_RESTORE_RS;
+            payload[4] == ' ') {
+            uint8_t i = 5u;
+            while (i < NETCHESSZX_SAVE_RESTORE_FRAME_MAX &&
+                payload[i] != '\0') {
+                ++i;
+            }
+            if (i == NETCHESSZX_SAVE_RESTORE_FRAME_MAX &&
+                payload[NETCHESSZX_SAVE_RESTORE_FRAME_MAX] == '\0') {
+                return NETCHESSZX_SESSION_EVENT_RESTORE_RS;
+            }
         }
     }
     return NETCHESSZX_SESSION_EVENT_UNKNOWN;
@@ -173,6 +181,14 @@ uint8_t control_classify_ovl(volatile uint8_t *ctx) __z88dk_fastcall
         (uint16_t)ctx[SPECTRUM_OVL_CTX_PTR_LO] |
         ((uint16_t)ctx[SPECTRUM_OVL_CTX_PTR_HI] << 8);
 
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    /* Resident classify_event named HELLO here; poll passes
+       is_mqtt = netchesszx_transport_is_mqtt(). */
+    if (!netchesszx_transport_is_mqtt() &&
+        netchess_after_prefix((const char *)payload_addr, "HELLO DIRECT ") != 0) {
+        return NETCHESSZX_SESSION_EVENT_DIRECT_HELLO;
+    }
+#endif
     return (uint8_t)netchesszx_session_classify_game_payload(
         (const char *)payload_addr);
 }
@@ -182,15 +198,13 @@ uint8_t control_format_busy_ovl(volatile uint8_t *ctx) __z88dk_fastcall
 {
     const char *ply = (const char *)((uint16_t)ctx[0] |
                                      ((uint16_t)ctx[1] << 8));
-    char *payload = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
-    char *out = spectrum_append_text(payload, "NACK ");
+    char *out = spectrum_append_text(
+        (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR,
+        NETCHESS_PROTO_NACK_PREFIX);
 
-    if (ply == 0) {
-        (void)spectrum_append_text(out, "GAME START BUSY");
-    } else {
-        out = spectrum_append_text(out, ply);
-        (void)spectrum_append_text(out, " BUSY");
-    }
+    out = spectrum_append_text(
+        out, ply == 0 ? NETCHESS_PROTO_GAME_START : ply);
+    (void)spectrum_append_text(out, " BUSY");
     return 1u;
 }
 #endif

@@ -15,6 +15,11 @@ void spectrum_board_reset(void);
 void spectrum_board_clear(void);
 uint8_t spectrum_board_is_legal_move(const char *move) NETCHESSZX_FASTCALL;
 uint8_t spectrum_board_is_legal_move_coords(uint8_t from_idx, uint8_t to_idx);
+/* One SAN move in one RULES load. request = {filter, to, piece}: filter is
+   the file (low nibble) and a8-first row (high nibble), 0xF for any; piece is
+   the type 1..6 (PNBRQK), bit 7 the capture flag.
+   Returns 0x80 | from when exactly one matching move is legal, else 0. */
+uint8_t spectrum_board_resolve(const uint8_t *request) NETCHESSZX_FASTCALL;
 #define SPECTRUM_BOARD_CHECK_NONE 0u
 #define SPECTRUM_BOARD_CHECK 1u
 #define SPECTRUM_BOARD_CHECK_MATE 2u

@@ -62,30 +62,30 @@ ek_left:
     ld a, (hl)
     or a
     jr z, ek_no
-    dec (hl)
-ek_ret1:
-    ld l, 1
-    ret
+    dec a
+    jr ek_set_ret1
 
 ek_right:
     ld a, (hl)
     inc a
     cp c
     jr nc, ek_no
-    ld (hl), a
-    jr ek_ret1
+    jr ek_set_ret1
 
 ek_home:
-    ld (hl), 0
-    jr ek_ret1
+    xor a
+    jr ek_set_ret1
 
 ek_end:
     ld a, c
     or a
     jr z, ek_no
     dec a
+ek_set_ret1:
     ld (hl), a
-    jr ek_ret1
+ek_ret1:
+    ld l, 1
+    ret
 
 ek_del:
     ld a, c

@@ -12,6 +12,24 @@ static void set_totals(game_stats_t *stats, uint16_t white, uint16_t black)
     stats->bytes[GAME_STATS_SIDE_SIZE + 1u] = (uint8_t)(black >> 8);
 }
 
+static void check_turn_stats_slot(void)
+{
+    game_stats_t stats;
+    static const uint8_t captures[5] = {0xa5u, 0x5au, 0x27u, 0xf0u, 0x0fu};
+    uint8_t *game_slot = stats.bytes + GAME_STATS_CAPTURED;
+
+    memcpy(game_slot, captures, sizeof(captures));
+    turn_stats_reset(stats.bytes, 43u, 0u);
+    assert(memcmp(game_slot, captures, sizeof(captures)) == 0);
+    turn_stats_record(stats.bytes, 44u, 12u);
+    assert(memcmp(game_slot, captures, sizeof(captures)) == 0);
+    assert(turn_stats_takeback(stats.bytes, 43u) == 1u);
+    assert(memcmp(game_slot, captures, sizeof(captures)) == 0);
+    assert(turn_stats_takeback(stats.bytes, 42u) == 0u);
+    assert(stats.bytes[TURN_STATS_FLAGS] == TURN_STATS_PARTIAL);
+    assert(memcmp(game_slot, captures, sizeof(captures)) == 0);
+}
+
 int main(void)
 {
     game_stats_t stats;
@@ -20,6 +38,7 @@ int main(void)
     assert(sizeof(stats) == 33u);
     assert(GAME_STATS_CAPTURED + 5u == GAME_STATS_SIZE);
     assert(GAME_STATS_UNDO + GAME_STATS_SIDE_SIZE + 1u == GAME_STATS_CAPTURED);
+    check_turn_stats_slot();
     game_stats_reset(&stats, 0u, 0u);
     assert(game_stats_moves(&stats, 0u, 0u) == 0u);
     assert(game_stats_total(&stats, 0u) == 0u);

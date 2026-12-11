@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Guard the Spectrum/Next transport buffer-ownership contract."""
+"""Guard the Spectrum/Next transport buffer-ownership contract.
+
+Every guarded function is checked in each of its definitions: the C
+reference and, where net.c carries one, the __naked ASM body selected by
+NETCHESSZX_SDCC_IY. C comments and the ';' comments inside #asm blocks are
+blanked before any token search, so a comment cannot satisfy a check.
+"""
 
 from __future__ import annotations
 
@@ -7,35 +13,101 @@ import argparse
 import re
 from pathlib import Path
 
+C_COMMENT_OR_LITERAL_RE = re.compile(
+    r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S
+)
+ASM_BLOCK_RE = re.compile(r"^[ \t]*#asm\b.*?^[ \t]*#endasm\b", re.S | re.M)
+STREAM_MAX_CONTRACT_RE = re.compile(r"\bMQTT_STREAM_MAX\s*==\s*223u?\b")
+STREAM_APPEND = "MQTT_STREAM[mqtt_stream_len++] = spectrum_uart_read()"
+STREAM_FULL = "mqtt_stream_len >= MQTT_STREAM_MAX"
+
 
 def fail(msg: str) -> None:
     raise SystemExit(f"[ERR] transport contract: {msg}")
 
 
-def fn_body(source: str, name: str) -> str:
-    match = re.search(
-        rf"{name}\s*\([^)]*\)(?:\s+[_A-Za-z]\w*)*\s*\{{(?P<body>.*?)\n\}}",
-        source,
-        re.S,
-    )
-    if not match:
+def _spaces(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def blank_comments(source: str) -> str:
+    """Blank comments, keeping offsets, newlines and string literals."""
+
+    def asm_block(match: re.Match) -> str:
+        lines = []
+        for line in match[0].split("\n"):
+            code, sep, comment = line.partition(";")
+            lines.append(code + _spaces(sep + comment))
+        return "\n".join(lines)
+
+    def c_token(match: re.Match) -> str:
+        token = match[0]
+        return token if token[0] in "\"'" else _spaces(token)
+
+    source = ASM_BLOCK_RE.sub(asm_block, source)
+    return C_COMMENT_OR_LITERAL_RE.sub(c_token, source)
+
+
+def fn_bodies(source: str, name: str) -> list[tuple[bool, str]]:
+    """Every definition of name(): (is_asm, body), in source order."""
+    bodies = [
+        ("#asm" in match.group("body"), match.group("body"))
+        for match in re.finditer(
+            rf"\b{name}\s*\([^)]*\)(?:\s+[_A-Za-z]\w*)*\s*\{{(?P<body>.*?)\n\}}",
+            source,
+            re.S,
+        )
+    ]
+    if not bodies:
         fail(f"missing {name}()")
-    return match.group("body")
+    return bodies
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--root", default=".")
-    args = parser.parse_args()
+def c_body(source: str, name: str) -> str:
+    """The single C definition of name()."""
+    bodies = [body for is_asm, body in fn_bodies(source, name) if not is_asm]
+    if len(bodies) != 1:
+        fail(f"{name}() must have exactly one C definition")
+    return bodies[0]
 
-    root = Path(args.root)
-    app_c = (root / "src/spectrum/app/app.c").read_text(encoding="utf-8")
-    net_c = (root / "src/spectrum/transport/net.c").read_text(encoding="utf-8")
+
+def check_drain_c(body: str) -> None:
+    append = body.find(STREAM_APPEND)
+    if append < 0:
+        fail("MQTT stream append must read UART into MQTT_STREAM[mqtt_stream_len++]")
+    # The capacity check must sit in the same preprocessor branch, before the
+    # stream append; the discard path may read earlier.
+    branch = max(body.rfind("\n#", 0, append), 0)
+    if body.find(STREAM_FULL, branch, append) < 0:
+        fail("MQTT stream capacity must be checked before consuming UART")
+
+
+def check_drain_asm(body: str) -> None:
+    lines = [line.strip().lower() for line in body.splitlines()]
+    try:
+        start = next(
+            i for i, l in enumerate(lines) if re.fullmatch(r"ld\s+a,\s*\(_mqtt_stream_len\)", l)
+        )
+        read = next(
+            i for i, l in enumerate(lines) if i > start and re.fullmatch(r"call\s+_spectrum_uart_read", l)
+        )
+    except StopIteration:
+        fail("MQTT ASM pump must load _mqtt_stream_len and then read UART")
+    between = lines[start:read]
+    if not any(re.fullmatch(r"cp\s+223", l) for l in between) or not any(
+        re.match(r"j[rp]\s+nc\s*,", l) for l in between
+    ):
+        fail("MQTT ASM pump must compare against MQTT_STREAM_MAX before reading UART")
+
+
+def check_tree(root: Path) -> None:
+    app_c = blank_comments((root / "src/spectrum/app/app.c").read_text(encoding="utf-8"))
+    net_c = blank_comments((root / "src/spectrum/transport/net.c").read_text(encoding="utf-8"))
     link_h = (root / "src/spectrum/transport/link.h").read_text(encoding="utf-8")
 
     if "Transport contract shared by Spectrum and Next" not in link_h:
         fail("missing link.h ownership contract")
-    scratch_body = fn_body(net_c, "spectrum_net_payload_scratch")
+    scratch_body = c_body(net_c, "spectrum_net_payload_scratch")
     if "netchesszx_transport_is_mqtt()" not in scratch_body:
         fail("payload_scratch() must select storage by active transport")
     if "direct_rx_payload" not in scratch_body:
@@ -45,24 +117,36 @@ def main() -> None:
     if "direct_rx_payload2" in scratch_body:
         fail("payload_scratch() aliases the MQTT queued-publish buffer")
 
-    drain_body = fn_body(net_c, "mqtt_drain_uart_budget")
-    full_check = drain_body.find("mqtt_stream_len >= MQTT_STREAM_MAX")
-    uart_read = drain_body.find("spectrum_uart_read()")
-    if full_check < 0 or uart_read < 0 or full_check > uart_read:
-        fail("MQTT stream capacity must be checked before consuming UART")
+    for is_asm, body in fn_bodies(net_c, "mqtt_drain_uart_budget"):
+        if is_asm:
+            if not STREAM_MAX_CONTRACT_RE.search(net_c):
+                fail("MQTT ASM pump needs the MQTT_STREAM_MAX == 223 static contract")
+            check_drain_asm(body)
+        else:
+            check_drain_c(body)
+    c_body(net_c, "mqtt_drain_uart_budget")
 
-    stream_body = fn_body(net_c, "mqtt_enter_stream_mode")
+    stream_source = blank_comments(
+        (root / "src/spectrum/transport/mqtt_stream_mode.inc").read_text(encoding="utf-8")
+    )
+    stream_body = c_body(stream_source, "mqtt_enter_stream_mode")
     if "!spectrum_uart_send_string(\"AT+CIPSEND\")" not in stream_body:
         fail("MQTT stream entry must propagate AT+CIPSEND TX failure")
     if "!spectrum_uart_send_crlf()" not in stream_body:
         fail("MQTT stream entry must propagate CRLF TX failure")
 
-    chat_body = fn_body(app_c, "send_local_chat")
+    chat_body = c_body(app_c, "send_local_chat")
     if "NETCHESSZX_NEXT" in chat_body:
         fail("send_local_chat() must stay client-agnostic")
     if "spectrum_link_payload_scratch()" not in chat_body:
         fail("send_local_chat() must use link scratch storage")
 
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default=".")
+    args = parser.parse_args()
+    check_tree(Path(args.root))
     print("[OK] transport contract: active-backend buffers stay isolated")
 
 

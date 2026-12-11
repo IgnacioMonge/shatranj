@@ -9,13 +9,34 @@
 	or	a,a
 	; peephole netchess-bool-nonzero
 
-	ld	l,(ix+4)
-	ld	h,(ix+5)
-	push	hl
+;; Keep both labels: other branches may enter either arm. LD preserves flags.
+	jr	NZ,%0
+	ld	a,0x01
+	jr	%1
+%"l_[A-Za-z0-9_]+"0:
+	xor	a,%"[ ]*"a
+%"l_[A-Za-z0-9_]+"1:
 =
-	EXTERN	_netchesszx_asm_push_frame_arg
-	call	_netchesszx_asm_push_frame_arg
-	; peephole netchess-push-frame-arg
+	ld	a,0x01
+	jr	Z,%1
+%0:
+	xor	a,a
+%1:
+	; peephole netchess-bool-diamond-nz
+
+	jr	Z,%0
+	ld	a,0x01
+	jr	%1
+%"l_[A-Za-z0-9_]+"0:
+	xor	a,%"[ ]*"a
+%"l_[A-Za-z0-9_]+"1:
+=
+	ld	a,0x01
+	jr	NZ,%1
+%0:
+	xor	a,a
+%1:
+	; peephole netchess-bool-diamond-z
 
 	ld	sp, ix
 	pop	ix
@@ -32,3 +53,72 @@
 	EXTERN	_netchesszx_asm_enter_ix_hl
 	call	_netchesszx_asm_enter_ix_hl
 	; peephole netchess-enter-ix-hl
+
+	ld	l,(ix+4)
+	ld	h,(ix+5)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ix4
+	call	_netchesszx_asm_ld_hl_ix4
+	; peephole netchess-ld-hl-ix4
+
+	ld	l,(ix+6)
+	ld	h,(ix+7)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ix6
+	call	_netchesszx_asm_ld_hl_ix6
+	; peephole netchess-ld-hl-ix6
+
+	ld	l,(ix-2)
+	ld	h,(ix-1)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ixm2
+	call	_netchesszx_asm_ld_hl_ixm2
+	; peephole netchess-ld-hl-ixm2
+
+	ld	l,(ix-4)
+	ld	h,(ix-3)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ixm4
+	call	_netchesszx_asm_ld_hl_ixm4
+	; peephole netchess-ld-hl-ixm4
+
+	ld	l,(ix-8)
+	ld	h,(ix-7)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ixm8
+	call	_netchesszx_asm_ld_hl_ixm8
+	; peephole netchess-ld-hl-ixm8
+
+	ld	c,(ix+4)
+	ld	b,(ix+5)
+=
+	EXTERN	_netchesszx_asm_ld_bc_ix4
+	call	_netchesszx_asm_ld_bc_ix4
+	; peephole netchess-ld-bc-ix4
+
+	ld	e,(ix+6)
+	ld	d,(ix+7)
+=
+	EXTERN	_netchesszx_asm_ld_de_ix6
+	call	_netchesszx_asm_ld_de_ix6
+	; peephole netchess-ld-de-ix6
+
+	ld	hl,2
+	add	hl,sp
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+=
+	EXTERN	_netchesszx_asm_ld_de_sp2
+	call	_netchesszx_asm_ld_de_sp2
+	; peephole netchess-ld-de-sp2
+
+;; Remaining IX-frame HL loads (any d not covered above; S1 rules fire first).
+%eval 1 = %2 %1 -
+	ld	l,(ix%1)
+	ld	h,(ix%2)
+=
+	EXTERN	_netchesszx_asm_ld_hl_ix_d
+	call	_netchesszx_asm_ld_hl_ix_d
+	defb	%1
+	; peephole netchess-ld-hl-ix-d

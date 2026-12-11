@@ -1,6 +1,7 @@
 #include "spectrum/platform/net_runtime.h"
 
 #include "spectrum/app/time.h"
+#include "spectrum/platform/audio.h"
 #include "spectrum/lowram_map.h"
 #include "spectrum/platform/platform.h"
 #include "spectrum/transport/link.h"
@@ -16,6 +17,7 @@ static __at(NETCHESSZX_LOWRAM_TIME_LAST_FRAME_ADDR) uint16_t last_frame_count;
 static uint16_t last_frame_count;
 #endif
 
+#if !SPECTRUM_TIME_TICK_ASM
 static uint8_t spectrum_app_tick_frame(void)
 {
     uint8_t dirty;
@@ -23,8 +25,14 @@ static uint8_t spectrum_app_tick_frame(void)
     SPECTRUM_TIME_TICK(dirty);
     return dirty;
 }
+#endif
 
 #ifdef NETCHESSZX_SDCC_IY
+#if SPECTRUM_TIME_TICK_ASM
+#define APP_TICK_FRAME _spectrum_time_tick_frame
+#else
+#define APP_TICK_FRAME _spectrum_app_tick_frame
+#endif
 #ifndef NETCHESSZX_CLASSIC_BOOT
 void spectrum_app_tick_init(void) __naked
 {
@@ -49,11 +57,14 @@ void spectrum_app_tick(void) __naked
     ld a, b
     or c
     ret z
+    push bc
+    call _spectrum_audio_step
+    pop bc
     ld e, 0
 app_tick_frame_loop:
     push bc
     push de
-    call _spectrum_app_tick_frame
+    call APP_TICK_FRAME
     pop de
     pop bc
     ld a, e
@@ -103,9 +114,15 @@ void spectrum_app_shift_clock(int8_t hour_delta) NETCHESSZX_FASTCALL
     }
 }
 
+static void app_move_timer_clear(void)
+{
+    spectrum_time_move_timer_reset();
+}
+
 void spectrum_app_game_timer_start(void)
 {
-    spectrum_time_game_timer_start();
+    spectrum_time_game_timer_begin();
+    app_move_timer_clear();
     spectrum_gui_time_changed(SPECTRUM_GUI_TIME_CLOCK |
         SPECTRUM_GUI_TIME_GAME | SPECTRUM_GUI_TIME_FORCE);
 }
@@ -119,7 +136,7 @@ void spectrum_app_game_timer_stop(void)
 
 void spectrum_app_move_timer_reset(void)
 {
-    spectrum_time_move_timer_reset();
+    app_move_timer_clear();
     spectrum_gui_time_changed(SPECTRUM_GUI_TIME_GAME);
 }
 
@@ -142,6 +159,8 @@ void spectrum_net_runtime_wait_frame_plain(void)
     spectrum_app_tick();
 }
 
+/* Classic and Next: MQTT_TX owns both setters. */
+#if defined(NETCHESSZX_SPECTRANEXT) || !defined(NETCHESSZX_SDCC_IY)
 void spectrum_net_runtime_set_clock(uint8_t hour, uint8_t minute, uint8_t second)
 {
     if (hour >= 24u || minute >= 60u || second >= 60u) {
@@ -151,16 +170,20 @@ void spectrum_net_runtime_set_clock(uint8_t hour, uint8_t minute, uint8_t second
     spectrum_gui_time_changed(SPECTRUM_GUI_TIME_CLOCK);
 }
 
+#endif
+
 uint8_t spectrum_net_runtime_clock_ready(void)
 {
     return spectrum_time_clock_ready();
 }
 
+#if defined(NETCHESSZX_SPECTRANEXT) || !defined(NETCHESSZX_SDCC_IY)
 void spectrum_net_runtime_set_fat_stamp(uint16_t date, uint16_t time)
 {
     (void)time;
     spectrum_time_set_fat_date(date);
 }
+#endif
 
 uint16_t spectrum_net_runtime_fat_date(void)
 {

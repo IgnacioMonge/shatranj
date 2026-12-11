@@ -1,8 +1,7 @@
 SECTION code_user
 
-EXTERN _direct_listen_ovl
-EXTERN _direct_connect_ovl
-EXTERN _direct_wait_pc_connect_ovl
+; SpectraNext DIRECT: the data phase only. Listen, connect, accept and the
+; MATCH lobby are in LINK (entry_link_spectranext.asm, SPECTRUM_OVL_LINK).
 EXTERN _direct_read_payload_ovl
 EXTERN _direct_send_text_ovl
 EXTERN _direct_close_ovl
@@ -11,10 +10,7 @@ EXTERN _spxn_recv
 EXTERN _net_wait_frame
 PUBLIC _direct_close_wait_ovl
 
-    DEFB 6
-    DW _direct_listen_ovl
-    DW _direct_connect_ovl
-    DW _direct_wait_pc_connect_ovl
+    DEFB 3
     DW _direct_read_payload_ovl
     DW _direct_send_text_ovl
     DW _direct_close_wait_ovl
@@ -41,9 +37,7 @@ direct_close_wait_poll:
     ld hl, 0x652d
     push hl
     call _spxn_recv          ; callee pops (buffer, capacity)
-    ld a, h
-    or l
-    jr z, direct_close_wait_stop
+    dec hl
     bit 7, h
     jr nz, direct_close_wait_stop
 direct_close_wait_frame:

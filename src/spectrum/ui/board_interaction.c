@@ -1,6 +1,6 @@
 #include "spectrum/ui/interaction.h"
 #include "spectrum/app/ux_ports.h"
-#include "spectrum/ui/gui.h"
+#include "spectrum/ui/board_view.h"
 #include "spectrum/ui/cell_cursor.h"
 
 /* Capture the ID once: z88dk -SO3 miscompiles repeated global byte casts.
@@ -11,7 +11,6 @@ static void redraw_cell(space_cell_t cell) NETCHESSZX_FASTCALL
 }
 /* Arguments below are side-effect-free IDs. */
 #define MARK(cell, selected) spectrum_gui_mark_cursor((uint8_t)(cell), (uint8_t)((cell) >> 8), (selected))
-#define SELECTABLE(cell) spectrum_ux_selectable((uint8_t)(cell), (uint8_t)((cell) >> 8))
 
 static space_cell_t selected_position;
 
@@ -34,6 +33,209 @@ void cursor_request_hints(void)
     }
 }
 
+#ifndef BOARD_CURSOR_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_SPECTRANEXT)
+#define BOARD_CURSOR_ASM 1
+#else
+#define BOARD_CURSOR_ASM 0
+#endif
+#endif
+
+#if BOARD_CURSOR_ASM
+typedef char board_cursor_check[
+    SPACE_CELL_NONE == 0xffffu && sizeof(selected_position) == 2u &&
+    UX_MOVE_FAILED == 0u && UX_MOVE_REJECTED == 1u &&
+    UX_MOVE_EDITING == 3u ? 1 : -1];
+
+/* The #else C in Z80: cursor_hide, cursor_show, cursor_move and
+   spectrum_ux_board_activate share cursor_redraw_square and the MARK and
+   none-selected tails. selected_position is read and written at the same
+   points around every call as the C does: move intents re-enter cursor_hide. */
+void cursor_hide(void) __naked
+{
+#asm
+    PUBLIC _cursor_show
+    PUBLIC _cursor_move
+    PUBLIC _spectrum_ux_board_activate
+    call _spectrum_cell_cursor_current
+    push hl                             ; the cursor cell
+    call _movement_hints_clear
+    call _spectrum_gui_clear_cursor_coords
+    ld hl,(_selected_position)
+    ld a,h
+    and l
+    inc a
+    jr z,bcur_hide_cell                 ; none selected: A = 0, redraw the cell
+    call _redraw_cell
+    pop de
+    push de
+    ld hl,(_selected_position)
+    xor a
+    sbc hl,de
+    jr nz,bcur_hide_cell                ; A = 0: another cell, redraw it
+    inc a
+bcur_hide_cell:
+    pop hl
+    or a
+    call z,_redraw_cell
+bcur_none:                              ; nothing selected (0xffff)
+    ld hl,0xffff
+    ld (_selected_position),hl
+    ret
+
+_cursor_move:                           ; L = key
+    push hl
+    call _spectrum_ux_can_navigate
+    ld a,l
+    or a
+    pop hl
+    ret z
+    push hl
+    call _spectrum_cell_cursor_current
+    ex (sp),hl                          ; HL = key, the old cell stacked
+    call _spectrum_cell_cursor_move
+    pop de                              ; DE = old, HL = next
+    or a
+    sbc hl,de
+    ret z
+    add hl,de
+    push hl
+    ex de,hl
+    call bcur_redraw_square             ; cursor_redraw_square(old)
+    call _cursor_request_hints
+    call _spectrum_ux_move_pending
+    pop de                              ; DE = next
+    ld a,h
+    or l
+    ret nz
+    ld hl,(_selected_position)
+    sbc hl,de                           ; carry clear from or l
+    jr z,bcur_mark_sel                  ; mark next, selected
+    jr bcur_show_cell                   ; mark next, unselected
+
+_cursor_show:
+    call _spectrum_ux_can_navigate
+    ld a,l
+    or a
+    ret z
+    call _spectrum_cell_cursor_current
+    ex de,hl                            ; DE = cell
+    ld hl,(_selected_position)
+    or a
+    sbc hl,de
+    jr z,bcur_mark_sel                  ; mark cell, selected
+    add hl,de
+    ld a,h
+    and l
+    inc a
+    jr z,bcur_show_cell
+    push de
+    ex de,hl
+    call bcur_mark_sel                  ; mark the selection, selected
+    pop de
+bcur_show_cell:
+    xor a                               ; mark DE, unselected
+    jr bcur_mark
+
+bcur_redraw_square:                     ; cursor_redraw_square(HL)
+    push hl
+    call _redraw_cell
+    call _spectrum_ux_local_turn
+    pop de
+    ld a,l
+    or a
+    ret z
+    ld hl,(_selected_position)
+    sbc hl,de                           ; carry clear from or a
+    ret nz
+bcur_mark_sel:                          ; mark DE, selected
+    ld a,1
+bcur_mark:                              ; mark_cursor(E, D, A); the callee pops them
+    push af
+    inc sp
+    push de
+    call _spectrum_gui_mark_cursor
+    ret
+
+_spectrum_ux_board_activate:
+    call _spectrum_cell_cursor_current
+    ex de,hl                            ; DE = cell
+    ld hl,(_selected_position)
+    ld a,h
+    and l
+    inc a
+    jr nz,bact_selected
+    push de
+    ex de,hl
+    call _spectrum_ux_selectable        ; HL = the cell word
+    pop de
+    ld a,l
+    or a
+    jr z,bact_notice
+bact_select:
+    ld (_selected_position),de
+    push de
+    call _cursor_request_hints
+    call _cursor_show
+    pop de
+bact_notice:
+    ex de,hl
+    call _spectrum_ux_selection_notice
+bact_one:
+    ld l,1
+    ret
+bact_selected:
+    or a
+    sbc hl,de
+    jr z,bact_deselect
+    push de
+    ex de,hl
+    call _spectrum_ux_selectable
+    pop de
+    ld a,l
+    or a
+    jr z,bact_send
+    push de
+    call _movement_hints_clear
+    ld hl,(_selected_position)
+    call _redraw_cell
+    pop de
+    jr bact_select
+bact_deselect:
+    push de
+    call _movement_hints_clear
+    call bcur_none
+    pop hl
+    call _redraw_cell
+bact_show:
+    call _cursor_show
+    jr bact_one
+bact_send:
+    ld hl,(_selected_position)
+    push de                             ; to = cell
+    push hl                             ; from = selected
+    call _spectrum_ux_move_intent
+    pop af
+    pop af
+    ld a,l
+    cp 3                                ; editing
+    jr z,bact_one
+    or a                                ; failed: return 0
+    ret z
+    dec a                               ; rejected
+    ld hl,(_selected_position)
+    jr nz,bact_accept
+    call bcur_redraw_square
+    call _cursor_request_hints
+    jr bact_show
+bact_accept:
+    call _redraw_cell
+    call bcur_none
+    jr bact_show
+#endasm
+}
+#else
 static void cursor_redraw_square(space_cell_t cell) NETCHESSZX_FASTCALL
 {
     redraw_cell(cell);
@@ -98,7 +300,7 @@ uint8_t spectrum_ux_board_activate(void)
     space_cell_t cell = spectrum_cell_cursor_current();
     uint8_t move_rc;
     if (selected_position == SPACE_CELL_NONE) {
-        if (!SELECTABLE(cell)) {
+        if (!spectrum_ux_selectable(cell)) {
             spectrum_ux_selection_notice(cell);
             return 1u;
         }
@@ -110,7 +312,7 @@ uint8_t spectrum_ux_board_activate(void)
             cursor_show();
             return 1u;
         }
-        if (!SELECTABLE(cell)) {
+        if (!spectrum_ux_selectable(cell)) {
             goto send_move;
         }
         movement_hints_clear();
@@ -124,6 +326,9 @@ uint8_t spectrum_ux_board_activate(void)
 
 send_move:
     move_rc = spectrum_ux_move_intent(selected_position, cell);
+    if (move_rc == UX_MOVE_EDITING) {
+        return 1u;
+    }
     if (move_rc == UX_MOVE_FAILED) {
         return 0u;
     }
@@ -138,6 +343,7 @@ send_move:
     cursor_show();
     return 1u;
 }
+#endif
 
 #ifdef NETCHESSZX_HOST_TEST
 uint16_t spectrum_ux_cursor_position(void)

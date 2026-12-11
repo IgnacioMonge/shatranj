@@ -50,23 +50,6 @@ int main()
           "promotion syntax");
     check(!ChessHelpers::isMoveSyntaxOk(QStringLiteral("a7a8k")),
           "invalid promotion syntax");
-    check(ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("NC12AF")),
-          "six-character room syntax");
-    check(!ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("NC12A")),
-          "short room syntax");
-    check(!ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("NC12AF0")),
-          "overlong room syntax");
-    check(!ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("NC12AG")),
-          "non-hexadecimal room syntax");
-    check(!ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("AB12AF")),
-          "room prefix syntax");
-    check(!ChessHelpers::isMqttRoomSyntaxOk(QStringLiteral("nc12af")),
-          "lowercase room syntax");
-    check(ChessHelpers::isDirectIpSyntaxOk(QStringLiteral("127.0.0.1")),
-          "IPv4 syntax");
-    check(!ChessHelpers::isDirectIpSyntaxOk(QStringLiteral("localhost")),
-          "hostname is not direct IPv4");
-
     CompactRulesState state = {};
     static const char start[] =
         "rnbqkbnr" "pppppppp" "........" "........"

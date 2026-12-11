@@ -91,6 +91,20 @@ int main(void)
     record[NETCHESSZX_APP_CONFIG_ROOM_OFF] = '-';
     refresh_crc(record);
     assert(!netchesszx_app_config_validate(record));
+    /* The second letter names the broker: C, D or E. */
+    make_valid(record);
+    record[NETCHESSZX_APP_CONFIG_ROOM_OFF + 1u] = 'D';
+    refresh_crc(record);
+    assert(netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_ROOM_OFF + 1u] = 'E';
+    refresh_crc(record);
+    assert(netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_ROOM_OFF + 1u] = 'F';
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_ROOM_OFF + 1u] = 'B';
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
     make_valid(record);
     record[NETCHESSZX_APP_CONFIG_ROOM_OFF + 2u] = 'G';
     refresh_crc(record);
@@ -129,6 +143,26 @@ int main(void)
     make_valid(record);
     memcpy(record + NETCHESSZX_APP_CONFIG_NAME_OFF, "ZX-81_2026", 11u);
     assert(netchesszx_app_config_validate(record));
+
+    /* Tagged REVIEW settings share the CRC and reject invalid ranges. */
+    make_valid(record);
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] = 0xf6u;
+    record[NETCHESSZX_APP_CONFIG_EVERY_OFF] = 99u ^ NETCHESSZX_REVIEW_EVERY_BIAS;
+    refresh_crc(record);
+    assert(netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] |= 8u;
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] = 0x83u;
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] = 0x80u;
+    record[NETCHESSZX_APP_CONFIG_EVERY_OFF] = NETCHESSZX_REVIEW_EVERY_BIAS;
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
+    record[NETCHESSZX_APP_CONFIG_EVERY_OFF] = 100u ^ NETCHESSZX_REVIEW_EVERY_BIAS;
+    refresh_crc(record);
+    assert(!netchesszx_app_config_validate(record));
 
     puts("app connection config format tests ok");
     return 0;

@@ -1338,7 +1338,8 @@ static uint8_t mqtt_handle_resign(SessionState *state,
 {
     uint8_t count = 0u;
 
-    if (state->phase == SESSION_PHASE_OVER) {
+    if (state->phase == SESSION_PHASE_OVER ||
+        state->phase == SESSION_PHASE_READY) {
         uint8_t tx_kind =
             state->pending_control == SESSION_REQUEST_RESIGN &&
                     state->pending_origin == MQTT_ORIGIN_LOCAL
@@ -1658,7 +1659,7 @@ static uint8_t mqtt_handle_move(SessionState *state,
                                 SessionAction *actions)
 {
     char ply_text[6];
-    char move[6];
+    char move[SESSION_MOVE_TEXT_LEN + 1u];
     const uint8_t *move_ptr;
     uint16_t ply;
     uint8_t count = 0u;
@@ -1823,6 +1824,7 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
     uint8_t count = 0u;
     uint8_t detail_length;
     uint8_t accepted;
+    uint8_t result;
 
     if ((event->data.rx.flags & SESSION_RX_LIVE) == 0u ||
         (event->data.rx.flags & SESSION_RX_RETAINED) != 0u) {
@@ -1877,12 +1879,15 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
             }
             return count;
         }
+        result = state->takeback_cancel_pending
+                     ? SESSION_CONTROL_CANCELLED
+                     : SESSION_CONTROL_REJECTED;
         state->pending_control = 0u;
         state->pending_origin = MQTT_ORIGIN_NONE;
         if (!session_emit_game(actions,
                             &count,
                             SESSION_DELIVER_CONTROL_RESULT,
-                            SESSION_CONTROL_REJECTED,
+                            result,
                             SESSION_REQUEST_TAKEBACK,
                             event->data.rx.payload,
                             event->data.rx.length) ||
@@ -1901,6 +1906,7 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
     if (accepted == 0u && session_text_equal((const uint8_t *)detail,
                                           session_text_length(detail),
                                           "BUSY")) {
+        state->control_retries = 0u;
         return mqtt_emit_timer_set(state,
                                    actions,
                                    &count,

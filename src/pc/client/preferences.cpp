@@ -12,7 +12,7 @@ namespace Preferences {
 QString userName(const QString &text)
 {
     const QByteArray name = text.trimmed().toUpper().toLatin1();
-    if (!netchess_player_name_valid(name.constData()) || name == kBotName) {
+    if (name.contains('\0') || !netchess_player_name_valid(name.constData()) || name == kBotName) {
         return QString();
     }
     return QString::fromLatin1(name);
@@ -29,12 +29,14 @@ ClientPreferences ClientPreferences::load(QSettings &settings)
         prefs.pieceSet = pieces;
     }
     prefs.showHints = settings.value("ui/showHints", true).toBool();
+    prefs.view3d = settings.value("appearance/view3d", false).toBool();
     prefs.playerName = Preferences::userName(settings.value("player/name").toString());
     prefs.engineShown = settings.value("engine/shown", true).toBool();
     prefs.enginePlays = settings.value("engine/plays", false).toBool();
     prefs.engineLevel = qBound(0, settings.value("engine/level", 5).toInt(), 20);
     prefs.engineDelay = qBound(0, settings.value("engine/delay", 0).toInt(), 30);
     prefs.enginePath = settings.value("engine/path").toString();
+    prefs.enginePlays = prefs.enginePlays && prefs.engineShown && !prefs.enginePath.isEmpty();
     return prefs;
 }
 
@@ -43,6 +45,7 @@ void ClientPreferences::save(QSettings &settings) const
     settings.setValue("appearance/board", boardTexture);
     settings.setValue("appearance/pieces", pieceSet);
     settings.setValue("ui/showHints", showHints);
+    settings.setValue("appearance/view3d", view3d);
     settings.setValue("player/name", Preferences::userName(playerName));
     // Without an engine there is nothing to show; a hidden option never plays.
     const bool shown = engineShown && !enginePath.isEmpty();

@@ -254,34 +254,34 @@ chlog_title_line:
     ret
 
 chlog_title:
-    DEFM "What's new in 1.4", 0
+    DEFM "What's new in 1.5", 0
 
 ; row, attribute, text; a zero row ends the list.
 chlog_lines:
     DEFB 7, chlog_attr_accent
-    DEFM "Open Match", 0
+    DEFM "Move by Move", 0
     DEFB 8, chlog_attr_text
-    DEFM ". Spectranext: find a rival with MATCH", 0
+    DEFM ". REVIEW: open saved games and PGN files", 0
     DEFB 9, chlog_attr_text
-    DEFM ". CREATE: show your name and colour", 0
+    DEFM ". Step, jump or PLAY through any game", 0
     DEFB 10, chlog_attr_text
-    DEFM ". JOIN: choose from up to nine hosts", 0
+    DEFM ". Move list beside the board", 0
     DEFB 11, chlog_attr_text
-    DEFM ". UP/DOWN selects, ENTER/SPACE joins", 0
+    DEFM ". Promotion: pick Q/R/B/N on the square", 0
     DEFB 12, chlog_attr_text
-    DEFM ". BREAK cancels back to Setup", 0
+    DEFM ". Arrows choose, ENTER sends", 0
     DEFB 13, chlog_attr_text
-    DEFM ". Cursor stays responsive during refresh", 0
+    DEFM ". MATCH: private games with a CODE", 0
     DEFB 14, chlog_attr_text
-    DEFM ". Clear connection and exit feedback", 0
+    DEFM ". 128K: overlays and pieces stay in RAM", 0
     DEFB 15, chlog_attr_text
-    DEFM ". Correct player names in MOVES", 0
+    DEFM ". DIRECT over ESP handles text bursts", 0
     DEFB 16, chlog_attr_text
-    DEFM "MATCH needs firmware 1.2+", 0
+    DEFM ". FILE shows each game's date and time", 0
     DEFB 17, chlog_attr_text
-    DEFM "Players need different public IPs", 0
+    DEFM ". Spectranext: saves survive power off", 0
     DEFB 18, chlog_attr_accent
-    DEFM "DIRECT and MQTT remain available", 0
+    DEFM "Settings and saved games carry over", 0
     DEFB 0
 
 ; Key hint in the small ikkle font, like About's: pixel y, 64-column

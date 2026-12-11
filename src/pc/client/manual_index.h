@@ -4,7 +4,7 @@
 #include <QList>
 #include <QString>
 
-// Index of the bundled Markdown manual. Both languages keep the same
+// Index of the bundled Markdown manual. All languages keep the same
 // sections in the same order, so a section is addressed by its position.
 struct ManualHeading {
     int level = 0;   // 1 = title, 2 = section, 3 = subsection

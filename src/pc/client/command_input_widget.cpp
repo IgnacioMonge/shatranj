@@ -12,7 +12,7 @@ CommandInputWidget::CommandInputWidget(int maximumLength, QWidget *parent)
     : QLineEdit(parent)
 {
     setAccessibleName(QStringLiteral("Chat message or move"));
-    setPlaceholderText(QStringLiteral("Message or move (e2e4)"));
+    setPlaceholderText(QStringLiteral("Message or move"));
     setClearButtonEnabled(true);
     setMaxLength(maximumLength);
     setMinimumHeight(32);
@@ -69,7 +69,9 @@ bool CommandInputWidget::event(QEvent *event)
             const int delta = keyEvent->key() == Qt::Key_Up ? -1 : 1;
             const int historySize = static_cast<int>(history_.size());
             const int target = qBound(0, historyIndex_ + delta, historySize);
-            setText(target == historySize ? QString() : history_.at(target));
+            if (target == historyIndex_) return true;
+            if (historyIndex_ == historySize) historyDraft_ = text();
+            setText(target == historySize ? historyDraft_ : history_.at(target));
             historyIndex_ = target;
             selectAll();
             return true;

@@ -1,5 +1,7 @@
 SECTION code_user
 
+INCLUDE "asm/app/board3d_caps.inc"
+
 PUBLIC _setup_step_ovl_entry
 
 EXTERN _setup_choice
@@ -24,8 +26,10 @@ EXTERN _spectrum_gui_edit_hide
 EXTERN _netchess_mqtt_session_parse_u16_token
 EXTERN _edit_buf
 EXTERN _edit_max
+EXTERN _netchesszx_review_flags
 
-CTX             EQU 0x5FE0
+INCLUDE "asm/app/overlay_layout.inc"
+CTX             EQU OVL_CONTEXT
 CTX_KEY         EQU CTX + 0
 CTX_FORCE_LO    EQU CTX + 1
 CTX_FORCE_HI    EQU CTX + 2
@@ -34,8 +38,10 @@ CTX_ACTION      EQU CTX + 4
 CTX_NOTICE      EQU CTX + 5
 CTX_FLAGS       EQU CTX + 6
 
-; Selection and edit-result paths are mutually exclusive within one entry.
-SU_MARKS_CONFIG EQU CTX_NOTICE
+; su_after_select's "a CONNECTION row changed" mark lives in su_marks, not
+; in CTX_NOTICE: there it showed the key notice again on every GAME/LINK
+; change.
+SU_MARKS_CONFIG EQU su_marks
 
 KEY_UP          EQU 0x81
 KEY_DOWN        EQU 0x82
@@ -46,6 +52,7 @@ KEY_END         EQU 0x89
 KEY_CANCEL      EQU 0x8a
 SETUP_CLEAR_NONE EQU 0xff
 SETUP_CLEAR_ENDPOINT EQU 0xfe
+SETUP_CLEAR_REVIEW EQU 0xfd
 
 FLAG_RENDER     EQU 0x01
 FLAG_PAINT      EQU 0x02
@@ -59,19 +66,33 @@ NOTICE_BAD_IP   EQU 3
 NOTICE_BAD_ROOM EQU 4
 NOTICE_BAD_PORT EQU 5
 
-ROW_GAME        EQU 0
-ROW_LINK1       EQU 1
-ROW_LINK2       EQU 2
-ROW_TIME        EQU 4
-ROW_COLOR       EQU 5
-ROW_NOTATION    EQU 6
-ROW_BOARD       EQU 7
-ROW_SET         EQU 8
-ROW_HINTS       EQU 9
-ROW_ACTION      EQU 10
-; NAME is logical row 11 (mask bit 11) but sits between TIME and COLOR on
-; screen and in navigation: see su_order_step.
-ROW_NAME        EQU 11
+INCLUDE "asm/app/setup_rows_layout.inc"
+IFDEF NETCHESSZX_BOARD_3D
+GAME_SETUP_COMPLETE_BIT EQU 0  ; SET; HINTS can keep its current value.
+EXTERN _spectrum_next_3d_start_view
+IFDEF NETCHESSZX_CLASSIC_BOOT
+EXTERN c3d_ready
+ENDIF
+FLAG_VIEW       EQU 0x40
+ELSE
+GAME_SETUP_COMPLETE_BIT EQU 1  ; HINTS
+ENDIF
+IFDEF NETCHESSZX_SETUP_AUDIO
+EXTERN _netchesszx_audio_mute
+ENDIF
+; No row owns mask bits 12-15, so GAME: REVIEW lives
+; in the defined mask's high byte: bit 12 chosen, bit 13 focused. Choosing
+; it keeps CREATE/JOIN and their rows for when REVIEW is left.
+REVIEW_CHOSEN   EQU 4           ; bit of _setup_defined_mask + 1
+REVIEW_FOCUS    EQU 5
+; GAME with LIST in LINK's slot (row 1), the review options on TIME's row
+; (4: AUTO, EVERY, NOTES, INFO), COLOR (the side the board shows first),
+; NOTAT (with VIEW on a 3D board), BOARD, SET and ACTION: what a review
+; uses.
+MASK_REVIEW     EQU 0x05f3
+; netchesszx_review_flags (session.h): bits 0-1 LIST, bit 2 AUTO.
+REVIEW_LIST_MASK EQU 0x03
+REVIEW_AUTO     EQU 0x04
 
 INCLUDE "asm/app/player_name_layout.inc"
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -98,7 +119,15 @@ _setup_compute_visible_ovl_entry:
     ret
 
 _setup_step_ovl_entry:
-    call su_clear_ctx
+    xor a
+    ld hl, CTX_FORCE_LO
+    ld b, 6
+su_clear_loop:
+    ld (hl), a
+    inc hl
+    djnz su_clear_loop
+    dec a
+    ld (CTX_CLEAR_FROM), a
     ld a, (_setup_room_editing)
     or a
     jp nz, su_edit_key
@@ -114,7 +143,7 @@ _setup_step_ovl_entry:
     cp 32
     jr z, su_select_key
     cp 13
-    jr nz, su_ret1
+    jp nz, su_type_first
 su_select_key:
     jp su_select
 
@@ -127,18 +156,6 @@ su_ret1:
     ld l, 1
     ret
 
-su_clear_ctx:
-    xor a
-    ld hl, CTX_FORCE_LO
-    ld b, 6
-su_clear_loop:
-    ld (hl), a
-    inc hl
-    djnz su_clear_loop
-    dec a
-    ld (CTX_CLEAR_FROM), a
-    ret
-
 su_nav_prev:
     xor a
     jr su_nav_go
@@ -149,12 +166,13 @@ su_nav_go:
     ld a, (_setup_cursor)
     push af
     ld a, b
-    call su_step_row
+    call setup_row_step
     ld (_setup_cursor), a
     cp ROW_ACTION
     jr nz, su_nav_paint
     ld a, (_setup_config_dirty)
     xor 1
+    inc a
     ld (_setup_action_focus), a
 su_nav_paint:
     pop af
@@ -166,101 +184,64 @@ su_nav_paint:
     ld a, (_setup_game_focus)
     ld (_setup_focus_board_theme), a
 su_nav_next_mark:
-    ld a, (_setup_cursor)
-    call su_mark_paint_row
 IFDEF NETCHESSZX_SPECTRANEXT
+    call su_focus_paint
     jp su_nav_notice
 ELSE
-    jr su_ret1
+    jr su_focus_paint
 ENDIF
 
+; LEFT/RIGHT move to the other control on the cursor's line: GAME/LINK,
+; IP/PORT, NOTAT/COLOR, VIEW/SOUND and SET/HINTS. BOARD's swatches are its
+; controls.
 su_focus:
     ld a, (_setup_cursor)
-    cp 2
-    jr nc, su_focus_later
-IFDEF NETCHESSZX_SPECTRANEXT
-    ; LINK cycles MQTT, DIRECT and MATCH (only MQTT and DIRECT when the
-    ; firmware has no matchmaking); GAME still toggles.
-    or a
-    jr z, su_focus_game
-    ld a, (LINK_MATCH_OK)
-    add a, 2
-    ld b, a
-    ld hl, LINK_FOCUS
-    call su_cycle_choice
-    jr su_focus_paint
-su_focus_game:
-ENDIF
-    ld e, a
-    ld d, 0
-    ld hl, _setup_focus_choice
-    add hl, de
-    jr su_focus_toggle
-su_focus_later:
-    cp ROW_TIME
-    jr nc, su_focus_option
-    ; Like CREATE/JOIN, either horizontal arrow alternates the two controls.
-    ld hl, (_setup_choice)
-    ld a, l
-    dec a
-    or h
-    jr nz, su_ret1
-    ld a, (_setup_cursor)
-    xor 3
-    jr su_nav_go
-su_focus_option:
-    cp ROW_COLOR
-    jr z, su_focus_2
-    cp ROW_NOTATION
-    jr z, su_focus_3
     cp ROW_BOARD
     jr z, su_focus_board
+    cp 4
+    jr c, su_focus_pair
     cp ROW_SET
-    jr z, su_focus_set
+    jr z, su_focus_pair
     cp ROW_HINTS
-    jr z, su_focus_4
-    jp su_ret1
-su_focus_2:
-    ld hl, _setup_focus_choice + 2
-    jr su_focus_toggle
-su_focus_3:
-    ld hl, _setup_focus_choice + 3
-    jr su_focus_toggle
-su_focus_4:
-    ld hl, _setup_focus_choice + 4
-su_focus_toggle:
-    ld a, (hl)
+    jr z, su_focus_pair
+    ; VIEW and SOUND, the last two rows, pair as xor 1.
+IFDEF NETCHESSZX_BOARD_3D
+ASSERT ROW_VIEW == ROW_AUDIO - 1 && (ROW_AUDIO & 1) == 1
+ENDIF
+    cp ROW_AUDIO - 1
+    jr nc, su_focus_pair
+    cp ROW_COLOR
+    jr z, su_focus_notation
+    cp ROW_NOTATION
+    jp nz, su_ret1
+su_focus_notation:
+    xor ROW_COLOR ^ ROW_NOTATION
+    jr su_focus_go
+su_focus_pair:
     xor 1
-    ld (hl), a
-    jr su_focus_paint
+su_focus_go:
+    call setup_row_visible
+    jp z, su_ret1
+    ld hl, _setup_cursor
+    ld a, (hl)
+    ld (hl), e
+    push af
+    jr su_nav_paint
 su_focus_board:
+    ; Each swatch previews its theme as the cursor reaches it.
+    ld hl, CTX_FLAGS
+    set 3, (hl)
     ld hl, _setup_focus_board_theme
     ld b, 5
     call su_cycle_choice
-    ; Classic and Next both preview the focused theme immediately.
-    ld hl, CTX_FLAGS
-    set 3, (hl)
-    jr su_focus_paint
-su_focus_set:
-    ld hl, _setup_focus_choice + 5
-    ld b, 3
-    call su_cycle_choice
 su_focus_paint:
     ld a, (_setup_cursor)
-    jr su_mark_paint_row
 
 ; A = logical row. Accumulates its bit in CTX_FORCE and routes its painter.
 su_mark_paint_row:
     push af
-    call su_row_bit_bc
-    ld hl, (CTX_FORCE_LO)
-    ld a, l
-    or c
-    ld l, a
-    ld a, h
-    or b
-    ld h, a
-    ld (CTX_FORCE_LO), hl
+    ld hl, CTX_FORCE_LO
+    call su_or_row_bit
     pop af
     ld d, FLAG_TIME_UI
     cp ROW_TIME
@@ -313,19 +294,59 @@ su_cycle_left:
     dec a
     jr su_cycle_store
 
+; Moves GAME's focused value one step forward, wrapping.
+su_cycle_game:
+    ld hl, _setup_defined_mask + 1
+    bit REVIEW_FOCUS, (hl)
+    res REVIEW_FOCUS, (hl)
+    jr nz, su_cg_zero
+    ld a, (_setup_focus_choice)
+    inc a
+    cp 2
+    jr c, su_cg_store
+    set REVIEW_FOCUS, (hl)
+    ret
+su_cg_zero:
+    xor a
+su_cg_store:
+    ld (_setup_focus_choice), a
+    ret
+su_toggle:
+    ld a, (hl)
+    xor 1
+    ld (hl), a
+    ret
+
+; ENTER/SPACE. An answered row moves to its next value and commits it in
+; place: the cursor stays and the value rolls. An unanswered row commits
+; the value it shows and the menu goes on to the next question.
 su_select:
     ld a, (_setup_cursor)
+IFDEF NETCHESSZX_SETUP_AUDIO
+    cp ROW_AUDIO
+    jp z, su_select_audio
+ENDIF
+IFDEF NETCHESSZX_BOARD_3D
+    cp ROW_VIEW
+    jp z, su_select_view
+ENDIF
+    ld e, a
+    call setup_row_bit_bc
+    ld hl, (_setup_defined_mask)
+    call setup_row_mask_has_bc
+    ld (su_stay), a
+    ld a, e
     cp 2
-    jr c, su_select_conn
+    jp c, su_select_conn_entry
     cp 4
     jr c, su_select_endpoint
     cp ROW_NAME
-    jr z, su_select_name
-    ld b, a
+    jp z, su_select_name
     cp ROW_BOARD
     jr z, su_select_board
     cp ROW_SET
     jr z, su_select_set
+    ld b, a
     cp ROW_COLOR
     jp c, su_ret1
     cp ROW_BOARD
@@ -341,23 +362,21 @@ su_select_binary_ptr:
     ld d, 0
     ld hl, _setup_focus_choice
     add hl, de
+    ld a, (su_stay)
+    or a
+    call nz, su_toggle
     ld a, (hl)
     ld hl, _setup_choice
     add hl, de
     ld (hl), a
     ld a, b
-su_define_game_row_and_finish:
-    call su_set_defined_row
-    jp su_after_game_select
-
-su_define_row_and_finish:
-    call su_set_defined_row
-    jp su_after_select
+    jr su_define_game_row_and_finish
 
 su_select_board:
     ld a, (_setup_focus_board_theme)
     ld (_setup_game_focus), a
     ld a, ROW_BOARD
+su_define_game_row_and_finish:
     call su_set_defined_row
     jp su_after_game_select
 
@@ -365,31 +384,145 @@ su_select_set:
     ld a, ACTION_SET
     ld (CTX_ACTION), a
     ; Accepting a different SET turns EDIT into SAVE: repaint ACTION now,
-    ; not when the cursor next reaches it.
+    ; not when the cursor next reaches it. An answered SET rolls to its next
+    ; set first; the resident caller commits it once loaded, or puts the
+    ; loaded one back.
     ld a, FLAG_ACTION_UI
-    jp su_or_flags
+    call su_or_flags
+    ld a, (su_stay)
+    or a
+    ret z
+    ld hl, _setup_focus_choice + 5
+    ld b, 3
+    call su_cycle_choice
+    jp su_focus_paint
 
 su_select_endpoint:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; MATCH's CODE row: CREATE flips its OFF/ON slot (the text changes, so
+    ; the row is redrawn, not only repainted); JOIN types its code.
+    ld a, (LINK_MATCH)
+    or a
+    jr z, su_select_endpoint_plain
+    ld a, (_setup_choice)
+    or a
+    jr nz, su_select_endpoint_plain
+    ld hl, LINK_MATCH_CODE_ON
+    ld a, (hl)
+    xor 1
+    ld (hl), a
+    xor a
+    ld (LINK_MATCH_CODE), a
+    ld a, FLAG_RENDER | FLAG_SUPPRESS
+    call su_or_flags
+    jp su_focus_paint
+su_select_endpoint_plain:
+ENDIF
     call su_room_editable
     jr z, su_endpoint_define
 su_select_name:
 su_endpoint_edit:
     call su_begin_room_edit
 su_mark_current_suppress:
-    ld a, (_setup_cursor)
-    call su_mark_paint_row
+    call su_focus_paint
     ld a, FLAG_SUPPRESS
     jp su_or_flags
 su_endpoint_define:
+    ; DIRECT's PORT is always typed, so row 3 lands here only in MQTT.
     ld a, (_setup_cursor)
-    jr su_define_row_and_finish
+    cp 3
+    jp nz, su_define_row_and_finish
+
+; MQTT's row 3 is the room's broker, its second letter: C, D, E, wrapping
+; (docs/wire-contract.md). The changed code and name are redrawn in place.
+su_select_broker:
+    ld hl, _netchesszx_mqtt_code + 1
+    inc (hl)
+    ld a, (hl)
+    cp 'E' + 1
+    jr c, su_sb_dirty
+    ld (hl), 'C'
+su_sb_dirty:
+    ld e, FLAG_RENDER
+    jr su_dirty_flags_e
+
+su_select_conn_entry:
+    ld e, a
+    ; GAME: REVIEW puts LIST in LINK's slot: ALL, PGN, SAVED, in place.
+    ld hl, _setup_defined_mask + 1
+    bit REVIEW_CHOSEN, (hl)
+    jr z, su_select_conn_game
+    or a
+    jr nz, su_select_list
+su_select_conn_game:
+    ld a, (su_stay)
+    or a
+    ld a, e
+    jr z, su_select_conn
+    or a
+    jr nz, su_select_cycle_link
+    call su_cycle_game
+    xor a
+    jr su_select_conn
+su_select_cycle_link:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; LINK cycles MQTT, DIRECT and MATCH (only MQTT and DIRECT when the
+    ; firmware has no matchmaking).
+    ld a, (LINK_MATCH_OK)
+    add a, 2
+    ld b, a
+    ld hl, LINK_FOCUS
+    call su_cycle_choice
+    jp su_select_link
+ELSE
+    ld hl, _setup_focus_choice + 1
+    call su_toggle
+    ld a, 1
+    jr su_select_conn_pick
+ENDIF
+
+su_select_list:
+    ld hl, _netchesszx_review_flags
+    ld a, (hl)
+    and REVIEW_LIST_MASK
+    inc a
+    cp 3
+    jr c, su_list_store
+    xor a
+su_list_store:
+    xor (hl)
+    and REVIEW_LIST_MASK
+    xor (hl)
+    ld (hl), a
+    ld e, FLAG_ACTION_UI
+; E = flags. Marks the record dirty and repaints the focused row in place.
+su_dirty_flags_e:
+    call su_mark_dirty
+    ld a, e
+    call su_or_flags
+    jp su_mark_current_suppress
 
 ; A = cursor: 0 GAME, 1 LINK. Its defined bit is cursor + 1.
 su_select_conn:
-IFDEF NETCHESSZX_SPECTRANEXT
     or a
+IFDEF NETCHESSZX_SPECTRANEXT
     jp nz, su_select_link
+ELSE
+    jr nz, su_select_conn_pick
 ENDIF
+    ld hl, _setup_defined_mask + 1
+    bit REVIEW_FOCUS, (hl)
+    jr nz, su_select_review
+    bit REVIEW_CHOSEN, (hl)
+    jr z, su_select_conn_pick
+    ; Leaving REVIEW: its rows come back as they were, then CREATE is
+    ; committed like any other GAME value.
+    res REVIEW_CHOSEN, (hl)
+    ld hl, _netchesszx_review_flags
+    res 6, (hl)
+    call su_select_conn_pick
+    jr su_review_toggled
+su_select_conn_pick:
     ld e, a
     ld d, 0
     ld hl, _setup_focus_choice
@@ -441,17 +574,14 @@ ENDIF
 ; Returns B = value changed, Z only when value and defined bit are unchanged.
 su_select_primary:
     ld e, a
-    ld a, (hl)
-    cp e
-    ld b, 0
-    jr z, su_sp_same
-    inc b
-su_sp_same:
+    sub (hl)
+    ld b, a
     ld (hl), e
-    ld a, (_setup_defined_mask)
+    ld hl, _setup_defined_mask
+    ld a, (hl)
     ld c, a
     or d
-    ld (_setup_defined_mask), a
+    ld (hl), a
     xor c
     or b
     ret z
@@ -461,23 +591,39 @@ su_sp_same:
     or 1
     ret
 
+; Choosing REVIEW keeps the cursor on GAME.
+su_select_review:
+    bit REVIEW_CHOSEN, (hl)
+    jr nz, su_select_unchanged
+    set REVIEW_CHOSEN, (hl)
+    ld hl, _netchesszx_review_flags
+    set 6, (hl)
+su_review_toggled:
+    call su_mark_dirty
+    ; GAME's value rolls, then MENU_CONFIG clears the rows that go and draws
+    ; the ones that come (CLEAR_REVIEW); the rest of the panel stays.
+    ld a, SETUP_CLEAR_REVIEW
+    ld (CTX_CLEAR_FROM), a
+    call su_focus_paint
+    ld a, FLAG_RENDER | FLAG_TIME_UI | FLAG_ACTION_UI | FLAG_SUPPRESS
+    jp su_or_flags
+
 su_select_unchanged:
-    ; From GAME/LINK the next visible row is LINK, IP or PORT: any visible
-    ; mask with ACTION also has rows 1-3, so nav's ACTION/BOARD hooks idle.
+    ; An answered row keeps the cursor. From GAME/LINK the next visible row
+    ; is LINK, IP or PORT: any visible mask with ACTION also has rows 1-3,
+    ; so nav's ACTION/BOARD hooks idle.
     ld a, FLAG_SUPPRESS
     call su_or_flags
+    ld a, (su_stay)
+    or a
+    ret nz
     jp su_nav_next
 
 ; A complete menu remains an editor when GAME/LINK changes. Invalidate only
 ; the endpoint, then immediately restore it when the stored values are valid.
-; Bit 10 is the existing ACTION/completion marker set by TIME_CONFIG init.
 su_prepare_complete_connection:
-    ; GAME setup is finished once HINTS is defined, which is the same test
-    ; su_cv_check_action uses to reveal ACTION. Row 10 is never marked
-    ; defined anywhere, so testing it here made this path dead and every
-    ; seat or link change wiped the section.
     ld hl, _setup_defined_mask + 1
-    bit 1, (hl)
+    bit GAME_SETUP_COMPLETE_BIT, (hl)
     ret z
     dec hl
     ld a, (hl)
@@ -486,11 +632,12 @@ su_prepare_complete_connection:
     ld a, SETUP_CLEAR_ENDPOINT
     ld (CTX_CLEAR_FROM), a
     call su_endpoint_valid
-    jr z, su_pcc_done
-    call su_set_defined_rows_2_3
-su_pcc_done:
+    call nz, su_set_defined_rows_2_3
     or 1
     ret
+
+su_define_row_and_finish:
+    call su_set_defined_row
 
 su_after_select:
     ld a, 1
@@ -504,21 +651,31 @@ su_after_select_dirty:
     ld (su_scratch), hl
     ld a, (CTX_CLEAR_FROM)
     call su_write_force_from_row
+    ld a, (su_stay)
+    or a
+    jp nz, su_as_stay
     ld a, (CTX_CLEAR_FROM)
     cp SETUP_CLEAR_ENDPOINT
     jr nz, su_as_endpoint_progress
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; MATCH's CODE row is optional: a changed GAME or LINK continues at
+    ; TIME, as the first MATCH answer does.
+    ld a, (LINK_MATCH)
+    or a
+    jr nz, su_as_endpoint_next
+ENDIF
     ; Advance through the common filter: GAME goes to LINK; LINK goes to the
     ; first editable endpoint, skipping static CREATE-DIRECT IP.
     ld a, 1
-    call su_step_row
+    call setup_row_step
     jr su_as_store_next
 su_as_endpoint_progress:
     cp 2
     jr nz, su_as_clear_visible
 su_as_endpoint_next:
     ld a, (_setup_defined_mask)
+    cpl
     and 0x0c
-    cp 0x0c
     ld a, 4
     jr z, su_as_store_next
     ld hl, (_setup_choice)
@@ -540,17 +697,15 @@ su_as_clear_visible:
     ld a, (CTX_CLEAR_FROM)
     cp SETUP_CLEAR_NONE
     jr z, su_as_first_new
-    push af
-    call su_row_bit_bc
+    ld e, a
+    call setup_row_bit_bc
     ld hl, (su_scratch)
-    call su_mask_has_bc
-    jr nz, su_as_use_clear_pop
-    pop af
-    jr su_as_first_new
-su_as_use_clear_pop:
-    pop af
-    jr su_as_store_next
+    call setup_row_mask_has_bc
+    ld a, e
+    jr nz, su_as_store_next
 su_as_first_new:
+    ; The first row that answer revealed: NOTAT's goes on to COLOR (CREATE)
+    ; or BOARD, past VIEW and SOUND, which always hold one.
     ld hl, (su_scratch)
     ld de, (_setup_visible_mask)
     ld a, e
@@ -565,7 +720,23 @@ su_as_first_new:
     cp SETUP_CLEAR_NONE
     jr nz, su_as_store_next
     ld a, 1
-    call su_step_row
+    call setup_row_step
+    jr su_as_store_next
+su_as_stay:
+    ; An answered row keeps the cursor and its new value rolls in; the rows
+    ; below render only when the change reached them.
+    call su_focus_paint
+    ld a, (CTX_CLEAR_FROM)
+    inc a
+    jr nz, su_as_flags
+    ld hl, (su_scratch)
+    ld de, (_setup_visible_mask)
+    or a
+    sbc hl, de
+    jr nz, su_as_flags
+    call su_mark_dirty
+    ld a, FLAG_ACTION_UI | FLAG_SUPPRESS
+    jp su_or_flags
 su_as_store_next:
     ld (_setup_cursor), a
     call su_room_editable
@@ -588,10 +759,76 @@ ELSE
     jp su_or_flags
 ENDIF
 
+IFDEF NETCHESSZX_BOARD_3D
+; VIEW always holds an answer: ENTER/SPACE switch the board's view in place,
+; once per press.
+su_select_view:
+    ld hl, _spectrum_next_3d_start_view
+    ld a, (hl)
+    xor 1
+    ld (hl), a
+IFDEF NETCHESSZX_CLASSIC_BOOT
+    ; The resident VIEW handler puts 2D back and reports an unavailable
+    ; kernel.
+    ld a, (c3d_ready)
+    cp (hl)
+    ld a, FLAG_VIEW | FLAG_SUPPRESS
+    jp c, su_or_flags
+ENDIF
+    call su_mark_dirty
+IFDEF NETCHESSZX_ULA_3D
+    ; SET has different names in each view; RENDER also repaints ACTION.
+    ld a, 1 << (ROW_SET - 8)
+    ld (CTX_FORCE_HI), a
+    ld a, FLAG_VIEW | FLAG_RENDER | FLAG_SUPPRESS
+ELSE
+    ld a, FLAG_VIEW | FLAG_ACTION_UI | FLAG_SUPPRESS
+ENDIF
+    call su_or_flags
+    jp su_focus_paint
+ENDIF
+
+IFDEF NETCHESSZX_SETUP_AUDIO
+; SOUND always holds an answer: ENTER/SPACE switch the AY cues on or off in
+; place, once per press; SAVE keeps the choice.
+su_select_audio:
+    ld hl, _netchesszx_audio_mute
+    ld a, (hl)
+    xor 1
+    ld (hl), a
+    call su_mark_dirty
+    ld a, FLAG_ACTION_UI | FLAG_SUPPRESS
+    call su_or_flags
+    jp su_focus_paint
+ENDIF
+
+; A letter, digit, '-' or '_' on an empty text field (NAME; JOIN's ROOM,
+; IP or code) opens its edit and types itself: the resident dispatcher
+; leaves QAOP and 5-8 unaliased there.
+su_type_first:
+    call su_name_char
+    or a
+    jr z, su_tf_ret1
+    ld hl, PLAYER_NAME
+    ld a, (_setup_cursor)
+    cp ROW_NAME
+    jr z, su_tf_check
+    call su_room_editable
+    jr z, su_tf_ret1
+su_tf_check:
+    ld a, (hl)
+    or a
+    jr nz, su_tf_ret1
+    call su_begin_room_edit
+    call su_focus_paint
+    jr su_edit_key
+su_tf_ret1:
+    ld l, 1
+    ret
+
 su_mark_dirty:
     ld a, 1
     ld (_setup_config_dirty), a
-    xor a
     ld (_setup_action_focus), a
     ret
 
@@ -617,16 +854,26 @@ su_edit_char:
     call su_name_char
     jr su_edit_char_checked
 su_edit_char_endpoint:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; The joining code takes NAME's characters (digits and letters).
+    ld a, (LINK_MATCH)
+    or a
+    ld a, c
+    jr z, su_edit_char_room
+    call su_name_char
+    jr su_edit_char_checked
+su_edit_char_room:
+ENDIF
     call su_room_char
 su_edit_char_checked:
     or a
-    jp z, su_ret1
+    jr z, su_tf_ret1
 su_edit_apply:
     ld l, a
     call _spectrum_gui_edit_key
     ld a, l
     or a
-    jp z, su_ret1
+    jr z, su_tf_ret1
     ld a, FLAG_EDIT
     jp su_or_flags
 
@@ -646,6 +893,12 @@ su_edit_confirm:
     ; NAME is optional: an empty or any filtered entry confirms as typed.
     call su_editing_name
     jr z, su_ec_not_direct
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; So is the joining code: public hosts need none.
+    ld a, (LINK_MATCH)
+    or a
+    jr nz, su_ec_not_direct
+ENDIF
     ; Empty text needs no pre-check: each validator below rejects it.
     ld a, (_setup_choice + 1)
     or a
@@ -660,8 +913,7 @@ su_ec_direct:
     cp 5
     jr z, su_ec_check_port
     call su_validate_ip
-    jr z, su_ec_bad_ip
-    jr su_ec_not_direct
+    jr nz, su_ec_not_direct
 su_ec_bad_ip:
     ld a, NOTICE_BAD_IP
     jr su_ec_bad
@@ -677,8 +929,7 @@ su_ec_bad:
     ; value back and rebind the editor so the user can retype it.
     ld (CTX_NOTICE), a
     call su_restore_edit
-    call su_begin_room_edit
-    jp su_ret1
+    jp su_begin_room_edit
 su_ec_not_direct:
     call _spectrum_gui_edit_hide
     xor a
@@ -703,26 +954,36 @@ su_ec_after_port:
     ld a, (_setup_defined_mask)
     and 0x08
     jr z, su_ec_step
-    ld a, (_setup_cursor)
+    ld hl, _setup_cursor
+    ld a, (hl)
     cp 2
     jr nz, su_ec_step
-    inc a
-    ld (_setup_cursor), a
+    inc (hl)
 su_ec_step:
     ld a, 1
-    call su_step_row
+    call setup_row_step
     ld (_setup_cursor), a
     call su_mark_dirty
-    ld a, FLAG_TIME_UI | FLAG_ACTION_UI
-    call su_or_flags
     ld a, (_setup_edit_row)
-    call su_write_row_bit_to_force
+    ld hl, CTX_FORCE_LO
+    call su_or_row_bit
     ld a, NOTICE_SELECT
     ld (CTX_NOTICE), a
-    ld a, FLAG_RENDER | FLAG_SUPPRESS
+    ld a, FLAG_TIME_UI | FLAG_ACTION_UI | FLAG_RENDER | FLAG_SUPPRESS
     jp su_or_flags
 
 su_update_room:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; Changing GAME (CREATE <-> JOIN) or changing LINK in CREATE drops any
+    ; lobby/typed code before the row and its attributes are redrawn.
+    ld a, (_setup_choice)
+    add a, d
+    cp 3
+    jr z, su_ur_keep_code
+    xor a
+    ld (LINK_MATCH_CODE), a
+su_ur_keep_code:
+ENDIF
     ld a, (_setup_choice + 1)
     or a
     ret z
@@ -761,11 +1022,10 @@ su_ur_byte:
     ret
 su_ur_store_hex:
     and 0x0f
-    add a, '0'
-    cp '9' + 1
-    jr c, su_ur_digit
-    add a, 'A' - '9' - 1
-su_ur_digit:
+    add a, 0x90
+    daa
+    adc a, 0x40
+    daa
     ld (de), a
     inc de
     ret
@@ -788,9 +1048,16 @@ su_begin_room_edit:
     ld a, (_setup_choice + 1)
     or a
     jr z, su_bre_bind
+    ; ROOM edits the broker letter and the four digits after the fixed N.
+    ; An incomplete room opens empty: its letter is typed with the digits.
     inc hl
+    ld c, 5
     inc hl
-    ld c, 4
+    ld a, (hl)
+    dec hl
+    or a
+    jr nz, su_bre_bind
+    ld (hl), a
 su_bre_bind:
     ld a, c
     ld (_edit_max), a
@@ -800,14 +1067,24 @@ su_bre_bind:
     jp su_or_flags
 
 su_edit_target_hl_bc:
+    ld b, 0
     call su_editing_name
     jr nz, su_edit_target_endpoint
     ld hl, PLAYER_NAME
-    ld bc, PLAYER_NAME_MAX + 1
+    ld c, PLAYER_NAME_MAX + 1
     ret
 su_edit_target_endpoint:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ld a, (LINK_MATCH)
+    or a
+    jr z, su_edit_target_direct
+    ld hl, LINK_MATCH_CODE
+    ld c, LINK_MATCH_CODE_MAX + 1
+    ret
+su_edit_target_direct:
+ENDIF
     ld hl, _netchesszx_direct_host
-    ld bc, 16
+    ld c, 16
     ld a, (_setup_choice + 1)
     or a
     jr nz, su_edit_target_mqtt
@@ -842,6 +1119,12 @@ su_room_editable:
     cp 2
     jr nz, su_re_false
     ld hl, _netchesszx_direct_host
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; MATCH: JOIN types the joining code where DIRECT types the IP.
+    ld a, (LINK_MATCH)
+    or a
+    call nz, su_re_code
+ENDIF
     ld a, (_setup_choice)
     or a
     ret
@@ -859,6 +1142,11 @@ su_re_mqtt:
 su_re_false:
     xor a
     ret
+IFDEF NETCHESSZX_SPECTRANEXT
+su_re_code:
+    ld hl, LINK_MATCH_CODE
+    ret
+ENDIF
 
 su_endpoint_valid:
     ld a, (_setup_choice + 1)
@@ -890,12 +1178,8 @@ su_rc_not_digit:
     or a
     jr z, su_rc_direct
     ld a, c
-    and 0xdf
-    cp 'A'
-    jr c, su_rc_bad
-    cp 'F' + 1
-    ret c
-    jr su_rc_bad
+    ld d, 'F' + 1
+    jr su_alpha_upper
 su_rc_direct:
     ld a, (_edit_max)
     cp 5
@@ -908,9 +1192,7 @@ su_rc_direct:
     sub ':'
     cp 2
     jr c, su_rc_dot
-su_rc_bad:
-    xor a
-    ret
+    jr su_rc_bad
 su_rc_dot:
     ld a, '.'
     ret
@@ -927,118 +1209,110 @@ su_name_char:
     cp '_'
     ret z
     cp '0'
-    jr c, su_name_char_bad
+    jr c, su_rc_bad
     cp '9' + 1
     ret c
+    ld d, 'Z' + 1
+su_alpha_upper:
     and 0xdf
     cp 'A'
-    jr c, su_name_char_bad
-    cp 'Z' + 1
+    jr c, su_rc_bad
+    cp d
     ret c
-su_name_char_bad:
+su_rc_bad:
     xor a
     ret
 
+; N, the broker letter (C-E) and four hexadecimal digits.
 su_validate_room:
-    ld hl, (_netchesszx_mqtt_code)
-    ld de, 0x434e
-    or a
-    sbc hl, de
-    jr nz, su_vr_bad
-    ld hl, _netchesszx_mqtt_code + 2
+    ld hl, _netchesszx_mqtt_code
+    ld a, (hl)
+    cp 'N'
+    jr nz, su_rc_bad
+    inc hl
+    ld a, (hl)
+    sub 'C'
+    cp 3
+    jr nc, su_rc_bad
+    inc hl
     ld b, 4
 su_vr_hex:
     ld a, (hl)
     call su_room_char
     or a
-    jr z, su_vr_bad
+    jr z, su_rc_bad
     ld (hl), a
     inc hl
     djnz su_vr_hex
     ld a, (hl)
     or a
-    jr nz, su_vr_bad
+    jr nz, su_rc_bad
     inc a
-    ret
-su_vr_bad:
-    xor a
     ret
 
+; BC = defined rows. Build the visible mask directly in the return pair HL.
 su_compute_visible:
-    ld de, 1
+    ld hl, MASK_REVIEW
+    bit REVIEW_CHOSEN, b
+    ret nz
+    ld hl, 1
     bit 0, c
-    jr z, su_cv_done
-    set 1, e
+    ret z
+    ld l, 3
     bit 1, c
-    jr z, su_cv_done
-    set 2, e
-    set 3, e
-su_cv_after_link:
-    ; HINTS (bit 9), not ACTION (bit 10): ACTION is never marked defined, so
-    ; testing it hid GAME SETUP after a completed CREATE→JOIN seat change.
-    bit 1, b
-    jr z, su_cv_progressive
-    ld de, 0x0bdf
-    ld a, (_setup_choice)
-    or a
-    jr nz, su_cv_check_action
-    set 5, e
-    jr su_cv_check_action
-su_cv_progressive:
-su_cv_after_room:
+    ret z
+    ld l, 0x0f
+    bit GAME_SETUP_COMPLETE_BIT, b
+    jr nz, su_cv_complete
+
+    ; Reveal TIME after the endpoint, NAME after TIME, then the board rows
+    ; in screen order: NOTAT (with VIEW and SOUND), CREATE's COLOR, BOARD.
     bit 3, c
-    jr z, su_cv_done
-    set 4, e
+    ret z
+    set 4, l
     bit 4, c
-    jr z, su_cv_done
-    ; NAME follows TIME; GAME SETUP waits until NAME is answered (an empty
-    ; name is a valid answer).
-    set 3, d
+    ret z
+    set 3, h
     bit 3, b
-    jr z, su_cv_done
+    ret z
+    set 6, l
+    bit 6, c
+    ret z
     ld a, (_setup_choice)
     or a
-    jr z, su_cv_host_color
-    set 6, e
-    jr su_cv_after_color
-su_cv_host_color:
-    set 5, e
+    jr nz, su_cv_board
+    set 5, l
     bit 5, c
-    jr z, su_cv_done
-    set 6, e
-su_cv_after_color:
-    bit 6, c
-    jr z, su_cv_done
-    set 7, e
+    ret z
+su_cv_board:
+    set 7, l
     bit 7, c
-    jr z, su_cv_done
-    set 0, d
+    ret z
+    inc h                       ; NAME (0x08) -> NAME + SET (0x09)
+IFNDEF NETCHESSZX_BOARD_3D
     bit 0, b
-    jr z, su_cv_done
-    set 1, d
-su_cv_check_action:
-    bit 1, b
-    jr z, su_cv_done
-    ld hl, (_setup_choice)
-    ld a, l
+    ret z
+    set 1, h
+ENDIF
+    ret
+
+su_cv_complete:
+    ; Keep GAME SETUP visible while an endpoint is being changed. Ignore
+    ; the answer bit for JOIN's hidden COLOR or CREATE+DIRECT's fixed IP.
+    ld hl, 0x0bdf
+    ld de, (_setup_choice)
+    ld a, e
     or a
-    jr z, su_cv_create_ready
-    ld a, c
-    or 0x20
-    jr su_cv_required
-su_cv_create_ready:
-    ld a, h
+    jr nz, su_cv_join
+    set 5, l
+    ld a, d
     or a
-    ld a, c
-    jr nz, su_cv_required
-    or 0x04
-su_cv_required:
-    inc a
-    jr nz, su_cv_done
-    ld a, l
-    or a
-    jr z, su_cv_action
-    ld a, h
+    jr nz, su_cv_action
+    set 2, c
+    jr su_cv_action
+su_cv_join:
+    set 5, c
+    ld a, d
     or a
     jr nz, su_cv_action
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1048,99 +1322,19 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ENDIF
     ld a, (_netchesszx_direct_host)
     or a
-    jr z, su_cv_done
+    ret z
 su_cv_action:
-    set 2, d
-su_cv_done:
-    ex de, hl
-    ret
-
-; A = 0 previous / 1 next. Returns the adjacent visible row, or the cursor.
-su_step_row:
-    ld d, a
-    ld a, (_setup_cursor)
-su_step_loop:
-    call su_order_step
-    jr c, su_step_restore
-    call su_visible_a
-    ld a, e
+    inc c
     ret nz
-    jr su_step_loop
-su_step_restore:
-    ld a, (_setup_cursor)
+    set 2, h
     ret
 
-; A = row, D = 0 previous / 1 next. Returns A = neighbouring row in screen
-; order (GAME..TIME, NAME, COLOR..ACTION); CF set past either end.
-su_order_step:
-    dec d
-    inc d
-    jr z, su_order_prev
-    cp ROW_TIME
-    jr z, su_order_name
-    cp ROW_NAME
-    jr z, su_order_color
-    inc a
-    cp ROW_ACTION + 1
-    ccf
-    ret
-su_order_prev:
-    cp ROW_COLOR
-    jr z, su_order_name
-    cp ROW_NAME
-    jr z, su_order_time
-    sub 1
-    ret
-; Reached only through an equal CP, so CF is already clear.
-su_order_name:
-    ld a, ROW_NAME
-    ret
-su_order_color:
-    ld a, ROW_COLOR
-    ret
-su_order_time:
-    ld a, ROW_TIME
-    ret
-
-su_visible_a:
-    ld e, a
-su_va_match:
-IFDEF NETCHESSZX_SPECTRANEXT
-    ; MATCH's endpoint line is fixed and takes no focus.
-    ld a, e
-    sub 2
-    cp 2
-    jr nc, su_va_mask
-    ld a, (_setup_choice + 1)
-    or a
-    jr nz, su_va_mask
-    ld a, (LINK_MATCH)
-    or a
-    jp nz, su_re_false
+IFDEF NETCHESSZX_CLASSIC_BOOT
+EXTERN setup_row_step, setup_row_order_step, setup_row_mask_has_bc
+EXTERN setup_row_bit_bc, setup_row_visible
+ELSE
+INCLUDE "asm/app/setup_rows.inc"
 ENDIF
-su_va_mask:
-    ld a, e
-    cp 2
-    jr nz, su_va_check_port
-    ld a, (_setup_choice + 1)
-    or a
-    jr nz, su_va_bit_restore
-    ld a, (_setup_choice)
-    or a
-    jp z, su_re_false
-su_va_bit_restore:
-    ld a, e
-su_va_check_port:
-    cp 3
-    jr nz, su_va_bit
-    ld a, (_setup_choice + 1)
-    or a
-    jp nz, su_re_false
-    ld a, e
-su_va_bit:
-    call su_row_bit_bc
-    ld hl, (_setup_visible_mask)
-    jr su_mask_has_bc
 
 ; HL = mask. Returns the first row of HL in screen order, or CLEAR_NONE.
 su_first_row:
@@ -1148,32 +1342,13 @@ su_first_row:
     ld d, 1
 su_fr_loop:
     ld e, a
-    call su_row_bit_bc
-    call su_mask_has_bc
+    call setup_row_bit_bc
+    call setup_row_mask_has_bc
     ld a, e
     ret nz
-    call su_order_step
+    call setup_row_order_step
     jr nc, su_fr_loop
     ld a, SETUP_CLEAR_NONE
-    ret
-
-su_mask_has_bc:
-    ld a, l
-    and c
-    ret nz
-    ld a, h
-    and b
-    ret
-
-su_row_bit_bc:
-    ld bc, 1
-    or a
-    ret z
-su_rbbc_shift:
-    sla c
-    rl b
-    dec a
-    jr nz, su_rbbc_shift
     ret
 
 su_set_defined_rows_2_3:
@@ -1184,8 +1359,9 @@ su_set_defined_rows_2_3:
     ret
 
 su_set_defined_row:
-    call su_row_bit_bc
     ld hl, _setup_defined_mask
+su_or_row_bit:
+    call setup_row_bit_bc
     ld a, (hl)
     or c
     ld (hl), a
@@ -1205,71 +1381,28 @@ su_write_force_from_row:
     and l
     and 0x20
     or 1 << 2
-    ld c, a
-    ld b, 0
+    ld l, a
+    ld h, 0
     jr su_wff_store
 su_wff_not_endpoint:
     cp SETUP_CLEAR_NONE
     ret z
 su_wff_row:
-    call su_row_bit_bc
+    call setup_row_bit_bc
     dec bc
     ld a, c
     cpl
-    ld c, a
+    ld l, a
     ld a, b
     cpl
-    ld b, a
+    ld h, a
 su_wff_store:
-    ld (CTX_FORCE_LO), bc
+    ld (CTX_FORCE_LO), hl
     ret
-
-su_write_row_bit_to_force:
-    call su_row_bit_bc
-    jr su_wff_store
 
 su_validate_ip:
     ld hl, _netchesszx_direct_host
-    ld b, 4
-su_ip_segment:
-    push bc
-    ld de, su_scratch
-    push de
-    push hl
-    call _netchess_mqtt_session_parse_u16_token
-    pop de
-    pop bc
-    pop bc
-    ld a, h
-    or l
-    jr z, su_ip_fail
-    sbc hl, de
-    ld a, h
-    or a
-    jr nz, su_ip_fail
-    ld a, l
-    cp 4
-    jr nc, su_ip_fail
-    add hl, de
-    ld a, (su_scratch + 1)
-    or a
-    jr nz, su_ip_fail
-    dec b
-    jr z, su_ip_end
-    ld a, (hl)
-    cp '.'
-    jr nz, su_ip_fail
-    inc hl
-    jr su_ip_segment
-su_ip_end:
-    ld a, (hl)
-    or a
-    jr nz, su_ip_fail
-    inc a
-    ret
-su_ip_fail:
-    xor a
-    ret
+    INCLUDE "asm/overlay/setup/ipv4_valid.inc"
 
 su_parse_port:
     ld hl, su_scratch
@@ -1277,22 +1410,17 @@ su_parse_port:
     ld hl, _setup_port_text
     push hl
     call _netchess_mqtt_session_parse_u16_token
-    pop de
-    pop de
     ld a, h
     or l
     ret z
     ld a, (hl)
     or a
-    jr nz, su_pp_fail
+    jr nz, ip_fail
     ld hl, (su_scratch)
     ld a, h
     or l
     ret z
     ld (_netchesszx_direct_port), hl
-    ret
-su_pp_fail:
-    xor a
     ret
 
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1334,3 +1462,7 @@ ENDIF
 
 ; Mutually exclusive visible-mask, IP-digit and parsed-port scratch.
 su_scratch: DEFW 0
+; Nonzero while ENTER/SPACE acts on a row that was already answered.
+su_stay: DEFB 0
+; Nonzero when su_after_select also repaints TIME (a CONNECTION row).
+su_marks: DEFB 0

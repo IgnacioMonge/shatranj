@@ -13,6 +13,9 @@ uint16_t esx_buf;
 uint16_t esx_count;
 uint16_t esx_result;
 uint8_t setup_config_record[NETCHESSZX_APP_CONFIG_READ_SIZE];
+#ifdef NETCHESSZX_BOARD_3D
+uint8_t spectrum_next_3d_start_view;
+#endif
 static uint8_t mock_create_ok;
 static uint8_t mock_close_result;
 static uint8_t mock_write_ok;
@@ -29,6 +32,7 @@ static mock_config_file_t mock_legacy;
 static mock_config_file_t *mock_read_file;
 static mock_config_file_t *mock_write_file;
 static mock_config_file_t *mock_unlink_fail_file;
+static mock_config_file_t *mock_read_fail_file;
 static uint8_t mock_alt_open_count;
 static uint8_t mock_open_error = 5u;
 
@@ -85,13 +89,14 @@ void esx_funlink(const char *path)
     file->size = 0u;
 }
 
-void esx_fread(void)
+uint8_t config_read_close(void)
 {
     uint16_t count;
 
-    if (esx_handle == 0u || mock_read_file == NULL) {
+    if (esx_handle == 0u || mock_read_file == NULL ||
+        mock_read_file == mock_read_fail_file) {
         esx_result = 0u;
-        return;
+        return 1u;
     }
     count = mock_read_file->size;
     if (count > esx_count) {
@@ -99,6 +104,7 @@ void esx_fread(void)
     }
     memcpy(setup_config_record, mock_read_file->data, count);
     esx_result = count;
+    return mock_close_result;
 }
 
 void esx_fwrite(void)
@@ -134,6 +140,7 @@ static void mock_config_files_reset(void)
     mock_read_file = NULL;
     mock_write_file = NULL;
     mock_unlink_fail_file = NULL;
+    mock_read_fail_file = NULL;
     mock_alt_open_count = 0u;
     mock_close_result = 0u;
     mock_open_error = 5u;
@@ -234,6 +241,16 @@ static void test_config_load_paths(const uint8_t *valid_record)
     uint8_t ctx[SPECTRUM_OVERLAY_CONTEXT_SIZE] = {0u};
 
     mock_config_files_reset();
+    mock_create_ok = 0u;
+    mock_config_file_set(&mock_primary, valid_record);
+    mock_read_fail_file = &mock_primary;
+    CHECK(config_save_record(setup_config_record) == SPECTRUM_OVL_SAVELOAD_ERR_IO);
+    CHECK(mock_write_file == NULL && mock_primary.present && !mock_alt.present);
+    CHECK(mock_primary.size == NETCHESSZX_APP_CONFIG_FILE_SIZE);
+    CHECK(memcmp(mock_primary.data, valid_record, mock_primary.size) == 0);
+    CHECK(config_load_ovl(ctx) == SPECTRUM_CONFIG_STATE_IO);
+
+    mock_config_files_reset();
     config_runtime_sentinel();
     CHECK(config_load_ovl(ctx) == 0u);
     CHECK(ctx[SPECTRUM_OVL_CTX_SAVELOAD_RESULT] ==
@@ -305,13 +322,93 @@ static void test_config_load_paths(const uint8_t *valid_record)
     check_game_setup_unchanged();
 }
 
+static void test_config_review(const uint8_t *valid_record)
+{
+    uint8_t record[NETCHESSZX_APP_CONFIG_READ_SIZE];
+    uint8_t ctx[SPECTRUM_OVERLAY_CONTEXT_SIZE] = {0u};
+    uint8_t flags;
+    uint8_t every;
+    uint8_t source;
+
+    for (flags = 0u; flags < 0x80u; ++flags) {
+        if ((flags & 8u) || (flags & NETCHESSZX_REVIEW_LIST_MASK) == 3u) {
+            continue;
+        }
+        for (every = 1u; every <= 99u; ++every) {
+            config_apply(valid_record);
+            netchesszx_review_flags = flags;
+            netchesszx_review_every_x = every ^ NETCHESSZX_REVIEW_EVERY_BIAS;
+            config_pack(record);
+            CHECK(netchesszx_app_config_validate(record));
+            netchesszx_review_flags = netchesszx_review_every_x = 0u;
+            config_apply(record);
+            CHECK(netchesszx_review_flags == flags);
+            CHECK(netchesszx_review_every() == every);
+        }
+    }
+    /* Untagged 46/57-byte records retain the original REVIEW defaults. */
+    memcpy(record, valid_record, sizeof(record));
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] = 0u;
+    record[NETCHESSZX_APP_CONFIG_EVERY_OFF] = 0u;
+    record[NETCHESSZX_APP_CONFIG_CRC_OFF] = netchesszx_app_config_crc8(record);
+    config_apply(record);
+    CHECK(netchesszx_review_flags == 0u && netchesszx_review_every() == 3u);
+
+    /* Incomplete JOIN cannot prevent saving REVIEW. Retain the validated
+       connection from either current slot or the legacy path; otherwise use
+       valid defaults, while the unfinished live connection stays untouched. */
+    for (source = 0u; source < 4u; ++source) {
+        mock_config_files_reset();
+        if (source == 1u) mock_config_file_set(&mock_primary, valid_record);
+        if (source == 2u) mock_config_file_set(&mock_alt, valid_record);
+        if (source == 3u) mock_config_file_set(&mock_legacy, valid_record);
+        config_apply(valid_record);
+        netchesszx_direct_host[0] = '\0';
+        netchesszx_direct_port = 0u;
+        netchesszx_review_flags = 0x75u;
+        netchesszx_review_every_x = 99u ^ NETCHESSZX_REVIEW_EVERY_BIAS;
+        mock_create_ok = mock_write_ok = 1u;
+        CHECK(config_save_ovl(ctx) == 1u);
+        CHECK(netchesszx_session_role == NETCHESSZX_SESSION_ROLE_JOIN);
+        CHECK(netchesszx_direct_host[0] == '\0' && netchesszx_direct_port == 0u);
+        CHECK(netchesszx_review_flags == 0x75u && netchesszx_review_every() == 99u);
+        netchesszx_review_flags = netchesszx_review_every_x = 0u;
+        CHECK(config_load_ovl(ctx) == SPECTRUM_CONFIG_STATE_SAVED);
+        CHECK(netchesszx_review_flags == 0x75u && netchesszx_review_every() == 99u);
+        CHECK(netchesszx_direct_port == (source ? 65535u : NETCHESSZX_PORT));
+        CHECK(netchesszx_session_role == (source ? NETCHESSZX_SESSION_ROLE_JOIN
+                                               : NETCHESSZX_SESSION_ROLE_HOST));
+        CHECK(netchesszx_transport == (source ? NETCHESSZX_TRANSPORT_DIRECT
+                                            : NETCHESSZX_TRANSPORT_MQTT));
+        if (!source) {
+            CHECK(strcmp(netchesszx_mqtt_code, NETCHESSZX_MQTT_CODE) == 0);
+        }
+    }
+    mock_config_files_reset();
+    mock_config_file_set(&mock_primary, valid_record);
+    config_apply(valid_record);
+    netchesszx_review_flags = NETCHESSZX_REVIEW_SETUP;
+    netchesszx_direct_host[0] = '\0';
+    mock_write_ok = 0u;
+    CHECK(config_save_ovl(ctx) == 0u);
+    CHECK(ctx[SPECTRUM_OVL_CTX_SAVELOAD_RESULT] == SPECTRUM_OVL_SAVELOAD_ERR_IO);
+    CHECK(mock_primary.present && !mock_alt.present);
+    config_apply(valid_record);
+}
+
 int main(void)
 {
     uint8_t record[NETCHESSZX_APP_CONFIG_READ_SIZE];
     uint8_t valid_record[NETCHESSZX_APP_CONFIG_READ_SIZE];
 
     strcpy(netchesszx_mqtt_code, "OTHER");
+#ifdef NETCHESSZX_BOARD_3D
+    spectrum_next_3d_start_view = 1u;
+#endif
     CHECK(config_defaults_ovl(NULL) == 1u);
+#ifdef NETCHESSZX_BOARD_3D
+    CHECK(spectrum_next_3d_start_view == 0u);
+#endif
     CHECK(strcmp(netchesszx_mqtt_code, NETCHESSZX_MQTT_CODE) == 0);
 
     config_runtime_sentinel();
@@ -346,8 +443,65 @@ int main(void)
     CHECK(strcmp(netchesszx_direct_host, "255.255.255.255") == 0);
     check_game_setup_unchanged();
 
+    /* SOUND OFF round-trips through the padding byte before REVIEW, keeps
+       the room code, and a record from older firmware (0 there) is ON. */
+    netchesszx_audio_mute = 1u;
+    config_pack(record);
+    CHECK(netchesszx_app_config_validate(record));
+    CHECK(record[NETCHESSZX_APP_CONFIG_AUDIO_OFF] == 1u);
+    netchesszx_audio_mute = 0u;
+    config_apply(record);
+    CHECK(netchesszx_audio_mute == 1u);
+    CHECK(strcmp(netchesszx_mqtt_code, "NC1234") == 0);
+    CHECK(valid_record[NETCHESSZX_APP_CONFIG_AUDIO_OFF] == 0u);
+    config_apply(valid_record);
+    CHECK(netchesszx_audio_mute == 0u);
+    netchesszx_audio_mute = 1u;
+    CHECK(config_defaults_ovl(NULL) == 1u);
+    CHECK(netchesszx_audio_mute == 0u);
+    config_apply(valid_record);
+
+#ifdef NETCHESSZX_BOARD_3D
+    spectrum_next_3d_start_view = 1u;
+    config_pack(record);
+    CHECK(netchesszx_app_config_validate(record));
+    CHECK(record[NETCHESSZX_APP_CONFIG_VIEW_OFF] == NETCHESSZX_APP_CONFIG_VIEW_3D);
+    spectrum_next_3d_start_view = 0u;
+    config_apply(record);
+    CHECK(spectrum_next_3d_start_view == 1u);
+    CHECK(strcmp(netchesszx_mqtt_code, "NC1234") == 0);
+    config_apply(valid_record);
+    CHECK(spectrum_next_3d_start_view == 0u);
+#endif
+
+#ifdef NETCHESSZX_BOARD_3D
+    {
+        uint8_t set;
+        uint8_t view;
+
+        for (view = 0u; view < 2u; ++view) {
+            for (set = 0u; set < 3u; ++set) {
+                spectrum_next_3d_start_view = view;
+                netchesszx_piece_set_index = set;
+                config_pack(record);
+                CHECK(netchesszx_app_config_validate(record));
+                config_apply(record);
+                CHECK(spectrum_next_3d_start_view == view);
+                CHECK(netchesszx_piece_set_index == set);
+                /* Every view and set round-trips in the existing format. */
+                config_pack(record);
+                config_apply(record);
+                CHECK(netchesszx_piece_set_index == set);
+            }
+        }
+        memcpy(record, valid_record, sizeof(record));
+        config_apply(valid_record);
+    }
+#endif
+
     test_config_load_paths(valid_record);
     test_config_player_name(valid_record);
+    test_config_review(valid_record);
 
     mock_config_files_reset();
     mock_create_ok = 1u;

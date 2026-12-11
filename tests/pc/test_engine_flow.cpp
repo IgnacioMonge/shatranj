@@ -1,26 +1,48 @@
 // Game flow with Stockfish playing this side, end to end: a scripted DIRECT
 // peer on a loopback socket and the fake UCI engine built next to this test
-// (argv[1]), so no Stockfish download is involved.
+// (argv[1]). SHATRANJ_TEST_REAL_STOCKFISH opts into the official installer
+// and plays a short game with its executable in an isolated test profile.
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
+#include <QWidget>
 
+#include "common/chess/legal.h"
+#include "common/chess/rules_compact.h"
+#include "common/savegame/savegame_wire.h"
+#include "pc/client/chess_helpers.h"
+#include "pc/client/engine_installer.h"
+#include "pc/client/engine_player.h"
 #include "pc/client/main_window.h"
+#include "pc/client/preferences.h"
+#include "pc/client/preferences_dialog.h"
+#include "pc/client/save_game_store.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 
@@ -133,6 +155,10 @@ bool startEngineGame(EngineGame &game, const char *label)
         return false;
     }
     game.window = std::make_unique<MainWindow>();
+    if (!waitUntil([&game] { return game.window->testEngineReady(); }, 5000)) {
+        std::fprintf(stderr, "FAIL: %s: engine did not finish UCI startup\n", label);
+        return false;
+    }
     game.window->testStartDirectGuestConnection(QStringLiteral("127.0.0.1"),
                                                 game.server.serverPort());
     if (!waitUntil([&game]() { return game.server.hasPendingConnections(); }, 2000)) {
@@ -157,6 +183,146 @@ bool startEngineGame(EngineGame &game, const char *label)
         return false;
     }
     return true;
+}
+
+bool runInstalledStockfishGame(const QString &enginePath)
+{
+    QByteArray black;
+    EnginePlayer opponent;
+    opponent.onBestMove = [&](const QString &, const QString &move) { black = move.toLatin1(); };
+    opponent.start(enginePath, 7);
+    if (!waitUntil([&] { return opponent.running(); }, 10000)) {
+        std::fputs("FAIL: could not start the test opponent\n", stderr);
+        return false;
+    }
+    storeEnginePreferences(enginePath);
+    EngineGame game;
+    if (!startEngineGame(game, "official Stockfish")) return false;
+
+    CompactRulesState state = {};
+    const auto appliedPosition = [&](uint8_t side) {
+        return netchesszx_rules_save(&state, sizeof(state)) == NETCHESSZX_OK &&
+               state.side == side;
+    };
+    for (int turn = 0; turn < 4; ++turn) {
+        const QByteArray ply = QByteArray::number(turn * 2 + 1);
+        const QByteArray prefix = "MOVE " + ply + ' ';
+        QByteArray white;
+        if (!waitUntil([&] {
+                game.received.append(game.peer->readAll());
+                const qsizetype start = game.received.indexOf(prefix);
+                if (start < 0) return false;
+                const qsizetype end = game.received.indexOf('\n', start);
+                if (end < 0) return false;
+                white = game.received.mid(start + prefix.size(), end - start - prefix.size());
+                return true;
+            }, 8000) ||
+            netchesszx_rules_can_play(white.constData()) != NETCHESSZX_OK ||
+            !appliedPosition(NETCHESSZX_RULE_WHITE) || !game.send("ACK " + ply + '\n') ||
+            !waitUntil([&] { return appliedPosition(NETCHESSZX_RULE_BLACK); }, 2000)) {
+            std::fprintf(stderr, "FAIL: Stockfish move %s did not validate and commit\n", ply.constData());
+            return false;
+        }
+        std::printf("Stockfish %s %s verified and committed on ACK\n", ply.constData(), white.constData());
+
+        if (turn < 3) {
+            black.clear();
+            opponent.request(ChessHelpers::fenFromCompact(state, turn + 1), 80);
+            const QByteArray replyPly = QByteArray::number(turn * 2 + 2);
+            if (!waitUntil([&] { return !black.isEmpty(); }, 8000) ||
+                netchesszx_rules_can_play(black.constData()) != NETCHESSZX_OK ||
+                !game.send("MOVE " + replyPly + ' ' + black + '\n') ||
+                !game.waitForLine("\nACK " + replyPly + ' ', 3000) ||
+                !appliedPosition(NETCHESSZX_RULE_WHITE)) {
+                std::fprintf(stderr, "FAIL: test opponent move %s %s\n%s",
+                             replyPly.constData(), black.constData(), game.received.constData());
+                return false;
+            }
+            std::printf("Opponent %s %s accepted\n", replyPly.constData(), black.constData());
+        }
+    }
+    game.finish();
+    return true;
+}
+
+bool runRealStockfishInstall(const QTemporaryDir &dir)
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setApplicationName(QFileInfo(dir.path()).fileName());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/engines";
+    if (QFileInfo::exists(root)) {
+        std::fputs("FAIL: the test profile already contains an engine directory\n", stderr);
+        return false;
+    }
+
+    EngineInstaller installer;
+    StockfishAsset asset;
+    QString binary;
+    QString installError;
+    qint64 received = 0;
+    QEventLoop download;
+    installer.onReleaseFound = [&](const StockfishAsset &choice) {
+        asset = choice;
+        std::printf("Official release %s, %s, %lld bytes, SHA-256 %s\n",
+                    qPrintable(asset.tag), qPrintable(asset.name),
+                    static_cast<long long>(asset.size), asset.sha256.constData());
+        std::fflush(stdout);
+        installer.install(choice);
+    };
+    installer.onProgress = [&](qint64 bytes, qint64) { received = bytes; };
+    installer.onInstalled = [&](const QString &path) { binary = path; download.quit(); };
+    installer.onFailed = [&](const QString &error) { installError = error; download.quit(); };
+    QTimer::singleShot(180000, &download, &QEventLoop::quit);
+    installer.checkLatest();
+    download.exec();
+    installer.cancel();
+
+    const QString detected = EngineInstaller::installedBinary();
+    const bool clean = !QDir(root).exists(asset.name) && !QDir(root).exists(QStringLiteral("unpack")) &&
+                       !QFileInfo::exists(root + ".lock");
+    std::printf("Installer downloaded %lld bytes, binary %s, detected %s, tag %s, temporary files cleared %d\n",
+                static_cast<long long>(received), qPrintable(QFileInfo(binary).fileName()),
+                qPrintable(QFileInfo(detected).fileName()), qPrintable(EngineInstaller::installedTag()), clean);
+    QString name;
+    if (!binary.isEmpty() && detected == binary && EngineInstaller::installedTag() == asset.tag &&
+        EngineInstaller::isManaged(binary) && clean) {
+        QObject probeContext;
+        bool probed = false;
+        EnginePlayer::probeNameAsync(binary, &probeContext, [&](const QString &reported) {
+            name = reported;
+            probed = true;
+        });
+        (void)waitUntil([&] { return probed; }, 6000);
+    }
+    bool ok = name.startsWith(QStringLiteral("Stockfish "));
+    if (ok) {
+        std::printf("Installer verified the archive and installed %s (%s)\n",
+                    qPrintable(name), qPrintable(QFileInfo(binary).fileName()));
+        ok = runInstalledStockfishGame(binary);
+    } else {
+        std::fprintf(stderr, "FAIL: official Stockfish installation or UCI probe: %s\n",
+                     qPrintable(installError.isEmpty() ? QStringLiteral("incomplete installation or probe") : installError));
+        if (!binary.isEmpty() && name.isEmpty()) {
+            QProcess probe;
+            probe.start(binary, QStringList());
+            if (probe.waitForStarted(3000)) {
+                probe.write("uci\nisready\nquit\n");
+                probe.closeWriteChannel();
+                probe.waitForFinished(6000);
+            }
+            std::fprintf(stderr, "UCI diagnostics: exit %d, %s, stdout %s, stderr %s\n",
+                         probe.exitCode(), qPrintable(probe.errorString()),
+                         probe.readAllStandardOutput().left(512).constData(),
+                         probe.readAllStandardError().left(512).constData());
+        }
+    }
+    if (QDir(root).exists() && !EngineInstaller::uninstall()) {
+        std::fprintf(stderr, "FAIL: could not clean the isolated installation %s\n", qPrintable(root));
+        ok = false;
+    }
+    return ok;
 }
 
 void answerActiveQuestionNo()
@@ -232,9 +398,15 @@ bool runEngineLossRestartCase(const QString &enginePath, const QTemporaryDir &di
     return ok;
 }
 
+QMessageBox *activeQuestion()
+{
+    return qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+}
+
 // 3. The engine dies again right after the restart. The client gives up: the
 //    turn label says so instead of "thinking", nothing else is restarted, and
-//    the session stays up for the operator to resign or disconnect.
+//    the session stays up for the operator to resign or disconnect; `/resign`
+//    is accepted again and reaches the peer.
 bool runEngineLossGiveUpCase(const QString &enginePath, const QTemporaryDir &dir)
 {
     const QString startLog = dir.filePath(QStringLiteral("giveup-starts.log"));
@@ -253,19 +425,124 @@ bool runEngineLossGiveUpCase(const QString &enginePath, const QTemporaryDir &dir
     const bool quiet = !game.received.contains("MOVE 1");
     const bool sessionUp = game.window->testSessionReady();
     const QString label = game.window->testTurnLabelText();
+    QTimer::singleShot(300, []() {
+        if (QMessageBox *box = activeQuestion()) box->button(QMessageBox::Yes)->click();
+    });
+    game.window->testSubmitChat(QStringLiteral("/resign"));
+    const bool resigned = game.waitForLine(QByteArrayLiteral("RESIGN\n"), 3000);
     game.finish();
-    const bool ok = stopped && starts == 2 && quiet && sessionUp;
+    const bool ok = stopped && starts == 2 && quiet && sessionUp && resigned;
     if (!ok) {
         std::fprintf(stderr,
-                     "FAIL: engine give-up: label=\"%s\" starts=%d quiet=%d session=%d\n",
-                     label.toUtf8().constData(), starts, quiet ? 1 : 0, sessionUp ? 1 : 0);
+                     "FAIL: engine give-up: label=\"%s\" starts=%d quiet=%d session=%d "
+                     "resigned=%d\n",
+                     label.toUtf8().constData(), starts, quiet ? 1 : 0, sessionUp ? 1 : 0,
+                     resigned ? 1 : 0);
     }
     return ok;
 }
 
-QMessageBox *activeQuestion()
+bool runBadEngineAnswerCase(const QString &enginePath, const QTemporaryDir &dir,
+                            const QByteArray &move)
 {
-    return qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    const QString startLog = dir.filePath(QStringLiteral("bad-answer-%1.log")
+                                              .arg(QString::fromLatin1(move)));
+    setFakeEngineMode(QByteArray(), QString(), false, startLog, move);
+    storeEnginePreferences(enginePath);
+    EngineGame game;
+    if (!startEngineGame(game, "invalid engine move")) return false;
+    const bool gaveUp = waitUntil([&game]() {
+        return game.window->testStatusContextText().contains(QStringLiteral("resign or disconnect"));
+    }, 3000);
+    game.received.append(game.peer->readAll());
+    const bool ok = gaveUp && countLines(startLog) == 2 &&
+                    !game.received.contains("MOVE ") && game.window->testSessionReady();
+    if (!ok) std::fprintf(stderr, "FAIL: invalid engine move %s did not stop after one restart\n",
+                          move.constData());
+    return ok;
+}
+
+bool runEngineStartupCase(const QString &enginePath)
+{
+    setFakeEngineMode("0", QString(), false, QString());
+    qputenv("SHATRANJ_FAKE_UCI_READY_DELAY_MS", "500");
+    EnginePlayer engine;
+    int ready = 0, failures = 0, ticks = 0;
+    bool startupError = false;
+    engine.onReady = [&] { ++ready; };
+    engine.onError = [&](const QString &, bool duringStartup) {
+        ++failures;
+        startupError = duringStartup;
+    };
+    QTimer heartbeat;
+    QObject::connect(&heartbeat, &QTimer::timeout, [&] {
+        if (engine.starting() && !engine.name().isEmpty()) ++ticks;
+    });
+    heartbeat.start(20);
+    engine.start(enginePath, 7);
+    const bool pending = engine.starting() && !engine.running() && ready == 0;
+    const bool responsive = waitUntil([&] { return engine.running(); }, 5000) &&
+                            ticks > 0 && ready == 1 && engine.name() == "Stockfish Fake";
+    // A replacement may still have its old bytes/exit queued on the GUI.
+    engine.start(enginePath, 1);
+    engine.stop();
+    engine.start(QStringLiteral("missing-shatranj-test-engine"), 3);
+    const bool missing = waitUntil([&] { return failures != 0; }, 5000) &&
+                         startupError && !engine.running() && !engine.starting();
+    qunsetenv("SHATRANJ_FAKE_UCI_READY_DELAY_MS");
+    engine.start(enginePath, 9);
+    const bool recovered = waitUntil([&] { return engine.running(); }, 5000) &&
+                           ready == 2 && failures == 1;
+    if (!pending || !responsive || !missing || !recovered)
+        std::fprintf(stderr, "FAIL: engine startup pending=%d responsive=%d ticks=%d missing=%d recovered=%d\n",
+                     pending, responsive, ticks, missing, recovered);
+    return pending && responsive && missing && recovered;
+}
+
+bool runWindowEngineStartupCase(const QString &enginePath)
+{
+    QTcpServer portPicker;
+    if (!portPicker.listen(QHostAddress::LocalHost, 0)) return false;
+    const quint16 port = portPicker.serverPort();
+    portPicker.close();
+    storeEnginePreferences(enginePath);
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "500");
+    bool gated;
+    {
+        MainWindow window;
+        gated = window.testStatusContextText().contains(QStringLiteral("STOCKFISH STARTING")) &&
+                !window.testStartDirectHostListener(port) &&
+                waitUntil([&] { return window.testEngineReady(); }, 5000) &&
+                window.testStartDirectHostListener(port);
+    }
+    qunsetenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS");
+    storeEnginePreferences(QStringLiteral("missing-shatranj-test-engine"));
+    MainWindow window;
+    const bool manual = waitUntil([&] {
+        return window.testStatusContextText().contains(QStringLiteral("you play this side"));
+    }, 5000) && !QSettings().value(QStringLiteral("engine/plays")).toBool() &&
+        window.testStartDirectHostListener(port);
+    clearEnginePreferences();
+    if (!gated || !manual)
+        std::fprintf(stderr, "FAIL: engine startup window gated=%d manual fallback=%d\n", gated, manual);
+    return gated && manual;
+}
+
+bool runEngineSearchTimeoutCase(const QString &enginePath)
+{
+    setFakeEngineMode(QByteArray("15000"), QString(), false, QString());
+    EnginePlayer engine;
+    QString failure;
+    bool moved = false;
+    engine.onError = [&](const QString &error, bool) { failure = error; };
+    engine.onBestMove = [&](const QString &, const QString &) { moved = true; };
+    engine.start(enginePath, 5);
+    if (!waitUntil([&] { return engine.running(); }, 3000)) return false;
+    engine.request(QStringLiteral("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"), 10);
+    const bool ok = waitUntil([&]() { return !failure.isEmpty(); }, 7000) &&
+                    failure.contains(QStringLiteral("did not answer")) && !engine.running() && !moved;
+    if (!ok) std::fputs("FAIL: no engine answer did not terminate the search\n", stderr);
+    return ok;
 }
 
 // 4. The peer takes back its last move while the engine is thinking and the
@@ -697,6 +974,516 @@ bool runDisconnectDuringPauseCase(const QString &enginePath)
     return ok;
 }
 
+// Closing the window mid-game asks "Disconnect?" like the button. No keeps
+// the window and the session open; Yes closes it and sends BYE.
+bool runCloseConfirmCase(const QString &enginePath)
+{
+    setFakeEngineMode("5000", QString(), false, QString());
+    storeEnginePreferences(enginePath);
+    EngineGame game;
+    if (!startEngineGame(game, "close confirm")) {
+        return false;
+    }
+    QTimer::singleShot(300, &answerActiveQuestionNo);
+    const bool keptOpen = !game.window->testCloseWindow();
+    pump(200);
+    game.received.append(game.peer->readAll());
+    const bool noBye = !game.received.contains("BYE") && game.window->testSessionReady();
+    QTimer::singleShot(300, []() {
+        if (QMessageBox *box = activeQuestion()) box->button(QMessageBox::Yes)->click();
+    });
+    const bool closed = game.window->testCloseWindow();
+    const bool bye = game.waitForLine(QByteArrayLiteral("BYE\n"), 2000);
+    game.finish();
+    const bool ok = keptOpen && noBye && closed && bye;
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: close confirm: keptOpen=%d noBye=%d closed=%d bye=%d\n%s\n",
+                     keptOpen ? 1 : 0, noBye ? 1 : 0, closed ? 1 : 0, bye ? 1 : 0,
+                     game.received.constData());
+    }
+    return ok;
+}
+
+QByteArray fileBytes(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// `/save name` asks before replacing an existing file: No keeps it, Yes
+// replaces it. A bare `/save` takes the first free slot like the Save button,
+// and the slot name carries the local time, not UTC.
+bool runSaveOverwriteCase(const QString &enginePath, const QTemporaryDir &dir)
+{
+    setFakeEngineMode("100", QString(), false, QString());
+    storeEnginePreferences(enginePath);
+    EngineGame game;
+    if (!startEngineGame(game, "save overwrite")) {
+        return false;
+    }
+    CompactRulesState committed = {};
+    if (!game.waitForLine(QByteArrayLiteral("MOVE 1 e2e4\n"), 3000) ||
+        !game.send(QByteArrayLiteral("ACK 1\n")) ||
+        !waitUntil([&]() {
+            return netchesszx_rules_save(&committed, sizeof(committed)) == NETCHESSZX_OK &&
+                   committed.side == NETCHESSZX_RULE_BLACK;
+        }, 2000)) {
+        std::fputs("FAIL: save overwrite: first move did not commit\n", stderr);
+        game.finish();
+        return false;
+    }
+    // The peer names itself after the start: INFO takes the name late.
+    game.send(QByteArrayLiteral("MNAME PEPE\n"));
+    // Saving needs the pieces to have finished animating in.
+    int probe = 0;
+    const bool canSave = waitUntil([&game, &dir, &probe]() {
+        return game.window->testWriteSaveFilePath(
+            dir.filePath(QStringLiteral("probe%1.stj").arg(++probe)));
+    }, 3000);
+    const QString path = dir.filePath(QStringLiteral("overwrite.stj"));
+    QFile sentinel(path);
+    if (!canSave || !sentinel.open(QIODevice::WriteOnly) || sentinel.write("sentinel") != 8) {
+        std::fputs("FAIL: save overwrite: could not prepare the existing save\n", stderr);
+        game.finish();
+        return false;
+    }
+    sentinel.close();
+    QTimer::singleShot(300, &answerActiveQuestionNo);
+    const bool refused = !game.window->testWriteSaveFilePath(path);
+    const bool intact = fileBytes(path) == QByteArrayLiteral("sentinel");
+    QTimer::singleShot(300, []() {
+        if (QMessageBox *box = activeQuestion()) box->button(QMessageBox::Yes)->click();
+    });
+    netchesszx_save_state_t savedState = {};
+    netchesszx_stj_info_t savedInfo = {};
+    const bool replaced =
+        game.window->testWriteSaveFilePath(path) &&
+        SaveGameStore::read(path, &savedState, &savedInfo);
+    // STJ2 INFO: players by colour, link, start stamp, game still running.
+    const bool infoSaved =
+        std::strcmp(savedInfo.white, "STOCKFISH") == 0 &&
+        std::strcmp(savedInfo.black, "PEPE") == 0 &&
+        savedInfo.link == NETCHESSZX_STJ_LINK_DIRECT && savedInfo.date != 0u &&
+        savedInfo.result == NETCHESSZX_STJ_RESULT_NONE &&
+        savedInfo.reason == NETCHESSZX_STJ_REASON_NONE && savedInfo.notes == 0u;
+
+    QTemporaryDir slotDir; // not `slots`: Qt defines it as a keyword macro
+    game.window->testSetSavesDirectory(slotDir.path());
+    game.window->testSubmitChat(QStringLiteral("/save"));
+    const QStringList files =
+        QDir(slotDir.path()).entryList({QStringLiteral("*.stj")}, QDir::Files);
+    const QVector<SaveSlotEntry> scanned = SaveGameStore::scanSlots(slotDir.path());
+    const bool slotSaved =
+        slotDir.isValid() && files.size() == 1 && scanned[0].used &&
+        std::llabs(scanned[0].when.secsTo(QDateTime::currentDateTime())) < 120;
+    game.window->testSetSavesDirectory(QString());
+
+    bool disconnectedDuringQuestion = false;
+    QTimer::singleShot(0, [&]() {
+        if (QMessageBox *box = activeQuestion()) {
+            game.peer->abort();
+            disconnectedDuringQuestion = waitUntil([&]() {
+                return !game.window->testSessionReady();
+            }, 2000);
+            box->button(QMessageBox::Yes)->click();
+        }
+    });
+    netchesszx_save_state_t savedAfterDisconnect = {};
+    const bool snapshotPreserved = game.window->testWriteSaveFilePath(path) &&
+        disconnectedDuringQuestion && SaveGameStore::read(path, &savedAfterDisconnect) &&
+        savedAfterDisconnect.ply == 1 && savedAfterDisconnect.side == NETCHESSZX_SAVE_SIDE_BLACK &&
+        (savedAfterDisconnect.flags & NETCHESSZX_SAVE_FLAG_ACTIVE) != 0u &&
+        savedAfterDisconnect.cells[36] == 'P' && savedAfterDisconnect.cells[52] == '.';
+    game.finish();
+    const bool ok = canSave && refused && intact && replaced && infoSaved && slotSaved &&
+                    snapshotPreserved;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: save overwrite: canSave=%d refused=%d intact=%d replaced=%d "
+                     "info=%d (%s/%s link %d date %d result %d) slotSaved=%d files=%d "
+                     "snapshotPreserved=%d\n",
+                     canSave ? 1 : 0, refused ? 1 : 0, intact ? 1 : 0, replaced ? 1 : 0,
+                     infoSaved ? 1 : 0, savedInfo.white, savedInfo.black,
+                     static_cast<int>(savedInfo.link), static_cast<int>(savedInfo.date),
+                     static_cast<int>(savedInfo.result), slotSaved ? 1 : 0,
+                     static_cast<int>(files.size()), snapshotPreserved ? 1 : 0);
+    }
+    return ok;
+}
+
+// The engine name probe never blocks: it returns at once, reports the name
+// later, gives up with an empty name when the engine never answers (killed at
+// 5 s) or never starts, calls back exactly once, and never calls back once its
+// context widget is gone (the Preferences dialog closed mid-probe).
+bool runAsyncProbeCase(const QString &enginePath)
+{
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "1500");
+    QObject context;
+    int calls = 0;
+    QString name;
+    QElapsedTimer t;
+    t.start();
+    EnginePlayer::probeNameAsync(enginePath, &context, [&](const QString &n) {
+        ++calls;
+        name = n;
+    });
+    const bool returnedAtOnce = t.elapsed() < 500;
+    const bool named =
+        waitUntil([&] { return calls == 1; }, 5000) && name == QStringLiteral("Stockfish Fake");
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "8000"); // never answers in time
+    calls = 0;
+    name = QStringLiteral("x");
+    EnginePlayer::probeNameAsync(enginePath, &context, [&](const QString &n) {
+        ++calls;
+        name = n;
+    });
+    const bool timedOut = waitUntil([&] { return calls == 1; }, 7000) && name.isEmpty();
+    calls = 0;
+    EnginePlayer::probeNameAsync(QStringLiteral("missing-engine-binary"), &context,
+                                 [&](const QString &n) {
+        ++calls;
+        name = n;
+    });
+    const bool missing = waitUntil([&] { return calls == 1; }, 2000) && name.isEmpty();
+    pump(300);
+    const bool once = calls == 1;
+    // A QWidget context destroyed mid-probe, as when PreferencesDialog closes.
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "8000");
+    calls = 0;
+    auto *w = new QWidget;
+    EnginePlayer::probeNameAsync(enginePath, w, [&](const QString &n) {
+        ++calls;
+        name = n;
+    });
+    pump(200);
+    delete w;
+    pump(5500); // past the 5 s kill
+    const bool silentAfterDestroy = calls == 0;
+    qunsetenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS");
+    const bool ok = returnedAtOnce && named && timedOut && missing && once && silentAfterDestroy;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: async probe: returnedAtOnce=%d named=%d timedOut=%d missing=%d "
+                     "once=%d silentAfterDestroy=%d\n",
+                     returnedAtOnce ? 1 : 0, named ? 1 : 0, timedOut ? 1 : 0, missing ? 1 : 0,
+                     once ? 1 : 0, silentAfterDestroy ? 1 : 0);
+    }
+    return ok;
+}
+
+bool runPreferencesProbeAcceptanceCase(const QString &enginePath)
+{
+    QTemporaryDir candidateDir;
+    const QString candidate = candidateDir.filePath(QFileInfo(enginePath).fileName());
+    if (!candidateDir.isValid() || !QFile::copy(enginePath, candidate) ||
+        !QFile::setPermissions(candidate, QFileInfo(enginePath).permissions())) return false;
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "1500");
+    ClientPreferences prefs;
+    prefs.enginePath = enginePath;
+    bool informational = false;
+    {
+        PreferencesDialog dialog(prefs, false);
+        dialog.show();
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+        const bool enabled = buttons->button(QDialogButtonBox::Ok)->isEnabled();
+        dialog.accept();
+        informational = enabled && dialog.result() == QDialog::Accepted && !dialog.isVisible();
+    }
+
+    qunsetenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS");
+    PreferencesDialog dialog(prefs, false);
+    dialog.show();
+    auto *buttons = dialog.findChild<QDialogButtonBox *>();
+    QPushButton *okButton = buttons->button(QDialogButtonBox::Ok);
+    QPushButton *locate = nullptr;
+    for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Locate existing...")) locate = button;
+    }
+    const bool ready = locate && waitUntil([&]() { return locate->isEnabled(); }, 4000);
+    const bool nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    qputenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS", "1500");
+    bool selected = false;
+    if (ready) {
+        QTimer::singleShot(0, [&]() {
+            auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!picker) return;
+            picker->selectFile(candidate);
+            selected = QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+        });
+        locate->click();
+    }
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled);
+    const bool disabled = !okButton->isEnabled();
+    dialog.accept();
+    const bool stayedOpen = dialog.isVisible();
+    const bool checked = waitUntil([&]() { return okButton->isEnabled(); }, 4000);
+    dialog.accept();
+    const bool accepted = dialog.result() == QDialog::Accepted && !dialog.isVisible() &&
+                          dialog.preferences().enginePath == candidate;
+    qunsetenv("SHATRANJ_FAKE_UCI_ID_DELAY_MS");
+    const bool ok = informational && ready && selected && disabled && stayedOpen && checked && accepted;
+    if (!ok) std::fprintf(stderr,
+                         "FAIL: Preferences probe: informational=%d ready=%d selected=%d "
+                         "disabled=%d stayedOpen=%d checked=%d accepted=%d\n",
+                         informational, ready, selected, disabled, stayedOpen, checked, accepted);
+    return ok;
+}
+
+// Installation actions survive Cancel. Follow a replaced managed engine,
+// clear an uninstalled one, and keep an external path or a cancelled first install.
+bool runPreferencesCancelCase(const QString &enginePath)
+{
+    setFakeEngineMode("0", QString(), false, QString());
+    QTemporaryDir unique;
+    if (!unique.isValid()) return false;
+    const QString appName = QCoreApplication::applicationName();
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    QCoreApplication::setApplicationName(QStringLiteral("ShatranjEngineCancel-") +
+                                        QFileInfo(unique.path()).fileName());
+    QStandardPaths::setTestModeEnabled(true);
+    const QString profile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QString root = profile + QStringLiteral("/engines");
+    const bool fresh = !QFileInfo::exists(profile);
+    const bool ok = fresh && [&]() {
+        const auto makeEngine = [&](const QString &folder) {
+            const QString dir = root + QLatin1Char('/') + folder;
+            const QString path = dir + QStringLiteral("/stockfish.exe");
+            return QDir().mkpath(dir) && QFile::copy(enginePath, path) &&
+                   QFile::setPermissions(path, QFileInfo(enginePath).permissions());
+        };
+        const auto replaceManaged = [&](const QString &tag) {
+            return makeEngine(QStringLiteral("unpack")) &&
+                   StockfishRelease::adoptUnpacked(root, root + QStringLiteral("/unpack"), tag);
+        };
+        const auto cancelAfter = [&](const std::function<bool()> &change) {
+            QToolButton *settingsButton = nullptr;
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                for (QToolButton *button : widget->findChildren<QToolButton *>()) {
+                    if (button->accessibleName() == QStringLiteral("Preferences")) {
+                        settingsButton = button;
+                    }
+                }
+            }
+            if (!settingsButton) return false;
+            bool changed = false;
+            bool closed = false;
+            QTimer answer;
+            QObject::connect(&answer, &QTimer::timeout, [&]() {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                answer.stop();
+                // Let the name probe exit before replacing its executable on Windows.
+                const bool ready = waitUntil([&]() {
+                    for (QPushButton *button : dialog->findChildren<QPushButton *>()) {
+                        if ((button->text() == QStringLiteral("Update to latest") ||
+                             button->text() == QStringLiteral("Install latest")) &&
+                            button->isEnabled()) return true;
+                    }
+                    return false;
+                }, 3000);
+                changed = ready && change();
+                dialog->reject();
+                closed = true;
+            });
+            answer.start(10);
+            settingsButton->click();
+            return waitUntil([&] { return closed; }, 5000) && changed;
+        };
+        const auto runCase = [&](const QString &path, bool plays,
+                                 const std::function<bool()> &change,
+                                 const QString &expected, bool shown, bool expectedPlays) {
+            ClientPreferences before;
+            before.enginePath = path;
+            before.engineShown = !path.isEmpty();
+            before.enginePlays = plays;
+            QSettings settings;
+            before.save(settings);
+            MainWindow window;
+            const bool cancelled = cancelAfter(change);
+            const ClientPreferences after = ClientPreferences::load(settings);
+            return cancelled && after.enginePath == expected &&
+                   after.engineShown == shown && after.enginePlays == expectedPlays;
+        };
+        if (!makeEngine(QStringLiteral("sf_old"))) return false;
+        const QString old = root + QStringLiteral("/sf_old/stockfish.exe");
+        const QString updated = root + QStringLiteral("/sf_new/stockfish.exe");
+        const bool update = runCase(old, true, [&]() {
+            return replaceManaged(QStringLiteral("sf_new"));
+        }, updated, true, true);
+        const bool uninstall = runCase(updated, true, [&]() {
+            return EngineInstaller::uninstall();
+        }, QString(), false, false);
+        const bool firstInstall = runCase(QString(), false, [&]() {
+            return replaceManaged(QStringLiteral("sf_first"));
+        }, QString(), false, false);
+        const bool external = runCase(enginePath, true, [&]() {
+            return replaceManaged(QStringLiteral("sf_other"));
+        }, enginePath, true, true);
+        if (!update || !uninstall || !firstInstall || !external) {
+            std::fprintf(stderr,
+                         "FAIL: cancel engine preferences: update=%d uninstall=%d first=%d external=%d\n",
+                         update, uninstall, firstInstall, external);
+        }
+        return update && uninstall && firstInstall && external;
+    }();
+    if (fresh) {
+        QSettings().clear();
+        QDir(profile).removeRecursively();
+    }
+    QCoreApplication::setApplicationName(appName);
+    QStandardPaths::setTestModeEnabled(testMode);
+    return ok;
+}
+
+bool runEngineInstallerHardeningCase()
+{
+    QTemporaryDir unique;
+    if (!unique.isValid()) return false;
+    const QString appName = QCoreApplication::applicationName();
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    QCoreApplication::setApplicationName(QStringLiteral("ShatranjInstallerHardening-") +
+                                        QFileInfo(unique.path()).fileName());
+    QStandardPaths::setTestModeEnabled(true);
+
+    const bool ok = [&]() {
+        QTcpServer server;
+        if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+
+        QByteArray nextResponse;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *client = server.nextPendingConnection()) {
+                QObject::connect(client, &QTcpSocket::readyRead, client, [client, &nextResponse]() {
+                    if (client->readAll().contains("\r\n\r\n") || client->bytesAvailable() == 0) {
+                        client->write(nextResponse);
+                        client->flush();
+                        client->disconnectFromHost();
+                    }
+                });
+                QObject::connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
+            }
+        });
+
+        const QUrl localUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(server.serverPort()));
+
+        const auto runLatest = [&](const QUrl &url, const QByteArray &response,
+                                   bool &found, QString &error, StockfishAsset &foundAsset) {
+            nextResponse = response;
+            found = false;
+            error.clear();
+            foundAsset = {};
+            EngineInstaller installer;
+            installer.setLatestUrlForTest(url);
+            bool done = false;
+            installer.onReleaseFound = [&](const StockfishAsset &a) {
+                found = true;
+                foundAsset = a;
+                done = true;
+            };
+            installer.onFailed = [&](const QString &err) {
+                error = err;
+                done = true;
+            };
+            installer.checkLatest();
+            return waitUntil([&]() { return done; }, 10000);
+        };
+
+        bool found = false;
+        QString error;
+        StockfishAsset asset;
+
+        // HTTP 500 must fail instead of falling back to pickPinned().
+        if (!runLatest(localUrl,
+                       "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                       found, error, asset) ||
+            found || error.isEmpty()) {
+            std::fputs("FAIL: HTTP 500 fell back to pinned or did not fail\n", stderr);
+            return false;
+        }
+
+        // Connection refused (offline/network error) must fail instead of pickPinned().
+        QTcpServer closedPicker;
+        if (!closedPicker.listen(QHostAddress::LocalHost, 0)) return false;
+        const quint16 closedPort = closedPicker.serverPort();
+        closedPicker.close();
+        if (!runLatest(QUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(closedPort)),
+                       QByteArray(), found, error, asset)) {
+            std::fputs("FAIL: network error checkLatest timed out\n", stderr);
+            return false;
+        }
+        if (found || error.isEmpty()) {
+            std::fputs("FAIL: network error fell back to pinned\n", stderr);
+            return false;
+        }
+
+        // HTTP 403 and 429 (rate limit) fall back to pickPinned().
+        for (const QByteArray &resp : {
+                 QByteArray("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                 QByteArray("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")}) {
+            if (!runLatest(localUrl, resp, found, error, asset) || !found || !error.isEmpty() ||
+                asset.tag.isEmpty()) {
+                std::fputs("FAIL: rate-limit HTTP 403/429 did not fall back to pinned\n", stderr);
+                return false;
+            }
+        }
+
+        // Unsafe redirect target must be blocked.
+        if (!runLatest(localUrl,
+                       "HTTP/1.1 302 Found\r\nLocation: https://evil.example/latest.json\r\n"
+                       "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                       found, error, asset) ||
+            found || error.isEmpty()) {
+            std::fputs("FAIL: unsafe redirect was not blocked\n", stderr);
+            return false;
+        }
+
+        // Release JSON > 2 MiB must fail.
+        const QByteArray oversizedBody(2 * 1024 * 1024 + 64, ' ');
+        const QByteArray oversizedResp =
+            "HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(oversizedBody.size()) +
+            "\r\nConnection: close\r\n\r\n" + oversizedBody;
+        if (!runLatest(localUrl, oversizedResp, found, error, asset) || found || error.isEmpty()) {
+            std::fputs("FAIL: >2 MiB release JSON was not rejected\n", stderr);
+            return false;
+        }
+
+        // Untrusted asset host and oversized asset size are rejected locally in install().
+        for (const StockfishAsset &bad : {
+                 StockfishAsset{QStringLiteral("sf_19"), QStringLiteral("stockfish.zip"),
+                                QUrl(QStringLiteral("https://evil.example/stockfish.zip")),
+                                QByteArray(64, 'a'), 1024},
+                 StockfishAsset{QStringLiteral("sf_19"), QStringLiteral("stockfish.zip"),
+                                QUrl(QStringLiteral("https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish.zip")),
+                                QByteArray(64, 'a'), 256LL * 1024 * 1024 + 1}}) {
+            EngineInstaller installer;
+            bool failed = false;
+            installer.onFailed = [&](const QString &) { failed = true; };
+            installer.install(bad);
+            if (!failed) {
+                std::fputs("FAIL: install() accepted invalid host or oversized asset\n", stderr);
+                return false;
+            }
+        }
+
+        // Deleting EngineInstaller mid-request must cancel cleanly without crashing.
+        {
+            nextResponse.clear();
+            auto installer = std::make_unique<EngineInstaller>();
+            installer->setLatestUrlForTest(localUrl);
+            installer->checkLatest();
+            pump(20);
+            installer.reset();
+            pump(20);
+        }
+        return true;
+    }();
+
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
+    QCoreApplication::setApplicationName(appName);
+    QStandardPaths::setTestModeEnabled(testMode);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -718,10 +1505,18 @@ int main(int argc, char *argv[])
         std::fputs("FAIL: temporary directory\n", stderr);
         return 1;
     }
+    if (qEnvironmentVariableIntValue("SHATRANJ_TEST_REAL_STOCKFISH") == 1) {
+        return runRealStockfishInstall(dir) ? 0 : 1;
+    }
 
     bool ok = runPromptDropCase(enginePath);
     ok = runEngineLossRestartCase(enginePath, dir) && ok;
     ok = runEngineLossGiveUpCase(enginePath, dir) && ok;
+    ok = runBadEngineAnswerCase(enginePath, dir, QByteArray("0000")) && ok;
+    ok = runBadEngineAnswerCase(enginePath, dir, QByteArray("e2e5")) && ok;
+    ok = runEngineSearchTimeoutCase(enginePath) && ok;
+    ok = runEngineStartupCase(enginePath) && ok;
+    ok = runWindowEngineStartupCase(enginePath) && ok;
     ok = runPeerTakebackWhileThinkingCase(enginePath, false) && ok;
     ok = runPeerTakebackWhileThinkingCase(enginePath, true) && ok;
     ok = runPeerRejectsEngineMoveCase(enginePath) && ok;
@@ -731,6 +1526,12 @@ int main(int argc, char *argv[])
     ok = runPausedMoveCase(enginePath) && ok;
     ok = runTakebackDuringPauseCase(enginePath) && ok;
     ok = runDisconnectDuringPauseCase(enginePath) && ok;
+    ok = runCloseConfirmCase(enginePath) && ok;
+    ok = runSaveOverwriteCase(enginePath, dir) && ok;
+    ok = runAsyncProbeCase(enginePath) && ok;
+    ok = runPreferencesProbeAcceptanceCase(enginePath) && ok;
+    ok = runPreferencesCancelCase(enginePath) && ok;
+    ok = runEngineInstallerHardeningCase() && ok;
     clearEnginePreferences();
     if (!ok) {
         return 1;

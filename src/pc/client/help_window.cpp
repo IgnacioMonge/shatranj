@@ -5,13 +5,12 @@
 #include "ui_theme.h"
 
 #include <QAbstractTextDocumentLayout>
-#include <QButtonGroup>
+#include <QComboBox>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QLocale>
-#include <QRadioButton>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTextBlock>
@@ -134,17 +133,15 @@ HelpWindow::HelpWindow(QWidget *parent)
     banner->setFocusPolicy(Qt::NoFocus);
     banner->setAccessibleName(QStringLiteral("Shatranj"));
 
-    spanish_ = new QRadioButton(QStringLiteral("ES"), this);
-    english_ = new QRadioButton(QStringLiteral("EN"), this);
-    spanish_->setToolTip(QStringLiteral("Español"));
-    english_->setToolTip(QStringLiteral("English"));
-    spanish_->setAccessibleName(QStringLiteral("Español"));
-    english_->setAccessibleName(QStringLiteral("English"));
-    auto *languages = new QButtonGroup(this);
-    languages->addButton(spanish_);
-    languages->addButton(english_);
-    connect(spanish_, &QRadioButton::clicked, this, [this]() { loadLanguage("es"); });
-    connect(english_, &QRadioButton::clicked, this, [this]() { loadLanguage("en"); });
+    language_ = new QComboBox(this);
+    language_->setObjectName(QStringLiteral("helpLanguage"));
+    language_->setAccessibleName(QStringLiteral("Manual language"));
+    language_->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    language_->addItem(QStringLiteral("Espa\u00f1ol"), QStringLiteral("es"));
+    language_->addItem(QStringLiteral("Fran\u00e7ais"), QStringLiteral("fr"));
+    language_->addItem(QStringLiteral("Deutsch"), QStringLiteral("de"));
+    language_->addItem(QStringLiteral("\u7b80\u4f53\u4e2d\u6587"), QStringLiteral("zh-CN"));
+    language_->addItem(QStringLiteral("\u65e5\u672c\u8a9e"), QStringLiteral("ja"));
 
     auto *card = new QWidget(this);
     card->setObjectName(QStringLiteral("helpCard"));
@@ -156,8 +153,7 @@ HelpWindow::HelpWindow(QWidget *parent)
     top->setSpacing(10);
     top->addWidget(caption(QStringLiteral("Manual"), card));
     top->addStretch(1);
-    top->addWidget(spanish_);
-    top->addWidget(english_);
+    top->addWidget(language_);
     cardLayout->addLayout(top);
 
     index_ = new QListWidget(card);
@@ -189,9 +185,15 @@ HelpWindow::HelpWindow(QWidget *parent)
     layout->addWidget(banner);
     layout->addWidget(card, 1);
 
-    const bool spanish = QLocale::system().language() == QLocale::Spanish;
-    (spanish ? spanish_ : english_)->setChecked(true);
-    loadLanguage(spanish ? QStringLiteral("es") : QStringLiteral("en"));
+    QString language = QLocale::system().name().section(QLatin1Char('_'), 0, 0);
+    if (language == QStringLiteral("zh")) {
+        language = QStringLiteral("zh-CN");
+    }
+    const int selected = language_->findData(language);
+    language_->setCurrentIndex(selected >= 0 ? selected : 0);
+    loadLanguage(language_->currentData().toString());
+    connect(language_, &QComboBox::currentIndexChanged, this,
+            [this]() { loadLanguage(language_->currentData().toString()); });
 }
 
 void HelpWindow::loadLanguage(const QString &language)

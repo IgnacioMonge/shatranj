@@ -33,6 +33,10 @@ void netchesszx_session_configure(uint8_t role,
                                   uint8_t transport,
                                   uint8_t host_color);
 const char *netchesszx_session_start_text(void);
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+const char *netchesszx_session_direct_role_line(const char *prefix,
+                                                uint8_t host_is_white);
+#endif
 
 #define netchesszx_session_is_host() \
     (netchesszx_session_role == NETCHESSZX_SESSION_ROLE_HOST)

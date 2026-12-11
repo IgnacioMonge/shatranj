@@ -100,65 +100,12 @@ static void test_peer_matches(void)
           "seat marker matches local current");
     check(netchesszx_session_mqtt_side_relation("O X 77", 'O') == 0u,
           "bad side relation rejected");
-    check(!netchesszx_session_mqtt_payload_is_foreign_host("H B 77"),
-          "same host session not foreign");
-    check(netchesszx_session_mqtt_payload_is_foreign_host("H B 78"),
-          "foreign host session");
-    check(netchesszx_session_mqtt_payload_marks_peer_ready("J 77", 1u),
-          "join marks peer ready");
-    check(!netchesszx_session_mqtt_payload_marks_peer_ready("J 77", 0u),
-          "join does not mark peer ready for guest classifier");
-    check(!netchesszx_session_mqtt_payload_marks_peer_ready("J 78", 1u),
-          "stale join session ignored");
-    check(!netchesszx_session_mqtt_payload_marks_peer_ready("J 77 DEVICE", 1u),
-          "legacy join token ignored");
-}
-
-static void test_apply_host_color(void)
-{
-    uint8_t color_changed = 0u;
-    uint8_t new_live_session = 0u;
-    uint8_t rc;
-
-    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
-                                 NETCHESSZX_TRANSPORT_MQTT,
-                                 NETCHESSZX_COLOR_BLACK);
-    netchesszx_mqtt_session_id = 0u;
-    rc = netchesszx_session_mqtt_apply_host_color("H B 123",
-                                                  0u,
-                                                  &color_changed,
-                                                  &new_live_session);
-    check(rc == 1u, "apply host color returns ready");
-    check(netchesszx_mqtt_session_id == 123u, "apply session id");
-    check(netchesszx_local_color == NETCHESSZX_COLOR_WHITE,
-          "apply local white when host black");
-    check(!color_changed, "same local color unchanged");
-    check(!new_live_session, "first session not replacement");
-
-    rc = netchesszx_session_mqtt_apply_host_color("H W 124",
-                                                  0u,
-                                                  &color_changed,
-                                                  &new_live_session);
-    check(rc == 2u, "new live session not previously ready");
-    check(color_changed, "new live color changed");
-    check(new_live_session, "new live session flagged");
-    check(netchesszx_local_color == NETCHESSZX_COLOR_BLACK,
-          "apply local black when host white");
-
-    rc = netchesszx_session_mqtt_apply_host_color("H B 125",
-                                                  1u,
-                                                  &color_changed,
-                                                  &new_live_session);
-    check(rc == 0u, "reject different host while game active");
-    check(netchesszx_mqtt_session_id == 124u,
-          "active game keeps current session id");
 }
 
 int main(void)
 {
     test_parse_host_join();
     test_peer_matches();
-    test_apply_host_color();
     puts("session mqtt tests ok");
     return 0;
 }

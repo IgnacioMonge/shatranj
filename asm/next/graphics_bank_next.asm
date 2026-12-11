@@ -1,39 +1,18 @@
 SECTION code_user
 
-; Next-only graphics services run from resident memory. The wrapper enters
-; under DI; bundle reads temporarily use slot 0 and restore its exact previous
-; mapping before returning here.
-
-IFNDEF NETCHESSZX_NEXT_EXTENSION
-PUBLIC next_graphics_bank_init
-PUBLIC next_graphics_bank_set
-PUBLIC next_graphics_bank_about
-ENDIF
-
-EXTERN _spectrum_next_sprites_hide_all
-EXTERN asset_load_size
-EXTERN asset_set_index
-EXTERN next_copy_bundle
-EXTERN nextreg_read
+; The resident wrapper maps page 32 into slot 1 under DI. Bundle reads
+; temporarily map slot 0, leaving this code and the asset buffers accessible.
 
 INCLUDE "asm/next/extension_bank_layout.asm"
 
-IFNDEF NETCHESSZX_NEXT_EXTENSION
 next_graphics_bank_init:
-    jp ngb_init
-next_graphics_bank_set:
-    jp ngb_set
-next_graphics_bank_about:
-    jp ngb_about
-ENDIF
-
-ngb_init:
+    call ngb_header_init
     call ngb_sprite_system_init
     call ngb_sprite_upload_set_current
     jp ngb_sprite_upload_common
 
 ; asset_set_index was normalized and stored by the resident ABI wrapper.
-ngb_set:
+next_graphics_bank_set:
     ld a, (asset_set_index)
     add a, a
     ld e, a
@@ -63,10 +42,17 @@ ngb_piece_set_offsets:
     DW asset_load_size
     DW asset_load_size + piece_sprite_set_size
 
-ngb_about:
+next_graphics_bank_about:
     push ix
     push iy
-    call _spectrum_next_sprites_hide_all
+    call ngb_hide_sprites_resident
+    ; ABOUT uses the original 256x192 Layer 2 surface.
+    DEFB 0xed, 0x91, 0x70, 0
+    DEFB 0xed, 0x91, 0x1c, 1
+    DEFB 0xed, 0x91, 0x18, 0
+    DEFB 0xed, 0x91, 0x18, 255
+    DEFB 0xed, 0x91, 0x18, 0
+    DEFB 0xed, 0x91, 0x18, 191
     ld hl, next_about_pal_offset
     ld de, next_palette_stage
     ld bc, 512
@@ -105,7 +91,54 @@ ngb_sprite_system_init:
     call nextreg_read
     or 0x01
     DEFB 0xed, 0x92, nextreg_sprite_layer_system
-    jp _spectrum_next_sprites_hide_all
+    jp ngb_hide_sprites_resident
+
+; Copy the header to bank 7 through the existing 512-byte staging area.
+; Slot 0 is restored before each bundle read can service the UART.
+ngb_header_init:
+    ld hl, next_header_bundle_offset
+    ld de, 0
+    ld b, next_header_size / 512
+ngb_header_chunk:
+    push bc
+    push hl
+    push de
+    ld de, next_palette_stage
+    ld bc, 512
+    call next_copy_bundle
+    ld a, 0x50
+    call nextreg_read
+    DEFB 0xed, 0x91, 0x50, 14
+    pop de
+    ld hl, next_palette_stage
+    ld bc, 512
+    ldir
+    DEFB 0xed, 0x92, 0x50
+    pop hl
+    inc h
+    inc h
+    pop bc
+    djnz ngb_header_chunk
+
+    DEFB 0xed, 0x91, nextreg_palette_control, 0x30
+    DEFB 0xed, 0x91, nextreg_palette_index, 0
+    ld hl, next_palette_stage + next_header_palette_offset - (next_header_size - 512)
+    ld d, 13
+    call ngb_palette_upload_pairs
+    DEFB 0xed, 0x91, 0x6e, 0x80 + next_header_map_offset / 256
+    DEFB 0xed, 0x91, 0x6f, 0x80
+    DEFB 0xed, 0x91, 0x6c, 0
+    DEFB 0xed, 0x91, 0x4c, 0
+    DEFB 0xed, 0x91, 0x2f, 0
+    DEFB 0xed, 0x91, 0x30, 0
+    DEFB 0xed, 0x91, 0x31, 0
+    DEFB 0xed, 0x91, 0x1c, 8
+    DEFB 0xed, 0x91, 0x1b, 16
+    DEFB 0xed, 0x91, 0x1b, 143
+    DEFB 0xed, 0x91, 0x1b, 32
+    DEFB 0xed, 0x91, 0x1b, 47
+    DEFB 0xed, 0x91, 0x6b, 0xe1
+    ret
 
 ngb_palette_upload_pairs:
     ld bc, nextreg_select

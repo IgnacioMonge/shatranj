@@ -52,7 +52,18 @@ next_ext_clear_text_row               EQU next_extension_org + 135
 next_ext_draw_text64_line_attr        EQU next_extension_org + 138
 next_ext_draw_char64_at_tmp           EQU next_extension_org + 141
 next_ext_draw_input_cursor            EQU next_extension_org + 144
-next_extension_table_size             EQU 147
+next_ext_graphics_init                EQU next_extension_org + 147
+next_ext_graphics_set                 EQU next_extension_org + 150
+next_ext_graphics_about               EQU next_extension_org + 153
+next_ext_render_move_at               EQU next_extension_org + 156
+next_ext_render_moves                 EQU next_extension_org + 159
+next_ext_render_chat                  EQU next_extension_org + 162
+next_ext_render_chat_at               EQU next_extension_org + 165
+next_ext_render_input                 EQU next_extension_org + 168
+next_ext_render_input_cell            EQU next_extension_org + 171
+next_ext_render_moves_scroll          EQU next_extension_org + 174
+next_ext_render_chat_scroll           EQU next_extension_org + 177
+next_extension_table_size             EQU 180
 
 asset_load_addr                       EQU 0x3500
 asset_piece_offset                    EQU 889
@@ -60,6 +71,7 @@ piece_sprite_set_size                 EQU 384
 next_sprite_stage                     EQU 0x3B78
 next_overlay_scratch                  EQU 0x3C78
 next_palette_stage                    EQU 0x3D18
+next_3d_cache                         EQU 0x3F67
 
 next_bundle_dat_offset                EQU 8192
 next_sprite_offset                    EQU 16384
@@ -90,3 +102,7 @@ nextreg_layer2_bank                   EQU 0x12
 next_sprite_palette_size              EQU 160
 next_ula_standard_palette_size        EQU 116
 next_sprite_pal_offset                EQU 32768
+next_header_bundle_offset             EQU 34304
+next_header_map_offset                EQU 0x0600
+next_header_palette_offset            EQU 0x07e0
+next_header_size                      EQU 0x0800

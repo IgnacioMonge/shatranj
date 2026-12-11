@@ -11,6 +11,7 @@ MQTT_STREAM_MAX = 223
 MQTT_PACKET_MAX = 160
 NEXT_SPRITE_STAGE_BYTES = 256
 NEXT_PALETTE_STAGE_BYTES = 512
+HELP_BUF_SIZE = 384
 RULES_TMP_SIZE = 64
 MIN_SP_GAP = 512
 MIN_SP_GAP_WARN = 768
@@ -67,7 +68,16 @@ def active_text(path, defines):
     return "\n".join(lines)
 
 
-def parse_const(path, name, defines=frozenset()):
+def included_paths(path, text):
+    """ASM INCLUDEs of an active text, resolved from the repository root."""
+    for include in re.findall(r'^\s*INCLUDE\s+"([^"]+)"', text, re.M):
+        for base in Path(path).resolve().parents:
+            if (base / include).exists():
+                yield base / include
+                break
+
+
+def parse_const(path, name, defines=frozenset(), depth=0):
     text = active_text(path, defines)
     matches = re.findall(
         r"^(?:#define\s+)?%s\s+(?:EQU\s+)?(?:0x([0-9A-Fa-f]+)|([0-9]+))u?"
@@ -75,6 +85,16 @@ def parse_const(path, name, defines=frozenset()):
         text,
         re.M,
     )
+    # "name EQU ALIAS": resolve ALIAS in this file or one of its INCLUDEs
+    # (asm/app/overlay_layout.inc owns OVL_CONTEXT and OVL_SCRATCH).
+    alias = re.findall(r"^%s\s+EQU\s+([A-Za-z_]\w*)\s*(?:;.*)?$"
+                       % re.escape(name), text, re.M)
+    if not matches and len(alias) == 1 and depth < 4:
+        for source in [path, *included_paths(path, text)]:
+            try:
+                return parse_const(source, alias[0], defines, depth + 1)
+            except SystemExit:
+                pass
     if len(matches) != 1:
         raise SystemExit("[ERR] %s not found in %s" % (name, path))
     value = matches[0]
@@ -96,46 +116,79 @@ def classic_frame_clock_end(text, bss_end, defines=frozenset()):
     vector_page = parse_const(frame_clock_path, "frame_clock_vector_page", defines)
     vector_offset = parse_const(frame_clock_path, "frame_clock_vector_offset", defines)
     vector_pointer = parse_const(frame_clock_path, "frame_clock_vector_pointer", defines)
+    vector_table = parse_const(frame_clock_path, "frame_clock_vector_table", defines)
+    vector_fill = parse_const(frame_clock_path, "frame_clock_vector_fill", defines)
+    vector_jump = parse_const(frame_clock_path, "frame_clock_vector_jump", defines)
     vector_reservation = parse_symbol(text, "_spectrum_frame_clock_vector_reservation")
+    jump_symbol = parse_symbol(text, "_spectrum_frame_clock_vector_jump")
+    table_symbol = parse_symbol(text, "_spectrum_frame_clock_vector_table")
     vector_head = parse_symbol(text, "__bss_frame_clock_vector_head")
     vector_end = parse_symbol(text, "__bss_frame_clock_vector_tail")
     if vector_pointer != (vector_page << 8) | vector_offset:
         raise SystemExit("[ERR] Classic IM2 vector encoding mismatch")
+    if vector_table != vector_page << 8 or vector_pointer != vector_table + 0xff:
+        raise SystemExit("[ERR] Classic IM2 table must span the vector page")
+    # Every table byte is the fill, so any bus byte reaches the JP at fill*0x0101.
+    if (vector_fill != vector_page - 1 or vector_jump != vector_fill * 0x0101 or
+            vector_jump + 3 > vector_table):
+        raise SystemExit("[ERR] Classic IM2 trampoline must sit at (page-1)*0x0101 below the table")
     if 0x40 <= vector_page <= 0x7f:
         raise SystemExit("[ERR] Classic IM2 vector uses the ULA snow range")
-    if (vector_reservation != vector_pointer or vector_head != vector_pointer or
-            vector_end != vector_pointer + 2):
-        raise SystemExit("[ERR] Classic IM2 vector requires its fixed two-byte BSS section")
+    if 0x40 <= vector_fill <= 0x7f:
+        raise SystemExit("[ERR] Classic IM2 trampoline uses the ULA snow range")
+    if vector_head != vector_jump or jump_symbol != vector_jump:
+        raise SystemExit("[ERR] Classic IM2 trampoline requires its fixed BSS section head")
+    if table_symbol != vector_table:
+        raise SystemExit("[ERR] Classic IM2 table symbol does not match the vector page")
+    if vector_reservation != vector_pointer:
+        raise SystemExit("[ERR] Classic IM2 pointer reservation moved")
+    if vector_end != vector_table + 257:
+        raise SystemExit("[ERR] Classic IM2 table requires its fixed 257-byte BSS section")
     if bss_end > vector_head:
         raise SystemExit("[ERR] Classic resident BSS overlaps the fixed IM2 vector")
-    # The DIRECT receive slots sit right above the vector, below the stack.
+    # The high scratch sits right above the IM2 table, out of the stack's way:
+    # an optional boot-zeroed block, then the DIRECT receive slots.
     high_head = parse_optional_symbol(text, "__bss_high_scratch_head")
     if high_head is not None:
+        high_tail = parse_symbol(text, "__bss_high_scratch_tail")
         if high_head != vector_end:
-            raise SystemExit("[ERR] Classic high scratch must follow the IM2 vector")
+            raise SystemExit("[ERR] Classic high scratch must start right after the IM2 table")
+        if high_tail > 0x10000:
+            raise SystemExit("[ERR] Classic high scratch runs past 0xFFFF")
         # Their DEFS width must match the C bound that fills each slot.
         payload_max = parse_const(Path("src/spectrum/transport/link.h"),
                                   "SPECTRUM_LINK_PAYLOAD_MAX", defines)
         slots = [parse_symbol(text, name) for name in (
             "_direct_rx_payload", "_direct_rx_payload2",
             "_direct_rx_payload_end")]
-        if slots != [high_head + n * payload_max for n in range(3)]:
+        zero_end = parse_optional_symbol(text, "_classic_high_zero_end")
+        if slots[0] != (high_head if zero_end is None else zero_end):
+            raise SystemExit("[ERR] Classic high scratch: only the boot-zeroed "
+                             "block may precede the DIRECT slots")
+        if slots[1] == slots[0] + payload_max:
+            high_slots = slots
+        else:
+            # The boot capsule paints the banner once; the second slot then
+            # reuses the banner info and version texts in the loaded DAT.
+            screen = Path("asm/spectrum/screen.asm").read_text(encoding="utf-8")
+            offsets = dict(
+                (name, int(offset)) for name, offset in re.findall(
+                    r"(?m)^(\w+) EQU NETCHESSZX_ASSET_BASE \+ (\d+)$", screen))
+            dead = offsets["banner_info_top_msg"]
+            if (slots[1] != parse_symbol(text, "asset_load_addr") + dead or
+                    offsets["taboption_game_sub_labels"] - dead < payload_max):
+                raise SystemExit("[ERR] Classic second DIRECT slot must sit on "
+                                 "the dead DAT banner texts")
+            high_slots = [slots[0], slots[2]]
+        if high_slots != [slots[0] + n * payload_max
+                          for n in range(len(high_slots))]:
             raise SystemExit("[ERR] Classic DIRECT receive slots must hold "
                              "SPECTRUM_LINK_PAYLOAD_MAX (%d) bytes each"
                              % payload_max)
-        high_tail = parse_symbol(text, "__bss_high_scratch_tail")
         if high_tail != slots[-1]:
-            raise SystemExit("[ERR] Classic high scratch must contain only DIRECT slots")
-        name_max = parse_const(Path("src/common/protocol/platform_protocol.h"),
-                               "NETCHESS_PLAYER_NAME_MAX")
-        cache = parse_symbol(text, "_spectrum_moves_header_shown")
-        cache_end = parse_symbol(text, "spectrum_moves_header_shown_end")
-        if (cache_end - cache != 2 * (name_max + 1) or
-                not (parse_symbol(text, "__data_user_head") <= cache < cache_end <=
-                     parse_symbol(text, "__data_user_tail") <= vector_head)):
-            raise SystemExit("[ERR] Classic MOVES cache requires two exact names in resident DATA")
-        return high_tail
-    return vector_end
+            raise SystemExit("[ERR] Classic high scratch must end with the DIRECT slots")
+    # The stack runs from below the trampoline down to the resident BSS.
+    return bss_end
 
 
 def main():
@@ -158,13 +211,13 @@ def main():
         else (("NETCHESSZX_SPECTRANEXT",) if is_spectranext else ())
     )
     expected_slot = 0x6000 if is_next else (0x2000 if is_spectranext else 0x6800)
-    expected_scratch = 0x3C78 if is_next else 0x672B
     sprites = parse_symbol(text, "piece_sprites_16x16")
     assets_end = sprites + PIECE_SPRITES_SIZE
     stream = parse_symbol(text, "_mqtt_stream")
     packet = parse_const(Path("src/spectrum/transport/mqtt_min.h"),
                          "SPECTRUM_MQTT_SCRATCH_BASE", defines)
     lowram_path = Path("src/spectrum/lowram_map.h")
+    game_lowram_path = Path("src/spectrum/game_lowram.h")
     lowram_scratch = parse_const(
         lowram_path,
         "NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR"
@@ -185,7 +238,7 @@ def main():
         lowram_path, "NETCHESSZX_LOWRAM_TIMER_ROLL_SIZE", defines)
     menu_labels = parse_const(
         Path("asm/spectrum/timer_roll_layout.inc"),
-        "taboption_labels", defines)
+        "taboption_game_sub_labels", defines)
     timer_roll_state = parse_const(
         lowram_path, "NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR", defines)
     timer_roll_state_size = parse_const(
@@ -220,9 +273,9 @@ def main():
     overlay_context_size = parse_const(
         lowram_path, "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE", defines)
     hinted_rows = parse_const(
-        lowram_path, "NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR", defines)
+        game_lowram_path, "NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR", defines)
     hinted_rows_size = parse_const(
-        lowram_path, "NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE", defines)
+        game_lowram_path, "NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE", defines)
     gui_state = parse_const(
         lowram_path, "NETCHESSZX_LOWRAM_GUI_STATE_ADDR", defines)
     mqtt_overlay_scratch = parse_const(
@@ -262,6 +315,42 @@ def main():
                 "[ERR] about_work 0x%04x..0x%04x reaches overlay slot"
                 % (about, about + about_size - 1)
             )
+    if not is_next and not is_spectranext:
+        # Classic MENU_CONFIG links its cold block at the MOVE_LOG/CHAT_LOG arena.
+        layout_path = Path("asm/esxdos/classic_bank_layout.inc")
+        cold = parse_const(layout_path, "classic_menu_cold_arena")
+        cold_slot = parse_const(layout_path, "classic_menu_cold_slot")
+        move_log = parse_const(lowram_path, "NETCHESSZX_LOWRAM_MOVE_LOG_ADDR")
+        move_log_size = parse_const(lowram_path, "NETCHESSZX_LOWRAM_MOVE_LOG_SIZE")
+        chat_log = parse_const(lowram_path, "NETCHESSZX_LOWRAM_CHAT_LOG_ADDR")
+        chat_log_size = parse_const(lowram_path, "NETCHESSZX_LOWRAM_CHAT_LOG_SIZE")
+        if (cold != move_log or chat_log != move_log + move_log_size or
+                cold_slot > move_log_size + chat_log_size):
+            raise SystemExit(
+                "[ERR] MENU_CONFIG cold block 0x%04x+%d outside the log arena"
+                % (cold, cold_slot))
+        layout_text = active_text(layout_path, defines)
+        if not re.search(
+            r"^\s*classic_cache_end\s+EQU\s+classic_cache_base\s*\+\s*"
+            r"classic_cache_bank_slots\s*\*\s*classic_cache_slot_size\b",
+            layout_text, re.M,
+        ) or not re.search(
+            r"^\s*classic_piece_tail_addr\s+EQU\s+classic_cache_end\b",
+            layout_text, re.M,
+        ):
+            raise SystemExit(
+                "[ERR] unexpected classic_piece_tail_addr definition in %s"
+                % layout_path)
+        bank_tail_end = (
+            parse_const(layout_path, "classic_cache_base")
+            + parse_const(layout_path, "classic_cache_bank_slots")
+            * parse_const(layout_path, "classic_cache_slot_size")
+            + cold_slot
+        )
+        if bank_tail_end > 0xF980:
+            raise SystemExit(
+                "[ERR] Classic paged cache tail 0x%04x exceeds 0xF980 ceiling"
+                % bank_tail_end)
     if overlay_slot != expected_slot:
         raise SystemExit(
             "[ERR] linked overlay slot 0x%04x != fixed 0x%04x"
@@ -270,24 +359,26 @@ def main():
     if is_spectranext and spxn_page_table != 0x6800:
         raise SystemExit("[ERR] Spectranext page table moved from 0x6800")
     if is_spectranext:
-        page_count = parse_symbol(text, "ovl_atlas_count")
+        # One page-table byte per packed 4 KiB page, then the staging buffer.
+        page_count = parse_symbol(text, "ovl_atlas_page_count")
+        page_stage = parse_symbol(text, "spxn_overlay_stage")
         backend_start = parse_symbol(text, "_spxn_overlay_loader_start")
         backend_end = parse_symbol(text, "_spxn_overlay_loader_end")
-        if (spxn_page_table + page_count > backend_start or
+        if (spxn_page_table + page_count > page_stage or
+                page_stage > backend_start or
                 backend_start != 0x6E00 or backend_end > 0x7000):
             raise SystemExit(
                 "[ERR] Spectranext overlay backend/page table exceeds 0x6800..0x6fff"
             )
-    if (overlay_scratch != expected_scratch or
-            lowram_scratch != overlay_scratch or
+    if (lowram_scratch != overlay_scratch or
             mqtt_overlay_scratch != overlay_scratch or
             rules_tmp != overlay_scratch or
             gui_log_scratch != overlay_scratch):
         raise SystemExit(
             "[ERR] overlay scratch mismatch: map 0x%04x, header 0x%04x, "
-            "MQTT 0x%04x, rules 0x%04x, GUI log 0x%04x, fixed 0x%04x"
+            "MQTT 0x%04x, rules 0x%04x, GUI log 0x%04x"
             % (overlay_scratch, lowram_scratch, mqtt_overlay_scratch,
-               rules_tmp, gui_log_scratch, expected_scratch)
+               rules_tmp, gui_log_scratch)
         )
     codec_path = Path("asm/overlay/journal/stj_codec.asm")
     append_path = Path("asm/overlay/saveload/journal_append.asm")
@@ -352,9 +443,33 @@ def main():
         loader_path = Path("asm/esxdos/overlay_loader.asm")
         stage = parse_const(loader_path, "spxn_overlay_stage", defines)
         chunk = parse_const(loader_path, "spxn_overlay_chunk", defines)
-        if (stage < spxn_page_table + page_count or
+        header_stage = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR", defines)
+        header_chunk = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE", defines)
+        if (stage != header_stage or chunk != header_chunk or
+                stage < spxn_page_table + page_count or
                 stage + chunk + 2 > backend_start):
             raise SystemExit("[ERR] Spectranext overlay staging overlaps low CODE")
+        # VIEW 3D cache: the stage tail below app_workspace (lowram_map.h).
+        workspace_size = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE", defines)
+        cache_size = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_SIZE", defines)
+        cache = parse_symbol(text, "c3d_cache")
+        if cache != stage + chunk - workspace_size - cache_size:
+            raise SystemExit(
+                "[ERR] Spectranext VIEW 3D cache 0x%04x != stage tail 0x%04x"
+                % (cache, stage + chunk - workspace_size - cache_size))
+        # STJ2 INFO pair: asm/spectrum/journal.asm DEFCs, below the cache.
+        stj = parse_symbol(text, "_spectrum_stj_info")
+        stj_size = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_STJ_INFO_SIZE", defines)
+        if (stj != cache - stj_size or
+                parse_symbol(text, "_spectrum_stj_info_load") != stj + 32):
+            raise SystemExit(
+                "[ERR] Spectranext STJ INFO 0x%04x != below cache 0x%04x"
+                % (stj, cache - stj_size))
     if rules_tmp_size != RULES_TMP_SIZE or rules_tmp_size > overlay_scratch_size:
         raise SystemExit(
             "[ERR] rules scratch size %d invalid for %d-byte overlay scratch"
@@ -382,13 +497,19 @@ def main():
     identity_size = (
         parse_const(lowram_path, "NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_SIZE") +
         parse_const(lowram_path, "NETCHESSZX_LOWRAM_PEER_NAME_SIZE"))
-    stats = identity + identity_size
-    stats_size = parse_const(lowram_path, "NETCHESSZX_LOWRAM_GAME_STATS_SIZE")
-    if stats != identity + identity_size or stats_size != 33:
-        raise SystemExit("[ERR] game stats must occupy 33 bytes after player identity")
-    if parse_symbol(text, "_spectrum_game_stats") != stats:
-        raise SystemExit("[ERR] game stats do not match the fixed low-RAM map")
-    if stats + stats_size > (0x4000 if is_next else lowram_limit):
+    turn_stats = identity + identity_size
+    turn_stats_size = parse_const(lowram_path, "NETCHESSZX_LOWRAM_TURN_STATS_SIZE")
+    game_stats = turn_stats + turn_stats_size
+    game_stats_size = parse_const(lowram_path, "NETCHESSZX_LOWRAM_GAME_STATS_SLOT_SIZE")
+    captures_size = parse_const(game_lowram_path, "NETCHESSZX_LOWRAM_CHESS_CAPTURES_SIZE")
+    if turn_stats_size != 28 or game_stats_size != 5:
+        raise SystemExit("[ERR] statistics require a 28-byte timing record and a 5-byte game slot")
+    if captures_size != parse_const(Path("src/common/chess/game_stats.h"),
+                                    "GAME_STATS_CAPTURE_SIZE") or captures_size > game_stats_size:
+        raise SystemExit("[ERR] chess capture record does not match its fixed low-RAM slot")
+    if parse_symbol(text, "_spectrum_game_stats") != turn_stats:
+        raise SystemExit("[ERR] turn stats do not match the fixed low-RAM map")
+    if game_stats + game_stats_size > (0x4000 if is_next else lowram_limit):
         raise SystemExit("[ERR] game stats exceed their low-RAM window")
     identity_neighbours = [
         ("mqtt_stream", stream, MQTT_STREAM_MAX),
@@ -398,6 +519,14 @@ def main():
     ]
     if is_next:
         next_stages = Path("asm/next/extension_bank_layout.asm")
+        next_3d_cache = parse_const(lowram_path, "NETCHESSZX_NEXT_3D_CACHE_ADDR", defines)
+        next_3d_cache_size = parse_const(lowram_path, "NETCHESSZX_NEXT_3D_CACHE_SIZE", defines)
+        if parse_symbol(text, "next3d_cache") != next_3d_cache:
+            raise SystemExit("[ERR] linked next3d_cache does not match low-RAM map")
+        if parse_const(next_stages, "next_3d_cache", defines) != next_3d_cache:
+            raise SystemExit("[ERR] extension layout next_3d_cache does not match low-RAM map")
+        if next_3d_cache + next_3d_cache_size > 0x4000:
+            raise SystemExit("[ERR] Next 3D cache exceeds the permanent low-RAM page")
         identity_neighbours += [
             ("Next sprite stage",
              parse_const(next_stages, "next_sprite_stage", defines),
@@ -405,7 +534,11 @@ def main():
             ("Next palette stage",
              parse_const(next_stages, "next_palette_stage", defines),
              NEXT_PALETTE_STAGE_BYTES),
+            ("Next 3D cache", next_3d_cache, next_3d_cache_size),
         ]
+        for label, start, size in identity_neighbours[:-1]:
+            assert_no_overlap("Next 3D cache", next_3d_cache, next_3d_cache_size,
+                              label, start, size)
         if identity + identity_size > 0x4000:
             raise SystemExit("[ERR] Next player identity leaves its low page")
     else:
@@ -430,7 +563,8 @@ def main():
             "DIRECT pending recv", pending,
             pending_data + MQTT_PACKET_MAX - pending))
     for label, start, size in identity_neighbours:
-        assert_no_overlap("game stats", stats, stats_size, label, start, size)
+        assert_no_overlap("turn stats", turn_stats, turn_stats_size, label, start, size)
+        assert_no_overlap("game stats slot", game_stats, game_stats_size, label, start, size)
         assert_no_overlap("player identity", identity, identity_size,
                           label, start, size)
     if timer_roll_state != overlay_context + overlay_context_size or \
@@ -464,7 +598,27 @@ def main():
             "[ERR] DIRECT ASM spill 0x%04x != runtime assets end 0x%04x"
             % (direct_rx_spill, assets_end)
         )
-    expected_menu_labels = 0x382C if is_next else 0x632D
+    # The runtime DAT address comes from the selected screen root's layout.
+    screen_root = Path("asm/next/screen.asm" if is_next else "asm/spectrum/screen.asm")
+    asset_offsets = dict(re.findall(
+        r"(?m)^(\w+) EQU NETCHESSZX_ASSET_BASE \+ (\d+)$",
+        screen_root.read_text(encoding="utf-8")))
+    expected_menu_labels = (parse_const(screen_root, "NETCHESSZX_ASSET_BASE") +
+                            int(asset_offsets["taboption_game_sub_labels"]))
+    if not is_next:
+        # Piece-set reloads start at piece_sprites_16x16; the spare slots end
+        # before it and hold relocated state.
+        asset_base = parse_const(screen_root, "NETCHESSZX_ASSET_BASE")
+        name_size = 1 + parse_const(Path("src/common/protocol/platform_protocol.h"),
+                                    "NETCHESS_PLAYER_NAME_MAX")
+        spare_high = int(asset_offsets["dat_spare_high"])
+        if (parse_symbol(text, "_spectrum_moves_header_shown") != asset_base + spare_high or
+                int(asset_offsets["piece_sprites_16x16"]) - spare_high != 2 * name_size):
+            raise SystemExit("[ERR] MOVES cache must fill the high spare DAT slot exactly")
+        if is_spectranext and parse_const(
+                lowram_path, "NETCHESSZX_LOWRAM_SPXN_DAT_SPARE_ADDR", defines) != (
+                    asset_base + int(asset_offsets["dat_spare_low"])):
+            raise SystemExit("[ERR] Setup lobby state must sit on the low spare DAT slot")
     if menu_labels != expected_menu_labels:
         raise SystemExit(
             "[ERR] menu Roller labels 0x%04x != runtime DAT 0x%04x"
@@ -526,6 +680,32 @@ def main():
         if timer_roll != palette_stage + NEXT_PALETTE_STAGE_BYTES or \
                 timer_roll + timer_roll_size > 0x4000:
             raise SystemExit("[ERR] Next timer roll arena exceeds slot 1")
+    help_path = Path("asm/overlay/menu_logic/help_render.asm")
+    help_buf = parse_const(help_path, "help_buf", defines)
+    if "ld bc, %d" % HELP_BUF_SIZE not in active_text(help_path, defines):
+        raise SystemExit("[ERR] help_render.asm read size must stay %d bytes"
+                         % HELP_BUF_SIZE)
+    help_limit = 0x4000 if is_next else lowram_limit
+    if help_buf < assets_end or help_buf + HELP_BUF_SIZE > help_limit:
+        raise SystemExit(
+            "[ERR] help_buf 0x%04x..0x%04x leaves its low-RAM window"
+            % (help_buf, help_buf + HELP_BUF_SIZE - 1)
+        )
+    help_protected = [
+        ("mqtt_stream", stream, MQTT_STREAM_MAX),
+        ("timer roll arena", timer_roll, timer_roll_size),
+        ("player identity", identity, identity_size),
+        ("turn stats", turn_stats, turn_stats_size),
+        ("game stats slot", game_stats, game_stats_size),
+    ]
+    if is_next:
+        help_protected.append(("Next 3D cache", next_3d_cache, next_3d_cache_size))
+        help_protected.append(("Next palette stage", palette_stage, NEXT_PALETTE_STAGE_BYTES))
+    if is_spectranext:
+        help_protected.append(("DIRECT pending recv", pending,
+                               pending_data + MQTT_PACKET_MAX - pending))
+    for label, start, size in help_protected:
+        assert_no_overlap("help_buf", help_buf, HELP_BUF_SIZE, label, start, size)
     bss_candidates = [
         parse_optional_symbol(text, name)
         for name in ("__BSS_END_tail", "__BSS_END", "__bss_end",
@@ -537,12 +717,22 @@ def main():
     if stack_top == 0:
         stack_top = 0x10000
     if not is_next and not is_spectranext:
+        im2_jump = parse_symbol(text, "_spectrum_frame_clock_vector_jump")
+        if stack_top > im2_jump:
+            raise SystemExit("[ERR] Classic stack must start below the IM2 trampoline")
+        paged_bank_gap = stack_top - bank_tail_end
+        if paged_bank_gap < 1024:
+            raise SystemExit(
+                "[ERR] Classic SP 0x%04x minus paged cache ceiling 0x%04x leaves %d B (< 1024 B)"
+                % (stack_top, bank_tail_end, paged_bank_gap)
+            )
         bss_end = classic_frame_clock_end(text, bss_end, defines)
         print(
-            "[OK] Classic IM2 frame clock: vector 0x%04x..0x%04x; "
+            "[OK] Classic IM2 frame clock: table 0x%04x..0x%04x, jump 0x%04x; "
             "snow-safe fixed BSS reservation"
-            % ((parse_symbol(text, "_spectrum_frame_clock_vector_reservation"),
-               parse_symbol(text, "_spectrum_frame_clock_vector_reservation") + 1))
+            % (parse_symbol(text, "_spectrum_frame_clock_vector_table"),
+               parse_symbol(text, "_spectrum_frame_clock_vector_table") + 256,
+               parse_symbol(text, "_spectrum_frame_clock_vector_jump"))
         )
     stack_gap = stack_top - bss_end
     if stack_gap < MIN_SP_GAP:

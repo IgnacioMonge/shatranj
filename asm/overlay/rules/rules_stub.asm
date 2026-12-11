@@ -2,6 +2,7 @@ SECTION code_user
 
 PUBLIC _rules_play_ovl
 PUBLIC _rules_check_ovl
+PUBLIC _rules_resolve_ovl
 
 RULE_EMPTY  EQU 0
 RULE_WHITE  EQU 0
@@ -143,6 +144,116 @@ rules_check_found_escape:
 rules_check_none:
     ld l, 0
     jr rules_check_done
+
+; RESOLVE: one SAN move against every own piece of its type, in one load.
+; ctx {board lo, board hi, side, from filter, to, castle, ep, request}.
+; Filter: low nibble file, high nibble row (a8 first); 0xF matches any.
+; Request: piece type 1..6, bit 7 the SAN capture flag (a capture is an
+; occupied target or a pawn changing file). Returns L = 0x80 | from when
+; exactly one matching move is legal, else 0.
+_rules_resolve_ovl:
+    push ix
+    push iy
+    call rules_import_board
+    ld de, r_side
+    ld bc, 5
+    ldir
+    ld a, (hl)
+    ld (r_want), a
+    ld a, (r_from)
+    ld (r_filter), a
+    ; Plain king SAN has no source filter; only O-O/O-O-O may castle.
+    inc a
+    jr nz, rules_resolve_filter_ready
+    ld (r_castle), a
+rules_resolve_filter_ready:
+    xor a
+    ld (r_found), a
+    ld d, a
+rules_resolve_loop:
+    ld a, d
+    ld (r_from), a
+    ld hl, (r_board)
+    ld (r_active), hl
+    call rules_get_active
+    or a
+    jr z, rules_resolve_next
+    ld b, a
+    call rules_piece_side
+    ld hl, r_side
+    cp (hl)
+    jr nz, rules_resolve_next
+    ld a, b
+    call rules_abs
+    ld b, a
+    ld a, (r_want)
+    and 7
+    cp b
+    jr nz, rules_resolve_next
+    ld a, (r_filter)
+    ld c, a
+    and 0x0f
+    cp 0x0f
+    jr z, rules_resolve_file_ok
+    xor d
+    and 7
+    jr nz, rules_resolve_next
+rules_resolve_file_ok:
+    ld a, c
+    and 0xf0
+    cp 0xf0
+    jr z, rules_resolve_row_ok
+    ld c, a
+    ld a, d
+    and 0x38
+    add a, a
+    cp c
+    jr nz, rules_resolve_next
+rules_resolve_row_ok:
+    ld a, (r_to)
+    call rules_get_active
+    ld c, 0x80
+    or a
+    jr nz, rules_resolve_capture
+    ld a, b
+    cp RULE_PAWN
+    jr nz, rules_resolve_quiet
+    ld a, (r_to)
+    xor d
+    and 7
+    jr nz, rules_resolve_capture
+rules_resolve_quiet:
+    ld c, 0
+rules_resolve_capture:
+    ld a, (r_want)
+    and 0x80
+    cp c
+    jr nz, rules_resolve_next
+    push de
+    call rules_current_legal
+    pop de
+    or a
+    jr z, rules_resolve_next
+    ld a, (r_found)
+    or a
+    jr nz, rules_resolve_ambiguous
+    ld a, d
+    or 0x80
+    ld (r_found), a
+rules_resolve_next:
+    inc d
+    ld a, d
+    cp 64
+    jp nz, rules_resolve_loop
+    ld a, (r_found)
+    jr rules_resolve_done
+rules_resolve_ambiguous:
+    xor a
+rules_resolve_done:
+    ld l, a
+    pop iy
+    pop ix
+    ret
 
 rules_current_legal:
     call rules_pseudo
@@ -430,97 +541,61 @@ rules_king_castle:
     ld a, (r_side)
     or a
     ld d, 56
-    ld a, CASTLE_WK
+    ld b, CASTLE_WK
     jr z, rkc_side_ok
     ld d, 0
-    ld a, CASTLE_BK
+    ld b, CASTLE_BK
 rkc_side_ok:
-    ld (r_scan_piece), a
-
     ld a, (r_from)
-    ld e, a
-    ld a, d
-    add a, 4
-    cp e
+    sub d
+    cp 4
     jp nz, rules_ret0
 
     ld a, (r_to)
-    ld e, a
-    ld a, d
-    add a, 6
-    cp e
+    sub d
+    cp 6
     jr z, rkc_king_side
-    ld a, d
-    add a, 2
-    cp e
-    jr z, rkc_queen_side
-    jp rules_ret0
+    cp 2
+    jp nz, rules_ret0
 
-rkc_king_side:
-    ld a, (r_scan_piece)
-    ld b, a
-    ld a, (r_castle)
-    and b
-    jp z, rules_ret0
-
-    ld c, 7
-    call rkc_check_rook_offset
-
-    ld c, 5
-    call rkc_check_empty_offset
-
-    ld c, 6
-    call rkc_check_empty_offset
-
-    ld a, (r_side)
-    xor 1
-    ld b, a
-
-    ld c, 4
-    call rkc_check_attack_offset
-
-    ld c, 5
-    call rkc_check_attack_offset
-
-    ld c, 6
-    call rkc_check_attack_offset
-
-    jp rules_ret1
-
-rkc_queen_side:
-    ld a, (r_scan_piece)
-    add a, a
-    ld b, a
-    ld a, (r_castle)
-    and b
-    jp z, rules_ret0
-
+    ; D is the home rank base, E the king's step, C the rook file.
+    sla b                       ; queen-side right for this colour
+    ld e, -1
     ld c, 0
+    jr rkc_check_right
+rkc_king_side:
+    ld e, 1
+    ld c, 7
+rkc_check_right:
+    ld a, (r_castle)
+    and b
+    jp z, rules_ret0
     call rkc_check_rook_offset
 
-    ld c, 3
+rkc_empty_file:
+    ; From the rook towards e: this includes b on the queen side.
+    ld a, c
+    sub e
+    ld c, a
+    cp 4
+    jr z, rkc_attack_start
     call rkc_check_empty_offset
-
-    ld c, 2
-    call rkc_check_empty_offset
-
-    ld c, 1
-    call rkc_check_empty_offset
-
+    jr rkc_empty_file
+rkc_attack_start:
     ld a, (r_side)
     xor 1
     ld b, a
-
-    ld c, 4
+rkc_attack_file:
+    ; Check only the king's path, from e through its destination.
     call rkc_check_attack_offset
-
-    ld c, 3
-    call rkc_check_attack_offset
-
-    ld c, 2
-    call rkc_check_attack_offset
-
-    jp rules_ret1
+    ld a, (r_to)
+    sub d
+    cp c
+    jp z, rules_ret1
+    ld a, c
+    add a, e
+    ld c, a
+    jr rkc_attack_file
 
 rkc_check_attack_offset:
     ; INVARIANT: these rkc_check_*_offset helpers fail by popping the
@@ -866,12 +941,8 @@ rules_get_active:
     ret
 
 rules_piece_side:
-    bit 7, a
-    jr nz, rules_piece_black
-    xor a
-    ret
-rules_piece_black:
-    ld a, 1
+    rlca
+    and 1
     ret
 
 rules_abs:
@@ -904,6 +975,9 @@ r_to:           DEFB 0
 r_castle:       DEFB 0
 r_ep:           DEFB 0
 r_piece:        DEFB 0
+r_filter:       DEFB 0
+r_want:         DEFB 0
+r_found:        DEFB 0
 r_dst:          DEFB 0
 r_type:         DEFB 0
 r_moving:       DEFB 0
@@ -921,13 +995,9 @@ r_by_side:      DEFB 0
 r_in_check:     DEFB 0
 r_ar:           DEFB 0
 r_af:           DEFB 0
-r_scan_piece:   DEFB 0
 ; Must equal the linked _overlay_scratch_base; check_lowmem_layout.py proves it.
-IFDEF NETCHESSZX_NEXT_BANKING
-r_tmp           EQU 0x3C78
-ELSE
-r_tmp           EQU 0x672B
-ENDIF
+INCLUDE "asm/app/overlay_layout.inc"
+r_tmp           EQU OVL_SCRATCH
 rules_tmp_size  EQU 64
 
 INCLUDE "asm/app/rules_hints_state.inc"

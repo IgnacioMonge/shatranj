@@ -5,6 +5,7 @@ EXTERN draw_text64_line_attr_fast, draw_right_hline, compute_pixel_base, pixel_d
 EXTERN draw_ikkle_inline, _spectrum_render_ikkle_abs_at
 EXTERN current_attr
 EXTERN _spectrum_gui_set_status, _spectrum_gui_notify_persistent
+INCLUDE "asm/app/link_match_layout.inc"
 
 _match_picker_frame:
     ld hl, match_status
@@ -122,6 +123,10 @@ DEFC match_empty = match_status + 19
 ; char *line, snapshot *: SDCC callee, IX preserved, L = accepted host.
 ; Snapshot offsets are asserted against the SDK in match_picker.inc.
 PUBLIC _match_picker_label
+match_label_reject:
+    pop de
+    ld l, 0
+    ret
 _match_picker_label:
     pop hl                      ; return address
     pop de                      ; output row (byte 0 is owned by caller)
@@ -134,9 +139,15 @@ _match_picker_label:
     jr z, match_label_reject
     ld c, 89                    ; B remains zero from the device offset
     add hl, bc
-    ld a, (hl)                  ; requires_code: public hosts only
+    ld a, (hl)                  ; requires_code: listed once a code is typed
     or a
-    jr nz, match_label_reject
+    jr z, match_label_mark
+    ld a, (LINK_MATCH_CODE)
+    or a
+    jr z, match_label_reject
+    ld a, '*'
+match_label_mark:
+    ld (match_label_marker), a
     ld bc, -24
     add hl, bc                  ; name[24], terminated by SDK
     ld d, h
@@ -151,9 +162,9 @@ match_label_length:
     jr match_label_length
 match_label_suffix:
     ld a, c
-    sub 4
+    sub 5
     jr c, match_label_reject
-    jr z, match_label_reject
+    inc a
     ld c, a                     ; visible name length, at most 19
     dec hl
     ld a, (hl)
@@ -202,6 +213,14 @@ match_label_pad:
     inc de
     dec c
     jr nz, match_label_pad
+    ; A protected host shows its marker in the last gap column.
+    ld a, (match_label_marker)
+    or a
+    jr z, match_label_unmarked
+    dec de
+    ld (de), a
+    inc de
+match_label_unmarked:
     pop af                      ; A = saved B (W/B)
     ld hl, match_white
     cp 'W'
@@ -212,9 +231,6 @@ match_label_tail:
     ldir
     ld l, a                     ; W/B is the nonzero acceptance flag
     ret
-match_label_reject:
-    pop de
-    ld l, 0
-    ret
 match_white: DEFM "WHITE", 0
 match_black: DEFM "BLACK", 0
+match_label_marker: DEFB 0

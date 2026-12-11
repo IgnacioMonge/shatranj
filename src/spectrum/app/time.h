@@ -53,6 +53,19 @@ void spectrum_time_tick_one_second(uint8_t *hour,
     spectrum_time_tick_one_second((hour), (minute), (second))
 #endif
 
+#ifndef SPECTRUM_TIME_TICK_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_SPECTRANEXT)
+#define SPECTRUM_TIME_TICK_ASM 1
+#else
+#define SPECTRUM_TIME_TICK_ASM 0
+#endif
+#endif
+#if SPECTRUM_TIME_TICK_ASM
+/* SPECTRUM_TIME_TICK in Z80 (time.c); returns the dirty bits. */
+uint8_t spectrum_time_tick_frame(void);
+#endif
+
 #define SPECTRUM_TIME_TICK(dirty) do { \
     (dirty) = 0u; \
     if (spectrum_time_state.game_timer_active) { \
@@ -101,6 +114,11 @@ void spectrum_time_tick_one_second(uint8_t *hour,
     spectrum_time_day_delta = 0; \
 } while (0)
 
+#ifdef NETCHESSZX_SDCC_IY
+uint8_t spectrum_time_shift_clock(int8_t hour_delta) NETCHESSZX_FASTCALL;
+#define SPECTRUM_TIME_SHIFT_CLOCK(hour_delta, changed) \
+    ((changed) = spectrum_time_shift_clock(hour_delta))
+#else
 #define SPECTRUM_TIME_SHIFT_CLOCK(hour_delta, changed) do { \
     int8_t time_shift_delta_ = (hour_delta); \
     int8_t time_shifted_; \
@@ -120,6 +138,8 @@ void spectrum_time_tick_one_second(uint8_t *hour,
     } \
 } while (0)
 
+#endif
+
 #define spectrum_time_clock_ready() (spectrum_time_view()->clock_valid)
 #define spectrum_time_set_fat_date(date) \
     (spectrum_time_runtime_fat_date = (date))
@@ -137,12 +157,16 @@ void spectrum_time_tick_one_second(uint8_t *hour,
     spectrum_time_move_frame_phase = spectrum_time_frames; \
 } while (0)
 
-#define spectrum_time_game_timer_start() do { \
+#define spectrum_time_game_timer_begin() do { \
     spectrum_time_state.game_timer_active = 1u; \
     spectrum_time_state.game_timers[0] = 0u; \
     spectrum_time_state.game_timers[1] = 0u; \
     spectrum_time_state.game_timers[2] = 0u; \
     spectrum_time_frames = 0u; \
+} while (0)
+
+#define spectrum_time_game_timer_start() do { \
+    spectrum_time_game_timer_begin(); \
     spectrum_time_move_timer_reset(); \
 } while (0)
 

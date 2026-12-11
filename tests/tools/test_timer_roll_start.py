@@ -3,12 +3,106 @@
 from pathlib import Path
 from itertools import product
 import re
+import subprocess
 import tempfile
 
 from test_spectrum_asm_vectors import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 from asm_data import parse_defb_with_offsets
+
+
+def check_timer_format(assembler, emulator, temp):
+    """Compare the native formatter with the retained C path, including u8 limits."""
+    gui = (ROOT / "src/spectrum/ui/gui.c").read_text()
+    native = re.search(r"static void build_game_timer_line[^\n]* __naked\s*"
+                       r"\{\s*(?:\(void\)\w+;\s*)*#asm\n(.*?)#endasm", gui, re.S)[1]
+    portable = re.search(r"#else\n(static void build_game_timer_line.*?\n})\n#endif",
+                         gui, re.S)[1]
+    digit = re.search(r"static void put_timer_digit.*?\n}", gui, re.S)[0]
+    kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text()
+    native_digit = kernels.split("netchesszx_put_timer_digit_de_b:\n", 1)[1].split(
+        "_netchesszx_asm_timer_tick_one_second:", 1)[0]
+    cases = []
+    for i in range(256):
+        for hour in (0, (i + 1) & 255):
+            cases.append(bytes([7, 8, 9, 1, (1, 2, 255)[i % 3],
+                                i, (i + 17) & 255, 222, hour,
+                                (i + 43) & 255, (i + 71) & 255]))
+    cases += [bytes([0, 0, 0, 0, 0] + [i] * 6) for i in (0, 59, 99, 255)]
+    oracle = temp / "format.c"
+    oracle.write_text('''#include <stdio.h>
+#include <string.h>
+#include "spectrum/app/time_view.h"
+#define NETCHESSZX_FASTCALL
+#define NETCHESSZX_GAME_TIMER_TEXT_SIZE 23u
+static spectrum_time_view_t state;
+const spectrum_time_view_t *spectrum_time_snapshot(void) { return &state; }
+''' + digit + "\n" + portable + "\nstatic const unsigned char cases[][11] = {\n" +
+        ",\n".join("{" + ",".join(map(str, case)) + "}" for case in cases) + '''};
+int main(void) {
+    unsigned i, j;
+    char text[24];
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        memcpy(&state, cases[i], sizeof state);
+        build_game_timer_line(text);
+        for (j = 0; j < sizeof text; ++j) printf("%02x", (unsigned char)text[j]);
+        puts("");
+    }
+    return 0;
+}
+''', encoding="ascii")
+    executable = temp / "format.exe"
+    subprocess.run([required_tool("gcc"), "-std=c99", "-O2", f"-I{ROOT / 'src'}",
+                    str(oracle), "-o", str(executable)], check=True)
+    expected = [bytes.fromhex(row) for row in subprocess.check_output(
+        [str(executable)], text=True).splitlines()]
+    harness = temp / "format.asm"
+    harness.write_text('''SECTION code_user
+test_start:
+    ld sp,0xff00
+    ld ix,0x1234
+    ld iy,0x5c3a
+    ld hl,output+1
+    call _build_game_timer_line
+    ld (saved_ix),ix
+    ld (saved_iy),iy
+    ld (saved_sp),sp
+    xor a
+    ld (test_result),a
+test_done: jp test_done
+test_result: defb 255
+saved_ix: defw 0
+saved_iy: defw 0
+saved_sp: defw 0
+time_seed: defs 11
+output: defs 26,165
+_spectrum_time_snapshot:
+    ld bc,0x9876
+    ld de,0x5432
+    ld hl,time_seed
+    ret
+_build_game_timer_line:
+''' + native + "\nPUBLIC netchesszx_put_timer_digit_de_b\n"
+        "netchesszx_put_timer_digit_de_b:\n" + native_digit, encoding="ascii")
+    binary = temp / "format.bin"
+    symbols = assemble_vector(assembler, harness, [], binary)
+    addr = lambda name: symbol_address(symbols, name)
+    original = binary.read_bytes()
+    for case, output in zip(cases, expected):
+        image = bytearray(original)
+        offset = addr("time_seed") - 0x8000
+        image[offset:offset + 11] = case
+        binary.write_bytes(image)
+        result, _, pc, _, _ = execute_vector(emulator, binary, symbols, counter=30000)
+        assert result == 0 and pc == addr("test_done"), case
+        ram = binary.with_suffix(".ram").read_bytes()
+        start = addr("output")
+        assert ram[start:start + 26] == b"\xa5" + output + b"\xa5", case
+        for name, value in (("saved_ix", 0x1234), ("saved_iy", 0x5c3a),
+                            ("saved_sp", 0xff00)):
+            assert int.from_bytes(ram[addr(name):addr(name) + 2], "little") == value, case
+    print(f"Timer formatter: {len(cases)} native/C byte, boundary and ABI cases passed")
 
 
 def check_phase_steps(assembler, emulator, temp):
@@ -108,6 +202,7 @@ saved_sp: defw 0
 def check_menu_roll(assembler, emulator, temp):
     harness = temp / "menu.asm"
     harness.write_text('''SECTION code_user
+NETCHESSZX_TABOPTION_STANDALONE EQU 1
 test_start:
     ld sp,0xff00
     ld ix,0x1234
@@ -116,10 +211,16 @@ test_start:
     ld de,timer_roll_font
     ld bc,128
     ldir
-    ld hl,labels_seed
-    ld de,taboption_labels
-    ld bc,55
+    ld hl,gen_labels_seed
+    ld de,taboption_game_labels
+    ld bc,35
     ldir
+    ld hl,labels_seed
+    ld de,taboption_game_sub_labels
+    ld bc,70
+    ldir
+    ld a,(focus_seed)
+    ld (taboption_focus_addr),a
     ld hl,cache_seed
     ld de,taboption_cache
     ld bc,5
@@ -138,40 +239,78 @@ test_start:
 test_done:
     jp test_done
 test_result: defb 255
-saved_ix: defw 0
-saved_iy: defw 0
-saved_sp: defw 0
+saved_ix: defb 0, 0
+saved_iy: defb 0, 0
+saved_sp: defb 0, 0
+focus_seed: defb 0
 spec_seed: defw 0
-labels_seed: defs 55
 cache_seed: defs 5
+gen_labels_seed: defs 35
+labels_seed: defs 70
 font_seed: defs 128
 screen_seed: defs 6912
 _spectrum_gui_about_visible_state: defb 0
-_spectrum_render_menu: ret
-_netchesszx_setup_nav_key_alias: ret
-_spectrum_frame_wait: ret
-_spectrum_uart_background_pump: ret
+_spectrum_render_menu:
+_netchesszx_setup_nav_key_alias:
+_spectrum_frame_wait:
+_spectrum_uart_background_pump:
+_fileui_open:
+_menu_disconnect:
+_menu_reset:
+_menu_takeback:
+_menu_draw:
+_menu_resign:
+_menu_note:
+_menu_flip:
+_menu_theme:
+_menu_asset:
+_menu_hints:
+_menu_view:
+_game_stats_open:
+_help_open:
+_about_open:
+_spectrum_audio_cue:
+_spectrum_gui_notify_msg:
+    ret
+_netchesszx_audio_mute: defb 0
 INCLUDE "asm/spectrum/timer_roll.asm"
 ''', encoding="ascii")
+    child_base = {1: 0, 2: 2, 3: 6, 5: 12}
+    roots = {1: b"NTWRK", 2: b"OFFER", 3: b"THEME", 5: b"INFO "}
     transitions = [
-        (0, 1, True), (1, 2, True), (2, 0, True), (0, 2, False),
-        (3, 4, True), (4, 5, True), (5, 6, True), (6, 3, True),
-        (7, 8, True), (8, 9, True), (9, 10, True), (10, 7, True),
+        (1, 0, 1, True), (1, 1, 2, True), (1, 2, 0, True), (1, 0, 2, False),
+        (2, 0, 1, True), (2, 1, 2, True), (2, 2, 3, True), (2, 3, 4, True),
+        (2, 4, 0, True),
+        (3, 0, 1, True), (3, 1, 2, True), (3, 2, 3, True), (3, 3, 4, True),
+        (3, 4, 5, True), (3, 5, 6, True), (3, 6, 0, True),
+        (5, 0, 1, True), (5, 1, 2, True), (5, 2, 0, True),
     ]
-    labels = [b"NTWRK", b"DISCN", b"RESET", b"OFFER",
-              b"TKBCK", b"DRAW ", b"RESGN", b"THEME", b"BOARD", b"ASSET",
-              b"HINTS"]
-    columns = [6, 6, 6, 12, 12, 12, 12, 23, 23, 23, 23]
+    labels = [b"DISCN", b"RESET",
+              b"TKBCK", b"DRAW ", b"RESGN", b"NOTE ",
+              b"BOARD", b"ASSET", b"HINTS", b"FLIP ", b"VIEW ", b"MUTE ",
+              b"HELP ", b"ABOUT"]
+    tab_cols = {1: 6, 2: 12, 3: 18, 5: 30}
     total = 0
     for next_target in (False, True):
         binary = temp / ("menu_next.bin" if next_target else "menu_classic.bin")
         symbols = assemble_vector(assembler, harness, [], binary,
-            defines=["NETCHESSZX_NEXT_BANKING"] if next_target else [])
+            defines=["NETCHESSZX_NEXT_BANKING" if next_target else "NETCHESSZX_CLASSIC_BOOT"])
         addr = lambda name: symbol_address(symbols, name)
         original = binary.read_bytes()
         assets, offsets = parse_defb_with_offsets((ROOT / "assets" /
             ("next" if next_target else "spectrum") / "ui_runtime_assets.asm").read_text())
+        asset_base = 0x3500 if next_target else 0x6001
+        expanded = b"FILE\0NTWRK\0OFFER\0THEME\0STATS\0INFO \0"
+        start = offsets["taboption_game_labels"]
+        assert addr("taboption_game_labels") == asset_base + start
+        assert assets[start:start + len(expanded)] == expanded
+        assert len(expanded) * 4 <= 41 * 4, "menu overlaps the clock"
         font = assets[offsets["timer_ikkle_packed"]:offsets["timer_ikkle_packed"] + 128]
+        target_labels = labels
+        target_transitions = transitions
+        sub_start = offsets["taboption_game_sub_labels"]
+        assert addr("taboption_game_sub_labels") == asset_base + sub_start
+        assert assets[sub_start:sub_start + len(target_labels) * 5] == b"".join(target_labels)
 
         def glyph(ch):
             if ch < 33 or ch >= 128:
@@ -189,37 +328,44 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                 pos = dest + row * 256
                 screen[pos] = (screen[pos] & ~mask) | (nibble << shift)
 
-        for old_id, new_id, down in transitions:
+        for focus, old_id, new_id, down in target_transitions:
+            def lbl(idx):
+                return roots[focus] if idx == 0 else target_labels[child_base[focus] + idx - 1]
+            old_lbl = lbl(old_id)
+            new_lbl = lbl(new_id)
+            col = tab_cols[focus]
             for phase in range(1, 5):
                 image = bytearray(original)
                 def seed(label, data):
                     offset = addr(label) - 0x8000
                     image[offset:offset + len(data)] = data
                 seed("font_seed", font)
+                seed("gen_labels_seed", expanded)
                 seed("labels_seed", b"".join(labels))
-                seed("cache_seed", labels[old_id])
+                seed("focus_seed", bytes([focus]))
+                seed("cache_seed", old_lbl)
                 spec = (new_id | (old_id << 4) | (phase << 8) |
                         (int(not down) << 14))
                 seed("spec_seed", spec.to_bytes(2, "little"))
                 screen = bytearray((i * 37 + 91) & 255 for i in range(6912))
-                for index, ch in enumerate(labels[old_id]):
-                    put(screen, columns[old_id] + index,
+                for index, ch in enumerate(old_lbl):
+                    put(screen, col + index,
                         [row ^ 15 for row in glyph(ch)])
                 expected_screen = bytearray(screen)
-                for index, (old_ch, new_ch) in enumerate(zip(labels[old_id], labels[new_id])):
+                for index, (old_ch, new_ch) in enumerate(zip(old_lbl, new_lbl)):
                     if down:
                         strip = glyph(old_ch) + glyph(new_ch)
                         start = phase
                     else:
                         strip = glyph(new_ch) + glyph(old_ch)
                         start = 4 - phase
-                    put(expected_screen, columns[new_id] + index,
+                    put(expected_screen, col + index,
                         [row ^ 15 for row in strip[start:start + 4]])
                 seed("screen_seed", screen)
                 binary.write_bytes(image)
                 result, _, pc, _, _ = execute_vector(
                     emulator, binary, symbols, counter=1000000)
-                case = (next_target, old_id, new_id, down, phase)
+                case = (next_target, focus, old_id, new_id, down, phase)
                 assert result == 0 and pc == addr("test_done"), case
                 ram = binary.with_suffix(".ram").read_bytes()
                 actual_screen = ram[0x4000:0x5b00]
@@ -227,7 +373,7 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                                for i, expected in enumerate(expected_screen)
                                if actual_screen[i] != expected]
                 assert not differences, (case, differences[:12])
-                expected_cache = labels[new_id] if phase == 4 else labels[old_id]
+                expected_cache = new_lbl if phase == 4 else old_lbl
                 assert ram[addr("taboption_cache"):addr("taboption_cache") + 5] == expected_cache, case
                 for label, value in (("saved_ix", 0x1234), ("saved_iy", 0x5c3a),
                                      ("saved_sp", 0xff00)):
@@ -241,6 +387,7 @@ def check_menu_controller(assembler, emulator, temp):
     """Exercise the product ASM state machine instead of the host C model."""
     harness = temp / "menu_controller.asm"
     harness.write_text('''SECTION code_user
+NETCHESSZX_TABOPTION_STANDALONE EQU 1
 test_start:
     ld sp,0xff00
     ld ix,0x1234
@@ -249,18 +396,20 @@ test_start:
     ld de,timer_roll_font
     ld bc,128
     ldir
+    ld hl,gen_labels_seed
+    ld de,taboption_game_labels
+    ld bc,35
+    ldir
     ld hl,labels_seed
-    ld de,taboption_labels
-    ld bc,55
+    ld de,taboption_game_sub_labels
+    ld bc,70
     ldir
-    ld hl,transitions_seed
-    ld de,taboption_transitions
-    ld bc,11
-    ldir
-    ld hl,actions_seed
-    ld de,taboption_actions
-    ld bc,11
-    ldir
+    ld a,(custom_menu_seed)
+    or a
+    jr z,skip_custom_menu
+    ld hl,alt_menu
+    call _taboption_set_menu
+skip_custom_menu:
     ld a,(visible_seed)
     ld (taboption_visible_addr),a
     ld a,(focus_seed)
@@ -269,6 +418,8 @@ test_start:
     ld (taboption_item_addr),a
     ld a,(about_seed)
     ld (_spectrum_gui_about_visible_state),a
+    ld a,(mute_seed)
+    ld (_netchesszx_audio_mute),a
     ld a,(key_seed)
     ld l,a
     call _netchesszx_asm_menu_key
@@ -288,6 +439,64 @@ menu_done:
     ld (test_result),a
 test_done:
     jp test_done
+
+_fileui_open:      ld a,0x91
+                   jr record_action
+_menu_disconnect:  ld a,0x8d
+                   jr record_action
+_menu_reset:       ld a,0x8e
+                   jr record_action
+_menu_takeback:    ld a,0x92
+                   jr record_action
+_menu_draw:        ld a,0x93
+                   jr record_action
+_menu_resign:      ld a,0x94
+                   jr record_action
+_menu_note:        ld a,0x9a
+                   jr record_action
+_menu_flip:        ld a,0x8b
+                   jr record_action
+_menu_theme:       ld a,0x8f
+                   jr record_action
+_menu_asset:       ld a,0x95
+                   jr record_action
+_menu_hints:       ld a,0x96
+                   jr record_action
+_menu_view:        ld a,0x98
+                   jr record_action
+_game_stats_open:  ld a,0x97
+                   jr record_action
+_help_open:        ld a,0x9b
+                   jr record_action
+_about_open:       ld a,0x8c
+                   jr record_action
+alt_cb_go:         ld a,0xa1
+                   jr record_action
+alt_cb_fast:       ld a,0xa2
+                   jr record_action
+alt_cb_slow:       ld a,0xa3
+                   jr record_action
+_spectrum_audio_cue: ld a,0xa4             ; plus the cue in L
+                   add a,l
+                   jr record_action
+_spectrum_gui_notify_msg: ld a,0xa5-63     ; SOUND OFF (63), INFO (H = 0)
+                   add a,l
+                   add a,h
+record_action:
+    ld (action_called),a
+    ret
+
+alt_gen_labels:
+    DEFB "GO", 0, "MODE", 0
+alt_sub_labels:
+    DEFB "FAST ", "SLOW "
+alt_menu:
+    DEFB 2
+    DEFW alt_gen_labels
+    DEFW alt_sub_labels
+    DEFB 0, 2
+    DEFW alt_cb_go
+    DEFW alt_cb_fast, alt_cb_slow
 
 _spectrum_render_menu:
     ld a,l
@@ -316,12 +525,16 @@ nav_aliases:
     DEFB '7',0x81,'q',0x81,'8',0x84,'p',0x84
 
 test_result: defb 255
+custom_menu_seed: defb 0
 visible_seed: defb 0
 focus_seed: defb 0
 item_seed: defb 0
 about_seed: defb 0
 key_seed: defb 0
+mute_seed: defb 0
+_netchesszx_audio_mute: defb 0
 returned: defb 255
+action_called: defb 0
 visible_result: defb 255
 focus_result: defb 255
 item_result: defb 255
@@ -334,9 +547,8 @@ wait_calls: defb 0
 pump_calls: defb 0
 roll_spec: defb 255
 roll_dir: defb 255
-transitions_seed: defs 11
-actions_seed: defs 11
-labels_seed: defs 55
+gen_labels_seed: defs 35
+labels_seed: defs 70
 font_seed: defs 128
 _spectrum_gui_about_visible_state: defb 0
 _spectrum_frame_wait:
@@ -358,131 +570,162 @@ _spectrum_uart_background_pump:
 INCLUDE "asm/spectrum/timer_roll.asm"
 ''', encoding="ascii")
 
-    labels = [b"NTWRK", b"DISCN", b"RESET", b"OFFER",
-              b"TKBCK", b"DRAW ", b"RESGN", b"THEME", b"BOARD", b"ASSET",
-              b"HINTS"]
-    transitions = bytes((0x21, 0x22, 0x11, 0x64, 0x65,
-                         0x46, 0x54, 0xa8, 0xa9, 0x8a, 0x98))
-    actions = bytes((0, 0x8d, 0x8e, 0, 0x92,
-                     0x93, 0x94, 0, 0x8f, 0x95, 0x96))
+    child_base = {1: 0, 2: 2, 3: 6, 5: 12}
+    roots = {1: b"NTWRK", 2: b"OFFER", 3: b"THEME", 5: b"INFO "}
+    labels = [b"DISCN", b"RESET",
+              b"TKBCK", b"DRAW ", b"RESGN", b"NOTE ",
+              b"BOARD", b"ASSET", b"HINTS", b"FLIP ", b"VIEW ", b"MUTE ",
+              b"HELP ", b"ABOUT"]
     cases = [
         # name, visible, focus, item, about, key, inter-phase waits,
-        # return, visible, focus, item, render calls, render spec, cache label
+        # return, action_called, visible, focus, item, render calls, render spec, cache label
         ("hidden passthrough", 0, 2, 3, 0, ord('x'), 0,
-         ord('x'), 0, 2, 3, 0, 255, None),
+         ord('x'), 0, 0, 2, 3, 0, 255, None),
         ("about owns menu key", 0, 0, 0, 1, 0x90, 0,
-         0x90, 0, 0, 0, 0, 255, None),
+         0x90, 0, 0, 0, 0, 0, 255, None),
         ("cold garbage focus clamps before open", 0, 0xff, 0xa5, 0, 0x90, 0,
-         0, 1, 0, 0x91, 1, 1, None),
-        ("open on NTWRK enters DISCN", 0, 1, 9, 0, 0x90, 3,
-         0, 1, 1, 1, 1, 2, 1),
+         0, 0, 1, 0, 0, 1, 1, None),
+        ("open on NTWRK enters DISCN", 0, 1, 2, 0, 0x90, 3,
+         0, 0, 1, 1, 1, 1, 2, b"DISCN"),
         ("close and redraw roots", 1, 1, 2, 0, 0x90, 0,
-         0, 0, 1, 2, 1, 0, None),
-        ("left wraps", 1, 0, 0x91, 0, 0x83, 0,
-         0, 1, 5, 0x8c, 1, 0x85, None),
-        ("right wraps", 1, 5, 0x8c, 0, ord('p'), 0,
-         0, 1, 0, 0x91, 1, 0xa8, None),
-        ("enter NTWRK rolls to DISCN", 1, 0, 0x91, 0, ord('8'), 3,
-         0, 1, 1, 1, 1, 0x81, 1),
-        ("enter OFFER rolls to TKBCK", 1, 3, 0x8b, 0, ord('5'), 3,
-         0, 1, 2, 4, 1, 0x9a, 4),
-        ("enter THEME rolls to BOARD", 1, 3, 0x8b, 0, ord('8'), 3,
-         0, 1, 4, 8, 1, 0x9c, 8),
+         0, 0, 0, 1, 2, 1, 0, None),
+        ("left wraps", 1, 0, 0, 0, 0x83, 3,
+         0, 0, 1, 5, 1, 1, 0x85, b"HELP "),
+        ("right wraps", 1, 5, 0, 0, ord('p'), 0,
+         0, 0, 1, 0, 0, 1, 0xa8, None),
+        ("enter NTWRK rolls to DISCN", 1, 0, 0, 0, ord('8'), 3,
+         0, 0, 1, 1, 1, 1, 0x81, b"DISCN"),
+        ("THEME to OFFER", 1, 3, 1, 0, ord('5'), 6,
+         0, 0, 1, 2, 1, 1, 0x9a, b"TKBCK"),
+        ("enter THEME rolls to BOARD", 1, 4, 0, 0, ord('5'), 3,
+         0, 0, 1, 3, 1, 1, 0xa3, b"BOARD"),
         ("leave child rolls back LINKS", 1, 1, 2, 0, ord('8'), 6,
-         0, 1, 2, 4, 1, 0x8a, 4),
-        ("leave child rolls back MATCH", 1, 2, 4, 0, ord('8'), 3,
-         0, 1, 3, 0x8b, 1, 0x93, 3),
-        ("leave child rolls back THEME", 1, 4, 8, 0, ord('8'), 3,
-         0, 1, 5, 0x8c, 1, 0xa5, 7),
+         0, 0, 1, 2, 1, 1, 0x8a, b"TKBCK"),
+        ("leave child rolls back MATCH", 1, 2, 1, 0, ord('8'), 6,
+         0, 0, 1, 3, 1, 1, 0x93, b"BOARD"),
+        ("leave child rolls back THEME", 1, 3, 1, 0, ord('8'), 3,
+         0, 0, 1, 4, 0, 1, 0x9c, b"THEME"),
         ("LINK down", 1, 1, 1, 0, 0x82, 3,
-         0, 1, 1, 2, 0, 255, 2),
+         0, 0, 1, 1, 2, 0, 255, b"RESET"),
         ("LINK up wraps", 1, 1, 1, 0, ord('q'), 3,
-         0, 1, 1, 2, 0, 255, 2),
-        ("GAME numeric down", 1, 2, 4, 0, ord('6'), 3,
-         0, 1, 2, 5, 0, 255, 5),
-        ("THEME numeric up", 1, 4, 8, 0, ord('7'), 3,
-         0, 1, 4, 10, 0, 255, 10),
-        ("THEME down wraps children", 1, 4, 10, 0, 0x82, 3,
-         0, 1, 4, 8, 0, 255, 8),
-        ("leave child rolls back HINTS", 1, 4, 10, 0, ord('8'), 3,
-         0, 1, 5, 0x8c, 1, 0xa5, 7),
+         0, 0, 1, 1, 2, 0, 255, b"RESET"),
+        ("GAME numeric down", 1, 2, 1, 0, ord('6'), 3,
+         0, 0, 1, 2, 2, 0, 255, b"DRAW "),
+        ("leave child rolls back HINTS", 1, 3, 3, 0, ord('8'), 3,
+         0, 0, 1, 4, 0, 1, 0x9c, b"THEME"),
         ("LINK down wraps children", 1, 1, 2, 0, 0x82, 3,
-         0, 1, 1, 1, 0, 255, 1),
-        ("MATCH up wraps children", 1, 2, 4, 0, 0x81, 3,
-         0, 1, 2, 6, 0, 255, 6),
-        ("FILE action", 1, 0, 0x91, 0, 32, 0,
-         0x91, 0, 0, 0x91, 1, 0, None),
-        ("FLIP action", 1, 3, 0x8b, 0, 13, 0,
-         0x8b, 0, 3, 0x8b, 1, 0, None),
-        ("ABOUT action", 1, 5, 0x8c, 0, 13, 0,
-         0x8c, 0, 5, 0x8c, 1, 0, None),
+         0, 0, 1, 1, 1, 0, 255, b"DISCN"),
+        ("MATCH up wraps children", 1, 2, 1, 0, 0x81, 3,
+         0, 0, 1, 2, 4, 0, 255, b"NOTE "),
+        ("MATCH down reaches NOTE", 1, 2, 3, 0, 0x82, 3,
+         0, 0, 1, 2, 4, 0, 255, b"NOTE "),
+        ("NOTE down wraps to TKBCK", 1, 2, 4, 0, 0x82, 3,
+         0, 0, 1, 2, 1, 0, 255, b"TKBCK"),
+        ("enter INFO rolls to HELP", 1, 4, 0, 0, ord('p'), 3,
+         0, 0, 1, 5, 1, 1, 0xa5, b"HELP "),
+        ("INFO down reaches ABOUT", 1, 5, 1, 0, 0x82, 3,
+         0, 0, 1, 5, 2, 0, 255, b"ABOUT"),
+        ("INFO up wraps to ABOUT", 1, 5, 1, 0, 0x81, 3,
+         0, 0, 1, 5, 2, 0, 255, b"ABOUT"),
+        ("open on THEME while muted names SOUND", 0, 3, 0, 0, 0x90, 3,
+         0, 0, 1, 3, 1, 1, 4, b"BOARD"),
+        ("audio switch while muted", 1, 3, 6, 0, 13, 0,
+         0, 0xa4, 0, 3, 6, 1, 0, None),
+        ("FILE action", 1, 0, 0, 0, 32, 0,
+         0, 0x91, 0, 0, 0, 1, 0, None),
+        ("STATS action", 1, 4, 0, 0, 13, 0,
+         0, 0x97, 0, 4, 0, 1, 0, None),
+        ("HELP action", 1, 5, 1, 0, 13, 0,
+         0, 0x9b, 0, 5, 1, 1, 0, None),
+        ("ABOUT action", 1, 5, 2, 0, 13, 0,
+         0, 0x8c, 0, 5, 2, 1, 0, None),
     ]
     for focus, item, action in ((1, 1, 0x8d), (1, 2, 0x8e),
-                                (2, 4, 0x92), (2, 5, 0x93),
-                                (2, 6, 0x94), (4, 8, 0x8f),
-                                (4, 9, 0x95), (4, 10, 0x96)):
-        cases.append((f"child action {item}", 1, focus, item, 0, 13, 0,
-                      action, 0, focus, item, 1, 0, None))
+                                (2, 1, 0x92), (2, 2, 0x93),
+                                (2, 3, 0x94), (2, 4, 0x9a), (3, 1, 0x8f),
+                                (3, 2, 0x95), (3, 3, 0x96), (3, 4, 0x8b),
+                                (3, 5, 0x98), (3, 6, 0xa5), (5, 1, 0x9b),
+                                (5, 2, 0x8c)):
+        cases.append((f"child action {focus}:{item}", 1, focus, item, 0, 13, 0,
+                      0, action, 0, focus, item, 1, 0, None))
 
     total = 0
     for next_target in (False, True):
         binary = temp / ("menu_controller_next.bin" if next_target else
                          "menu_controller_classic.bin")
         symbols = assemble_vector(assembler, harness, [], binary,
-            defines=["NETCHESSZX_NEXT_BANKING"] if next_target else [])
+            defines=["NETCHESSZX_NEXT_BANKING" if next_target else "NETCHESSZX_CLASSIC_BOOT"])
         addr = lambda name: symbol_address(symbols, name)
         original = binary.read_bytes()
         assets, offsets = parse_defb_with_offsets((ROOT / "assets" /
             ("next" if next_target else "spectrum") / "ui_runtime_assets.asm").read_text())
         font = assets[offsets["timer_ikkle_packed"]:offsets["timer_ikkle_packed"] + 128]
 
-        for case in cases:
+        target_cases = cases + [
+            ("THEME numeric up", 1, 3, 1, 0, ord('7'), 3,
+             0, 0, 1, 3, 6, 0, 255, b"MUTE "),
+            ("THEME down wraps children", 1, 3, 6, 0, 0x82, 3,
+             0, 0, 1, 3, 1, 0, 255, b"BOARD"),
+        ]
+        for case in target_cases:
             (name, visible, focus, item, about, key, expected_waits,
-             expected_return, expected_visible, expected_focus, expected_item,
-             expected_calls, expected_render, cache_label) = case
+             expected_return, expected_action, expected_visible, expected_focus,
+             expected_item, expected_calls, expected_render, cache_label) = case
             image = bytearray(original)
 
             def seed(label, data):
                 offset = addr(label) - 0x8000
                 image[offset:offset + len(data)] = data
 
+            mute = int("while muted" in name)
             for label, value in (("visible_seed", visible), ("focus_seed", focus),
                                  ("item_seed", item), ("about_seed", about),
-                                 ("key_seed", key)):
+                                 ("key_seed", key), ("mute_seed", mute)):
                 seed(label, bytes((value,)))
-            seed("transitions_seed", transitions)
-            seed("actions_seed", actions)
-            seed("labels_seed", b"".join(labels))
             seed("font_seed", font)
+            seed("gen_labels_seed", b"FILE\0NTWRK\0OFFER\0THEME\0STATS\0INFO \0")
+            seed("labels_seed", b"".join(labels))
             binary.write_bytes(image)
             result, _, pc, _, _ = execute_vector(
                 emulator, binary, symbols, counter=1000000)
             ram = binary.with_suffix(".ram").read_bytes()
-            actual = (ram[addr("returned")], ram[addr("visible_result")],
-                      ram[addr("focus_result")], ram[addr("item_result")],
-                      ram[addr("render_calls")], ram[addr("render_last")],
-                      ram[addr("wait_calls")], ram[addr("pump_calls")])
-            expected = (expected_return, expected_visible, expected_focus,
-                        expected_item, expected_calls, expected_render,
-                        expected_waits, expected_waits)
+            actual = (ram[addr("returned")], ram[addr("action_called")],
+                      ram[addr("visible_result")], ram[addr("focus_result")],
+                      ram[addr("item_result")], ram[addr("render_calls")],
+                      ram[addr("render_last")], ram[addr("wait_calls")],
+                      ram[addr("pump_calls")])
+            expected = (expected_return, expected_action, expected_visible,
+                        expected_focus, expected_item, expected_calls,
+                        expected_render, expected_waits, expected_waits)
             assert result == 0 and pc == addr("test_done"), (next_target, name)
             assert actual == expected, (next_target, name, actual, expected)
+            # MUTE/SOUND: the switch flips SOUND; turning it on rings MOVE
+            # (cue 0, 0xa4), turning it off shows SOUND OFF (0xa5). An open
+            # names it from SOUND, nothing else touches the label.
+            opened = (visible, about, key) == (0, 0, 0x90)
+            labels_ram = addr("taboption_game_sub_labels")
+            assert ram[addr("_netchesszx_audio_mute")] == mute ^ (
+                expected_action in (0xa4, 0xa5)), (next_target, name)
+            assert ram[labels_ram + 55:labels_ram + 60] == (
+                (b"SOUND" if mute else b"MUTE ") if opened else b"MUTE "), (
+                next_target, name, ram[labels_ram + 55:labels_ram + 60])
             if cache_label is not None:
                 cache = 0x3f1d if next_target else 0x67d0
-                assert ram[cache:cache + 5] == labels[cache_label], (next_target, name)
+                assert ram[cache:cache + 5] == cache_label, (next_target, name, ram[cache:cache + 5], cache_label)
             leave_child_roll = {
                 "leave child rolls back LINKS": 0x20,
-                "leave child rolls back MATCH": 0x43,
-                "leave child rolls back THEME": 0x87,
-                "leave child rolls back HINTS": 0xa7,
+                "leave child rolls back MATCH": 0x10,
+                "leave child rolls back THEME": 0x10,
+                "leave child rolls back HINTS": 0x30,
+                "THEME to OFFER": 0x10,
             }
-            # First roll of the key: old/new label ids, then phase 2 with
-            # bit 6 set only for the reverse roll back to the group label.
             enter_roll = {
                 "open on NTWRK enters DISCN": 0x01,
+                "left wraps": 0x01,
                 "enter NTWRK rolls to DISCN": 0x01,
-                "enter OFFER rolls to TKBCK": 0x34,
-                "enter THEME rolls to BOARD": 0x78,
+                "enter OFFER rolls to TKBCK": 0x01,
+                "enter THEME rolls to BOARD": 0x01,
+                "enter INFO rolls to HELP": 0x01,
             }
             for rolls, direction in ((leave_child_roll, 0x42),
                                      (enter_roll, 0x02)):
@@ -495,6 +738,34 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                                  ("saved_sp", 0xff00)):
                 assert int.from_bytes(
                     ram[addr(label):addr(label) + 2], "little") == value, (next_target, name)
+            total += 1
+
+        # Also verify reusability via _taboption_set_menu with a 2-tab custom menu
+        for focus, item, key, exp_action, exp_focus, exp_item, exp_waits in (
+            (0, 0, 13, 0xa1, 0, 0, 0),
+            (0, 0, 0x83, 0, 1, 1, 3),
+            (1, 2, 13, 0xa3, 1, 2, 0),
+        ):
+            image = bytearray(original)
+            def seed(label, data):
+                offset = addr(label) - 0x8000
+                image[offset:offset + len(data)] = data
+            for label, value in (("custom_menu_seed", 1), ("visible_seed", 1),
+                                 ("focus_seed", focus), ("item_seed", item),
+                                 ("about_seed", 0), ("key_seed", key)):
+                seed(label, bytes((value,)))
+            seed("font_seed", font)
+            seed("gen_labels_seed", b"FILE\0NTWRK\0OFFER\0THEME\0STATS\0INFO \0")
+            seed("labels_seed", b"".join(labels))
+            binary.write_bytes(image)
+            result, _, pc, _, _ = execute_vector(
+                emulator, binary, symbols, counter=1000000)
+            ram = binary.with_suffix(".ram").read_bytes()
+            assert result == 0 and pc == addr("test_done")
+            assert ram[addr("action_called")] == exp_action
+            assert ram[addr("focus_result")] == exp_focus
+            assert ram[addr("item_result")] == exp_item
+            assert ram[addr("wait_calls")] == exp_waits
             total += 1
     print(f"Roller menu controller: {total} Classic/Next navigation, action and ABI cases passed")
 
@@ -515,6 +786,7 @@ def main():
     total = 0
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
+        check_timer_format(assembler, emulator, temp)
         check_phase_steps(assembler, emulator, temp)
         check_menu_roll(assembler, emulator, temp)
         check_menu_controller(assembler, emulator, temp)
@@ -569,7 +841,26 @@ _spectrum_gui_about_visible_state: defb 0
 _spectrum_render_menu: ret
 _netchesszx_setup_nav_key_alias: ret
 _spectrum_frame_wait: ret
-_spectrum_uart_background_pump: ret
+_spectrum_uart_background_pump:
+_fileui_open:
+_menu_disconnect:
+_menu_reset:
+_menu_takeback:
+_menu_draw:
+_menu_resign:
+_menu_note:
+_menu_flip:
+_menu_theme:
+_menu_asset:
+_menu_hints:
+_menu_view:
+_game_stats_open:
+_help_open:
+_about_open:
+_spectrum_audio_cue:
+_spectrum_gui_notify_msg:
+    ret
+_netchesszx_audio_mute: defb 0
 INCLUDE "asm/spectrum/timer_roll.asm"
 ''', encoding="ascii")
         for next_target in (False, True):

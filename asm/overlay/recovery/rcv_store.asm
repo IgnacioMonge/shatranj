@@ -19,8 +19,7 @@ PUBLIC rcv_scan
 PUBLIC rcv_crc
 PUBLIC rcv_close
 PUBLIC rcv_magic
-PUBLIC rcv_path0
-PUBLIC rcv_path1
+PUBLIC rcv_slot_path
 PUBLIC rcv_valid
 PUBLIC rcv_newest
 PUBLIC rcv_keep
@@ -53,7 +52,7 @@ ENDIF
 rcv_scan_both:
     xor a
     ld (rcv_valid), a
-    ld hl, rcv_path0
+    call rcv_slot_path
     call rcv_scan
     cp 2
     jr z, rcv_scan_uncertain
@@ -66,7 +65,8 @@ rcv_scan_both:
     xor a
     call rcv_take
 rcv_scan_slot1:
-    ld hl, rcv_path1
+    ld a, 1
+    call rcv_slot_path
     call rcv_scan
     cp 2
     jr z, rcv_scan_uncertain
@@ -253,21 +253,23 @@ rcv_crc_next:
 
 rcv_magic:
     DEFM "SRC2"
+
+; A = slot 0 or 1. HL = its path: one name whose digit is patched on every
+; use (Next overlay pages persist between calls). Destroys A.
+rcv_slot_path:
+    add a, '0'
+    ld (rcv_path_digit), a
+    ld hl, rcv_path
+    ret
+rcv_path:
 IFDEF NETCHESSZX_SPECTRANEXT
-rcv_path0:
-    DEFM "/CFG/SHATRCV0.RCV"
-    DEFB 0
-rcv_path1:
-    DEFM "/CFG/SHATRCV1.RCV"
-    DEFB 0
+    DEFM "/CFG/SHATRCV"
 ELSE
-rcv_path0:
-    DEFM "/SYS/CONFIG/SHATRCV0.RCV"
-    DEFB 0
-rcv_path1:
-    DEFM "/SYS/CONFIG/SHATRCV1.RCV"
-    DEFB 0
+    DEFM "/SYS/CONFIG/SHATRCV"
 ENDIF
+rcv_path_digit:
+    DEFM "0.RCV"
+    DEFB 0
 
 ; Overlay-local; every entry sets rcv_keep and rcv_scan_both (or, for a
 ; write, the resident _spectrum_rcv_cache) sets the rest before use (Next

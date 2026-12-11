@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tools.gen_overlay_atlas import ORDER  # noqa: E402
+from tools.gen_overlay_atlas import ORDER, paged_overlay_path  # noqa: E402
 
 
 def source(path):
@@ -22,6 +22,98 @@ def source(path):
 
 
 class SpectraNextBuildTests(unittest.TestCase):
+    def test_size_gate_rejects_missing_baseline_growth_and_stack_floor(self):
+        with tempfile.TemporaryDirectory() as tmp_name:
+            work = Path(tmp_name)
+            symbols = work / "image.map"
+            sizes = work / "overlays.json"
+            baseline = work / "baseline.json"
+            symbols.write_text("__DATA_END_tail = $8000 ;\n"
+                               "__bss_user_head = $8000 ;\n"
+                               "__bss_user_tail = $8100 ;\n"
+                               "__register_sp = $FE00 ;\n")
+            sizes.write_text('{"RULES": 123}')
+            args = ["--map", str(symbols), "--overlay-sizes", str(sizes)]
+            for flag, length in (("--code-bin", 4352), ("--tap", 4500),
+                                 ("--ovl", 500), ("--dat", 10)):
+                path = work / flag[2:]
+                path.write_bytes(bytes(length))
+                args += [flag, str(path)]
+            command = ["make", "--no-print-directory", "-s",
+                       "-o", "spectranext-driver-check",
+                       "-o", "spectranext-size-report", "-o", "spectranext-abi-check",
+                       "spectranext-size-check",
+                       f"PYTHON={sys.executable}",
+                       "SPXN_SIZE_ARGS=" + " ".join(f'"{arg}"' for arg in args),
+                       f"SPXN_SIZE_BASELINE={baseline.as_posix()}"]
+
+            def gate():
+                return subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+
+            missing = gate()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("size baseline missing", missing.stderr)
+            subprocess.run([sys.executable, "tools/gen_size_report.py", *args,
+                            "--write-baseline", str(baseline)], cwd=ROOT,
+                           capture_output=True, text=True, check=True)
+            accepted = gate()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            original = symbols.read_text()
+            for changed, message in (
+                (original.replace("$8000", "$8001", 1), "RESIDENT grew by 1"),
+                (original.replace("$8100", "$8101"), "SP_GAP shrank by 1"),
+                (original.replace("$FE00", "$82FF"), "below hard floor 512"),
+            ):
+                with self.subTest(message=message):
+                    symbols.write_text(changed)
+                    rejected = gate()
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn(message, rejected.stderr)
+            symbols.write_text(original)
+            sizes.write_text('{"RULES": 124}')
+            rejected = gate()
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("OVL_RULES grew by 1", rejected.stderr)
+
+    def test_driver_gate_requires_the_pinned_clean_revision(self):
+        with tempfile.TemporaryDirectory() as tmp_name:
+            work = Path(tmp_name)
+            driver = work / "driver"
+            driver.mkdir()
+            source_file = driver / "spxn.c"
+            source_file.write_text("original\n")
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=work, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q")
+            git("add", "driver")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "Fixture")
+            revision = git("rev-parse", "HEAD")
+
+            def gate(expected=revision):
+                return subprocess.run(
+                    ["make", "--no-print-directory", "-s", "spectranext-driver-check",
+                     f"SPXN_DIR={driver.as_posix()}", f"SPXN_DRIVER_REVISION={expected}"],
+                    cwd=ROOT, capture_output=True, text=True)
+
+            accepted = gate()
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            wrong = gate("0" * 40)
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("driver must be at", wrong.stderr)
+            source_file.write_text("modified\n")
+            dirty = gate()
+            self.assertNotEqual(dirty.returncode, 0)
+            self.assertIn("driver has local changes", dirty.stderr)
+            source_file.write_text("original\n")
+            (driver / "extra.h").write_text("untracked\n")
+            untracked = gate()
+            self.assertNotEqual(untracked.returncode, 0)
+            self.assertIn("driver has local changes", untracked.stderr)
+
     def test_busy_reply_survives_overlay_packet_scratch_reuse(self):
         app = source("src/spectrum/app/app.c")
         spxn = app.split(
@@ -88,7 +180,12 @@ class SpectraNextBuildTests(unittest.TestCase):
 
             def run(size, cap=None):
                 for name in ORDER:
-                    (build / f"SHATRANJ_{name}.OVL").write_bytes(b"x" * size)
+                    # No entries, so the Spectranext relink copy is identical.
+                    data = bytes(1) + b"x" * (size - 1)
+                    (build / f"SHATRANJ_{name}.OVL").write_bytes(data)
+                    paged = paged_overlay_path(build, "SHATRANJ", name)
+                    paged.parent.mkdir(parents=True, exist_ok=True)
+                    paged.write_bytes(data)
                 return subprocess.run(
                     command,
                     cwd=root,
@@ -273,7 +370,7 @@ class SpectraNextBuildTests(unittest.TestCase):
 
         main = app[app.index("int main(void)") :]
         setup = re.search(
-            r"config_state\s*=\s*session_setup_run\s*\(\s*config_state\s*\)\s*;",
+            r"config_state\s*=\s*session_setup_run\s*\(\s*config_state\b[^;]*\)\s*;",
             main,
         )
         preflight_call = re.search(
@@ -319,7 +416,7 @@ class SpectraNextBuildTests(unittest.TestCase):
 
         session = re.search(
             r"\bconfig_state\s*=\s*session_setup_run\s*"
-            r"\(\s*config_state\s*\)\s*;",
+            r"\(\s*config_state\b[^;]*\)\s*;",
             setup,
         )
         self.assertIsNotNone(session)

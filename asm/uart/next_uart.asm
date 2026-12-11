@@ -1,138 +1,92 @@
-; UART backend: status-only ready and defensive read; no prefetch cache.
-;
-; UART backend for ESP connected to the ZX Spectrum Next internal UART.
-; Exposes the same z88dk/SDCC ABI as divmmc_uart.asm:
-;   _net_uart_init / _net_uart_send / _net_uart_read
-;   _net_uart_ready / _net_uart_ready_fast
-;
-; Ports (SpecNext):
-;   0x133B = TX / status read (bit0=RX ready, bit1=TX buffer full)
-;   0x143B = RX read / baud divisor write
-;   0x153B = UART select (0x30 = ESP and write baud prescaler high bits)
-;   0x163B = frame format
-;   nextreg 0x243B/0x253B = register access
-;   0x11 = video timing (0..7), 0x05 bit 2 = 60 Hz
-
+; Shatranj SDCC/IY ABI and recovery policy over the vendored UartZX Next core.
 SECTION code_user
 
-PUBLIC _net_uart_init
-PUBLIC _net_uart_send
-PUBLIC _net_uart_rx_error
-PUBLIC _net_uart_read
-PUBLIC _net_uart_ready
-PUBLIC _net_uart_ready_fast
-PUBLIC _net_uart_direct_idle_ticks
-PUBLIC _net_uart_hard_reset
+PUBLIC _net_uart_init, _net_uart_send, _net_uart_rx_error
+PUBLIC _net_uart_read, _net_uart_ready, _net_uart_ready_fast
+PUBLIC _net_uart_direct_idle_ticks, _net_uart_hard_reset
 PUBLIC _net_uart_set_baud_230400
+PUBLIC _net_uart_tx_failed, _net_uart_tx_budget
+EXTERN _spectrum_uart_background_pump
 
-UART_TX            EQU 0x133B
-UART_RX            EQU 0x143B
-UART_SEL           EQU 0x153B
-UART_FRAME         EQU 0x163B
-UART_SET_BAUD      EQU 0x143B
-UART_GET_STATUS    EQU 0x133B
-UART_TX_FULL       EQU 0x02
-UART_RX_DATA_READY EQU 0x01
-UART_SEL_ESP_BAUD_HI0 EQU 0x30
-UART_FRAME_RESET_8N1  EQU 0x98
-UART_FRAME_8N1        EQU 0x18
-NEXTREG_SELECT     EQU 0x243B
-NEXTREG_RESET      EQU 0x02
-NEXTREG_DATA       EQU 0x253B
-NEXTREG_VIDEO_TIMING EQU 0x11
-NEXTREG_PERIPHERAL_1 EQU 0x05
-NEXT_TIMING_COUNT  EQU 8
-NEXT_TIMING_DEFAULT EQU 0       ; base VGA timing, safe fallback
+INCLUDE "asm/vendor/uartzx/src/next_core_try.inc"
+INCLUDE "asm/vendor/uartzx/src/next_baud_230400.inc"
+INCLUDE "asm/vendor/uartzx/src/next_try_write.inc"
 
-SECTION bss_user
-_net_uart_rx_error: DEFS 1
-
-SECTION data_user
-
-; Two-frame DIRECT read timeouts per three seconds: 75 at 50 Hz, 90 at
-; 60 Hz. net_uart_init refreshes this from nextreg 0x05 before sessions run.
-; The golden mapping lives in test_next_refresh_rate_mapping().
-_net_uart_direct_idle_ticks: DEFB 75
-
-SECTION code_user
+DEFC _net_uart_rx_error = uart_rx_errors
+DEFC _net_uart_tx_failed = uart_tx_failed
+DEFC _net_uart_ready_fast = _net_uart_ready
 
 _net_uart_init:
-    xor a
-    ld (_net_uart_rx_error), a
-
-    ld bc, UART_SEL
-    ld a, UART_SEL_ESP_BAUD_HI0
+    call uart_init
+    ld hl, 4096
+    ld (_net_uart_tx_budget), hl
+    ; Session pacing is application policy, independent of the baud table.
+    di
+    ld bc, NEXTREG_SELECT
+    ld a, 0x05
     out (c), a
-
-    inc b                       ; UART_FRAME = UART_SEL + 0x0100
-    ld a, UART_FRAME_RESET_8N1
-    out (c), a
-    ld a, UART_FRAME_8N1
-    out (c), a
-
-    ; CF is still clear from the leading XOR A: keep the 115200 divisor.
-    jp next_uart_set_baud_from_table
-
-; fastcall: byte in L. Returns L=0 sent, L=1 timed out.
-; Bounded wait (256 polls, ~mirrors divmmc_uart) so a stuck/unplugged ESP
-; cannot freeze the app forever on a self-loop; caller retries/aborts.
-_net_uart_send:
-    ld bc, UART_GET_STATUS
-    ld d, 0
-next_uart_send_wait:
-    call next_uart_status
-    and UART_TX_FULL
-    jr z, next_uart_send_ready
-    dec d
-    jr nz, next_uart_send_wait
-    ld l, 1              ; timed out: report, do not hang
-    ret
-next_uart_send_ready:
-    out (c), l
-    ld l, 0
-    ret
-
-; Status reads clear hardware framing/overflow flags, including reads during TX.
-; Preserve the original status in A; latch fault bits until explicit reinit/flush.
-; BC is the status port; E is scratch, D/L (TX counter/byte) are preserved.
-next_uart_status:
-    in a, (c)
-    ld e, a
-    and 0x64
-    ld a, e
-    ret z
-    ld a, (_net_uart_rx_error)
-    or e
-    and 0x64
-    ld (_net_uart_rx_error), a
-    ld a, e
-    ret
-
-; CF=1 and A=byte if available; CF=0 if no byte.
-next_uart_raw_read:
-    ld bc, UART_GET_STATUS
-    call next_uart_status
-    rrca
-    ret nc
     inc b
     in a, (c)
+    ei
+    and 4
+    ld a, 75
+    jr z, next_uart_store_idle_ticks
+    ld a, 90
+next_uart_store_idle_ticks:
+    ld (_net_uart_direct_idle_ticks), a
     ret
 
+; fastcall L input, L=0 queued / L=1 failed. Shared transaction budget.
+; Service RX on every attempt; RX faults never truncate TX.
+_net_uart_send:
+    ld a, (uart_tx_failed)
+    or a
+    jr nz, next_uart_send_failed
+next_uart_send_attempt:
+    push hl
+    ld hl, (_net_uart_tx_budget)
+    ld a, h
+    or l
+    jr z, next_uart_send_exhausted
+    dec hl
+    ld (_net_uart_tx_budget), hl
+    call _spectrum_uart_background_pump
+    pop hl
+    ld a, l
+    call uart_try_write
+    jr c, next_uart_send_attempt
+    ld l, 0
+    ret
+next_uart_send_exhausted:
+    pop hl
+    inc a
+    ld (uart_tx_failed), a
+next_uart_send_failed:
+    ld l, 1
+    ret
+
+; Raw status poll also serves the bounded discard under a latched RX fault.
+; Platform ready/read gate delivery; every status reader captures clear-on-read bits.
 _net_uart_ready:
-    ld bc, UART_GET_STATUS
-    call next_uart_status
+    ld bc, UART_TX
+    in a, (c)
+    and UART_STATUS_MASK
+    cp UART_RX_OVERFLOW
+    call nc, uart_latch_rx_error
     and 1
     ld l, a
     ret
 
-DEFC _net_uart_ready_fast = _net_uart_ready
-
 _net_uart_read:
-    call next_uart_raw_read
+    call uart_read_raw
     ld l, a
     ret c
     ld l, 0
     ret
+
+_net_uart_set_baud_230400:
+    ld hl, uart_baud_230400
+    jp uart_set_baud
 
 ; Last-resort ESP reset through NextReg 0x02 bit 7.
 ; Uses ROM IM1 frame interrupts and returns with interrupts enabled. The CRT
@@ -166,84 +120,10 @@ next_uart_reset_boot:
     djnz next_uart_reset_boot
     ret
 
-; Reads nextreg 0x11 (video timing index 0..7) and writes the matching
-; divisor to the UART baud register. 230400 is ceil(115200 divisor / 2),
-; so both rates share the one authoritative timing table.
-; Index out of range (>= NEXT_TIMING_COUNT, e.g. garbage from a buggy or
-; future nextreg) is CLAMPED to NEXT_TIMING_DEFAULT (mode 0) instead of
-; wrapping, so a bad index never silently selects a wrong-but-valid baud.
-; These are normal app/preflight paths, so this helper owns DI/EI
-; unconditionally.
-_net_uart_set_baud_230400:
-    scf                         ; halve the 115200 divisor below
-next_uart_set_baud_from_table:
-    push af
-    ld hl, baud_table_115200
-    di
-    ld bc, NEXTREG_SELECT
-    ld a, NEXTREG_VIDEO_TIMING
-    out (c), a
-    ld bc, NEXTREG_DATA
-    in a, (c)
-    ld e, a
-    dec b
-    ld a, NEXTREG_PERIPHERAL_1
-    out (c), a
-    inc b
-    in a, (c)
-    ld d, a
-    ei
-    ld a, e
-    cp NEXT_TIMING_COUNT
-    jr c, next_uart_index_valid
-    ld a, NEXT_TIMING_DEFAULT
-next_uart_index_valid:
-    ld e, a
-    bit 2, d
-    ld a, 75               ; LD preserves the Z flag produced by BIT
-    jr z, next_uart_store_idle_ticks
-    ld a, 90
-next_uart_store_idle_ticks:
-    ld (_net_uart_direct_idle_ticks), a
-    ld a, e
-    add a, a
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    ex de, hl
-    pop af
-    jr nc, next_uart_write_baud
-    inc hl
-    srl h
-    rr l
+SECTION bss_user
+INCLUDE "asm/vendor/uartzx/src/next_vars.inc"
+_net_uart_tx_budget: DEFW 0
 
-next_uart_write_baud:
-    ld bc, UART_SET_BAUD
-    ld a, l
-    and 0x7F
-    out (c), a
-    ld a, h
-    rl l
-    rla
-    or 0x80
-    out (c), a
-    ret
-
-; 115200 baud divisors indexed by nextreg 0x11 video timing mode (0..7).
-; Derivation: divisor = uart_clk / baud, where uart_clk tracks the Next
-; master clock per video timing. Mode 0 anchor: 28000000 / 115200 = 243.05
-; -> 243 (exact). Subsequent entries follow the per-mode uart_clk; confirm
-; each against the SpecNext UART spec during HW validation (Inc 3).
-;   idx 0: base VGA timing   -> 243
-;   idx 1: VGA setting 1     -> 248
-;   idx 2: VGA setting 2     -> 256
-;   idx 3: VGA setting 3     -> 260
-;   idx 4: VGA setting 4     -> 269
-;   idx 5: VGA setting 5     -> 278
-;   idx 6: VGA setting 6     -> 286
-;   idx 7: HDMI timing       -> 234
-baud_table_115200:
-    DEFW 243, 248, 256, 260, 269, 278, 286, 234
+SECTION data_user
+; Two-frame DIRECT read timeouts per three seconds, refreshed by init.
+_net_uart_direct_idle_ticks: DEFB 75

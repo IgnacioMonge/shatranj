@@ -108,6 +108,12 @@ dbh_mid:
     ret
 
 restore_board_frame_attrs:
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    ret nz
+rbfa_2d:
+ENDIF
     ; ABOUT asset leaves only frame bits in the right/bottom border bytes.
     call board_light_line_attr
     ld (tmp_attr), a
@@ -163,6 +169,11 @@ draw_one_board_square:
     ld a, ' '
 dobs_piece_ready:
     ld (piece_char), a
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, c3d_store_piece
+ENDIF
     call square_parity
     jr z, dobs_light
     ld a, (_netchesszx_board_dark_attr)

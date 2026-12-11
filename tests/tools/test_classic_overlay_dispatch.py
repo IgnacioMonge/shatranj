@@ -6,13 +6,18 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import required_tool
+from test_spectrum_asm_vectors import required_tool, symbol_address
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def block(source, start, end):
     return source[source.index(start):source.index(end, source.index(start))]
+
+
+def div_table(count):
+    """The C1 divMMC slot table the Classic boot loader needs: every id on SD."""
+    return f"ovl_div_sig_addr EQU 0x3de0\novl_div_slots:\n    DEFS {count}\n"
 
 
 def check_dispatch(work, source):
@@ -22,14 +27,15 @@ def check_dispatch(work, source):
         "IFNDEF NETCHESSZX_CLASSIC_BOOT\n_spectrum_assets_load:",
     )
     production += block(source, "assets_fail:", "_netchesszx_piece_set_load:")
-    production += block(source, "ovl_call_loaded:", "ovl_select_atlas_entry:")
+    production += block(source, "ovl_call_loaded:",
+                        "IFNDEF NETCHESSZX_SPECTRANEXT\novl_select_atlas_entry:")
     prefix = source[:source.index("SECTION bss_user")]
     prefix = re.sub(r"(?m)^(?:SECTION|PUBLIC|EXTERN)\b[^\n]*", "", prefix)
     (work / "overlay_atlas_table.asm").write_text("ovl_atlas_count EQU 2\n")
     harness = (ROOT / "tests/spectrum/classic_overlay_dispatch_vector.asm").read_text()
     (work / "vector.asm").write_text(harness + prefix + production)
     for command in (
-        [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.",
+        [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.", f"-I={ROOT}",
          "-O=.", "-o=vector.bin", "vector.asm"],
         [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc", "8000",
          "-end", "0", "-counter", "1000000", "-output", "vector.ram", "vector.bin"],
@@ -293,7 +299,7 @@ clear_{fails}:
     (work / "load.asm").write_text(
         LOAD_HARNESS.format(cases="".join(cases)) + loader)
     for command in (
-        [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.",
+        [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.", f"-I={ROOT}",
          "-O=.", "-o=load.bin", "load.asm"],
         [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc", "8000",
          "-end", "0", "-counter", "1000000", "-output", "load.ram", "load.bin"],
@@ -304,15 +310,722 @@ clear_{fails}:
     assert ram[0xF800] == 0, f"Classic load-retry vector failed: {ram[0xF800]}"
 
 
-# Classic overlay owning each traced call; T and E load nothing here.
+# 128K cache: id, then its atlas size (None = id past the atlas). Ids 2 and 10
+# use slots 2 and 3 of banks 0 and 1, so their flat-memory sources differ.
+BANK_SIZES = [100, 100, 300] + [100] * 7 + [2047]
+BANK_CASES = [(2, 300), (10, 2047), (len(BANK_SIZES), None)]
+
+BANK_HARNESS = """
+SECTION code_user
+SECTION code_home
+SECTION code_user
+    ld sp, 0xFF00
+    ld a, 254
+    ld (0xF800), a
+    ld a, 0xC3
+    ld (0x0008), a
+    ld hl, bank_rst8
+    ld (0x0009), hl
+    ld iy, 0x5C3A
+    ld hl, 0xC000
+bank_seed:                         ; flat RAM: every bank's slot reads H xor L
+    ld a, h
+    xor l
+    ld (hl), a
+    inc hl
+    ld a, h
+    cp 0xF8
+    jr nz, bank_seed
+    ld hl, 0x6800
+    ld de, 0x6801
+    ld bc, 2048
+    ld (hl), 0xA5
+    ldir
+    ld hl, 0x5555
+    ld (ovl_load_size), hl
+    ld a, 0x55
+    ld (_spectrum_overlay_loaded_id), a
+    ld a, 1
+    ld (ovl_cache_ready), a
+    ld a, {ovl_id}
+    ld (ovl_id), a
+    ld a, 0x3F                     ; the ROM's I, interrupts off
+    ld i, a
+    call ovl_ensure_loaded
+    ld a, 0
+    rla
+    ld (bank_carry), a
+    ld a, i                        ; P/V = IFF2
+    ld (bank_i), a
+    push af
+    pop bc
+    ld a, c
+    and 4
+    ld (bank_iff), a
+    xor a
+    ld (0xF800), a
+    jp 0
+bank_rst8:                         ; esxDOS must not be reached
+    ex (sp), hl
+    inc hl
+    ex (sp), hl
+    ld hl, bank_sd_calls
+    inc (hl)
+    scf
+    ret
+_spectrum_uart_background_pump:
+    ld hl, bank_pump_calls
+    inc (hl)
+    ret
+_spectrum_classic_128k: defb {flag}
+bank_carry: defb 0xFF
+bank_i: defb 0
+bank_iff: defb 0
+bank_sd_calls: defb 0
+bank_pump_calls: defb 0
+"""
+
+
+def check_bank_load(work, source, flag):
+    """With 128K paging a load copies the atlas size of slot id%7 from 0xC000
+    into the slot, never touches esxDOS, and rejects an id past the atlas.
+    Flag 2 (128K/+2) copies under DI with I = 0 and leaves I = 0xFE with
+    interrupts on; ticks raises no interrupt, so its HALT becomes a NOP."""
+    loader = "\n".join(line for line in source.splitlines()
+                       if not line.startswith("EXTERN"))
+    if flag == 2:
+        safe_halt = "caller's DI.\n    halt\n"
+        assert loader.count(safe_halt) == 1
+        loader = loader.replace(safe_halt, "caller's DI.\n    nop\n")
+    offsets = [0]
+    for size in BANK_SIZES:
+        offsets.append(offsets[-1] + size)
+    (work / "overlay_atlas_table.asm").write_text(
+        f"ovl_atlas_count EQU {len(BANK_SIZES)}\novl_atlas_table:\n"
+        f"    DW {', '.join(map(str, offsets))}\n" + div_table(len(BANK_SIZES)))
+    for ovl_id, size in BANK_CASES:
+        (work / "bank.asm").write_text(
+            BANK_HARNESS.format(ovl_id=ovl_id, flag=flag) + loader)
+        for command in (
+            [required_tool("z88dk-z80asm"), "-DNETCHESSZX_CLASSIC_BOOT", "-b",
+             "-m", "-r0x8000", "-I.", f"-I={ROOT}", "-O=.", "-o=bank.bin", "bank.asm"],
+            [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc",
+             "8000", "-end", "0", "-counter", "3000000", "-output", "bank.ram",
+             "bank.bin"],
+        ):
+            result = subprocess.run(command, cwd=work, text=True,
+                                    capture_output=True)
+            assert result.returncode == 0, result.stdout + result.stderr
+        ram = (work / "bank.ram").read_bytes()
+        symbols = (work / "bank.map").read_text()
+
+        def byte(name):
+            return ram[symbol_address(symbols, name)]
+
+        state = (ram[0xF800], byte("bank_carry"), byte("bank_sd_calls"),
+                 byte("bank_pump_calls"), byte("_spectrum_overlay_loaded_id"),
+                 byte("ovl_cache_ready"))
+        load_size = int.from_bytes(
+            ram[symbol_address(symbols, "ovl_load_size"):][:2], "little")
+        interrupts = (byte("bank_i"), byte("bank_iff"))
+        if size is None or flag == 1:
+            assert interrupts == (0x3F, 0), (flag, ovl_id, interrupts)
+        else:
+            assert interrupts == (0xFE, 4), (flag, ovl_id, interrupts)
+        if size is None:
+            assert state == (0, 1, 0, 0, 0xFF, 0), (ovl_id, state)
+            assert load_size == 0x5555, (ovl_id, load_size)
+            assert ram[0x6800:0x7001] == b"\xA5" * 2049, ovl_id
+            continue
+        assert state == (0, 0, 0, 1, ovl_id, 1), (ovl_id, state)
+        assert load_size == size, (ovl_id, load_size)
+        src = 0xC000 + (ovl_id % 7) * 2048
+        want = bytes((a ^ (a >> 8)) & 0xFF for a in range(src, src + size))
+        assert ram[0x6800:0x6800 + size] == want, (ovl_id, hex(src))
+        assert ram[0x6800 + size] == 0xA5, (ovl_id, "copied past the size")
+
+
+
+REAL_BANK_HARNESS = r"""
+SECTION code_user
+SECTION code_home
+SECTION code_user
+DEFC frame_clock_frames = 0x5c78
+    ld sp, 0xfd00
+    di
+    xor a
+    ld i, a
+    ld ix, real_ports
+real_seed_bank:
+    ld a, (ix+0)
+    or a
+    jr z, real_seeded
+    ld d, a
+    ld bc, 0x7ffd
+    out (c), a
+    ld hl, 0xc000
+real_seed_byte:
+    ld a, h
+    xor l
+    xor d
+    ld (hl), a
+    inc hl
+    ld a, h
+    cp 0xf8
+    jr nz, real_seed_byte
+    ld hl, 0xfe00
+    ld de, 0xfe01
+    ld bc, 256
+    ld (hl), 0xfd
+    ldir
+    ld a, 0xc3
+    ld (0xfdfd), a
+    ld hl, 0xff01
+    ld (0xfdfe), hl
+    ld hl, real_isr
+    ld de, 0xff01
+    ld bc, real_isr_end - real_isr
+    ldir
+    inc ix
+    jr real_seed_bank
+real_seeded:
+    ld bc, 0x7ffd
+    ld a, 0x10
+    out (c), a
+    ld a, 0x69
+    ld (0xf900), a
+    ld hl, 0x6800
+    ld de, 0x6801
+    ld bc, 2048
+    ld (hl), 0xa5
+    ldir
+    ld hl, 0x5555
+    ld (ovl_load_size), hl
+    ld a, 0x55
+    ld (_spectrum_overlay_loaded_id), a
+    ld a, 1
+    ld (ovl_cache_ready), a
+    ld a, (real_flag)
+    ld (_spectrum_classic_128k), a
+    ld a, (real_id)
+    ld (ovl_id), a
+    xor a
+    ld (real_sd_calls), a
+    ld (real_pump_calls), a
+    ld hl, 0xfffe
+    ld (0x5c78), hl
+    ld a, 0xfe
+    ld i, a
+    im 2
+    ei
+    halt
+    ld de, 1400                        ; put the next IRQ inside a 2048-byte LDIR
+real_delay:
+    dec de
+    ld a, d
+    or e
+    jr nz, real_delay
+    ld ix, 0x1357
+    ld iy, 0x5c3a
+    call ovl_ensure_loaded
+    push af
+    pop bc
+    ld a, c
+    and 1
+    ld (real_observed), a
+    ld a, i
+    ld (real_observed + 1), a
+    push af
+    pop bc
+    ld a, c
+    and 4
+    ld (real_observed + 2), a
+    di
+    ld hl, 0
+    add hl, sp
+    ld (real_observed + 3), hl
+    push ix
+    pop hl
+    ld (real_observed + 5), hl
+    push iy
+    pop hl
+    ld (real_observed + 7), hl
+    ld a, (0xf900)                      ; only bank 0 carries this marker
+    ld (real_observed + 9), a
+    ld a, (ovl_cache_ready)
+    ld (real_observed + 10), a
+    ld a, (_spectrum_overlay_loaded_id)
+    ld (real_observed + 11), a
+    ld hl, (ovl_load_size)
+    ld (real_observed + 12), hl
+    ld hl, (0x5c78)
+    ld (real_observed + 14), hl
+    ld a, (real_pump_calls)
+    ld (real_observed + 16), a
+    ld a, (real_sd_calls)
+    ld (real_observed + 17), a
+    ld a, 'S'
+    call real_emit_char
+    ld hl, real_observed
+    ld de, 18
+    call real_emit_block
+    ld hl, 0x6800
+    ld de, (real_length)
+    call real_emit_block
+    ld a, 10
+    call real_emit_char
+real_done:
+    jp real_done
+real_emit_block:
+    ld a, (hl)
+    rrca
+    rrca
+    rrca
+    rrca
+    call real_emit_nibble
+    ld a, (hl)
+    call real_emit_nibble
+    inc hl
+    dec de
+    ld a, d
+    or e
+    jr nz, real_emit_block
+    ret
+real_emit_nibble:
+    and 15
+    add a, '0'
+    cp '9' + 1
+    jr c, real_emit_char
+    add a, 7
+real_emit_char:
+    push bc
+    ld bc, 255
+    out (c), a
+    pop bc
+    ret
+_spectrum_uart_background_pump:
+    ld hl, real_pump_calls
+    inc (hl)
+    ret
+real_ports: DEFB 0x10, 0x11, 0x13, 0x14, 0x16, 0x17, 0
+DEFC _spectrum_classic_128k = 0xfa00
+real_flag: DEFB 1
+real_id: DEFB 0
+real_length: DEFW 0
+real_pump_calls: DEFB 0
+real_sd_calls: DEFB 0
+real_observed: DEFS 18
+"""
+
+
+def check_real_banks(work, source):
+    """Run the unmodified loader and HALT on ticks' banked ZX128 model.
+    Periodic IRQs execute the cache-bank ISR during large interrupts-on copies.
+    This models CPU paging/IRQs, not ULA contention, refresh lockups or NMI."""
+    sizes = [2048 if n % 7 == 6 else 100 for n in range(35)]
+    offsets = [0]
+    for size in sizes:
+        offsets.append(offsets[-1] + size)
+    (work / "overlay_atlas_table.asm").write_text(
+        f"ovl_atlas_count EQU {len(sizes)}\novl_atlas_table:\n"
+        f"    DW {', '.join(map(str, offsets))}\n" + div_table(len(sizes)))
+    loader = "\n".join(line for line in source.splitlines()
+                       if not line.startswith("EXTERN"))
+    clock = (ROOT / "asm/spectrum/frame_clock.asm").read_text()
+    isr = clock.split("frame_clock_isr:", 1)[1].split("ENDIF", 1)[0]
+    asm = work / "real-bank.asm"
+    asm.write_text(REAL_BANK_HARNESS + "\nreal_isr:" + isr
+                   + "\nreal_isr_end:\n" + loader
+                   + "\nASSERT ovl_bank_load_end < 0xc000\n")
+    result = subprocess.run(
+        [required_tool("z88dk-z80asm"), "-DNETCHESSZX_CLASSIC_BOOT", "-b",
+         "-m", "-r0x8000", "-I.", f"-I={ROOT}", "-O=.", "-o=real-bank.bin", asm.name],
+        cwd=work, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    symbols = (work / "real-bank.map").read_text()
+    image = (work / "real-bank.bin").read_bytes()
+    assert 0x8000 + len(image) < 0xc000, "fixture would page out its own code"
+    ids = (0, 6, 7, 13, 14, 20, 21, 27, 28, 34, 35)
+    for flag in (1, 2):
+        for ovl_id in ids:
+            valid = ovl_id < len(sizes)
+            size = sizes[ovl_id] if valid else 2048
+            trial = bytearray(image)
+            for name, data in (("real_flag", bytes([flag])),
+                               ("real_id", bytes([ovl_id])),
+                               ("real_length", (size + 1).to_bytes(2, "little"))):
+                addr = symbol_address(symbols, name) - 0x8000
+                trial[addr:addr + len(data)] = data
+            (work / "real-image.bin").write_bytes(trial)
+            result = subprocess.run(
+                [required_tool("z88dk-ticks"), "-mz80", "-b", "zx128",
+                 "-int", "70908", "-iochar", "255", "-l", "0x8000",
+                 "-pc", "8000", "-end",
+                 f'{symbol_address(symbols, "real_done"):x}',
+                 "-counter", "12000000", "real-image.bin"],
+                cwd=work, text=True, capture_output=True)
+            assert result.returncode == 0, (flag, ovl_id, result.stderr)
+            match = re.search(r"^S([0-9A-F]+)$", result.stdout, re.M)
+            assert match, (flag, ovl_id, result.stdout, result.stderr)
+            observed = bytes.fromhex(match[1])
+            state, payload = observed[:18], observed[18:]
+            word = lambda offset: int.from_bytes(state[offset:offset + 2], "little")
+            assert state[0] == (0 if valid else 1), (flag, ovl_id, state)
+            assert state[1:3] == bytes([0xfe, 4]), (flag, ovl_id, state)
+            assert (word(3), word(5), word(7)) == (0xfd00, 0x1357, 0x5c3a), (
+                flag, ovl_id, state)
+            assert state[9] == 0x69, (flag, ovl_id, "bank 0 not restored")
+            assert state[10] == int(valid) and state[11] == (ovl_id if valid else 255), (
+                flag, ovl_id, state)
+            assert word(12) == (size if valid else 0x5555), (flag, ovl_id, state)
+            assert state[16:] == bytes([int(valid), 0]), (flag, ovl_id, state)
+            # The initial HALT gives FFFF. A second real IRQ must arrive inside
+            # a full-size flag-1 copy, or at the flag-2 copy's HALT, wrapping to 0.
+            want_frames = 0 if valid and (flag == 2 or size == 2048) else 0xffff
+            assert word(14) == want_frames, (flag, ovl_id, "IM2 ticks", state)
+            if valid:
+                bank = (0x11, 0x13, 0x14, 0x16, 0x17)[ovl_id // 7]
+                start = 0xc000 + ovl_id % 7 * 2048
+                expected = bytes((addr ^ (addr >> 8) ^ bank) & 255
+                                 for addr in range(start, start + size))
+                assert payload == expected + b"\xa5", (flag, ovl_id, "bank/size")
+            else:
+                assert payload == b"\xa5" * 2049, (flag, ovl_id, "invalid write")
+    print("[OK] 22 real bank loads: five banks, boundary/max-size slots, real HALT, "
+          "in-copy IM2/frame wrap, IY/IX/SP and bank-0 restore")
+
+
+def check_review_ram(work, source):
+    """Exercise the overlay API against real ZX128 banks and the shared IM2 ISR."""
+    loader = re.sub(r"(?m)^EXTERN[^\n]*", "", source)
+    # One harness module holds both files and the loader already includes
+    # the Classic bank map: drop REVIEW_IO's copy along with its EXTERNs.
+    ports = re.sub(
+        r'(?m)^(?:EXTERN|INCLUDE "asm/esxdos/classic_bank_layout.inc")[^\n]*', "",
+        (ROOT / "asm/overlay/review_io/file_ports.asm").read_text())
+    clock = (ROOT / "asm/spectrum/frame_clock.asm").read_text()
+    isr = clock.split("frame_clock_isr:", 1)[1].split("ENDIF", 1)[0]
+    # A write is read back through the API after clearing the overlay buffer.
+    calls = """
+    call _study_ram_capacity
+    ld (ram_capacity), hl
+    ld a, (ram_di)
+    or a
+    jr z, ram_enter
+    di
+ram_enter:
+    ld hl, (ram_request)
+    call _study_ram_transfer
+    ld a, l
+    ld (ram_result), a
+    ld a, (ram_request + 1)
+    bit 7, a
+    jr z, ram_returned
+    ld hl, 0x6800
+    ld de, 0x6801
+    ld bc, 80
+    ld (hl), 0x3c
+    ldir
+    ld a, (ram_di)
+    or a
+    jr z, ram_readback
+    di
+ram_readback:
+    ld hl, (ram_request)
+    res 7, h
+    call _study_ram_transfer
+ram_returned:
+    ld a, l
+    ld (real_observed), a
+"""
+    harness = REAL_BANK_HARNESS.replace(
+        "    call ovl_ensure_loaded\n    push af\n    pop bc\n"
+        "    ld a, c\n    and 1\n    ld (real_observed), a\n", calls)
+    harness += """
+_esx_handle: DEFB 1
+_esx_buf: DEFW 0x6800
+_esx_count: DEFW 0
+_esx_result: DEFW 0x7777
+_study_ram_offset: DEFW 0, 0
+_study_ram_bytes: DEFW 0
+_study_ram_len: DEFB 0
+DEFC _study_ram_io = 0x6800
+_esx_fread:
+esx_open_common:
+    scf
+    ret
+ram_request: DEFW 0
+ram_di: DEFB 0
+ram_result: DEFB 255
+ram_capacity: DEFW 0
+"""
+    # Emit both calls' result and the queried capacity alongside loader state.
+    harness = harness.replace(
+        "    ld a, 10\n    call real_emit_char\nreal_done:",
+        "    ld hl, ram_result\n    ld de, 3\n    call real_emit_block\n"
+        "    ld a, 10\n    call real_emit_char\nreal_done:")
+    # offset/count: normal, final byte, exact end, crossing, out of range,
+    # empty (no LDIR), oversized buffer, and a 16-bit count whose low byte fits.
+    vectors = [(0, 80), (14256, 80), (14335, 1), (14336, 1),
+               (14335, 2), (32767, 1), (14336, 0), (14337, 0),
+               (0, 0), (0, 81), (0, 256)]
+    count = 0
+    for atlas_count in (28, 29):
+        (work / "overlay_atlas_table.asm").write_text(
+            f"ovl_atlas_count EQU {atlas_count}\novl_atlas_table:\n"
+            f"    DW {', '.join(str(n * 100) for n in range(atlas_count + 1))}\n"
+            + div_table(atlas_count))
+        (work / "ram-bank.asm").write_text(
+            harness + "\nreal_isr:" + isr + "\nreal_isr_end:\n"
+            + loader + ports + "\nASSERT ovl_bank_load_end < 0xc000\n")
+        result = subprocess.run(
+            [required_tool("z88dk-z80asm"), "-DNETCHESSZX_CLASSIC_BOOT", "-b",
+             "-m", "-r0x8000", "-I.", f"-I={ROOT}", "-O=.", "-o=ram-bank.bin", "ram-bank.asm"],
+            cwd=work, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        symbols = (work / "ram-bank.map").read_text()
+        image = (work / "ram-bank.bin").read_bytes()
+        assert len(image) + 0x8000 < 0xc000
+        for flag in (0, 1, 2):
+            for entry_di in (0, 1):
+                for write in (0, 1):
+                    for offset, length in vectors:
+                        capacity = 14336 if atlas_count == 28 and flag else 0
+                        valid = bool(capacity and length <= 80
+                                     and offset + length <= capacity)
+                        trial = bytearray(image)
+                        for name, data in (
+                            ("real_flag", bytes([flag])), ("ram_di", bytes([entry_di])),
+                            ("ram_request", (offset | write << 15).to_bytes(2, "little")),
+                            ("_esx_count", length.to_bytes(2, "little")),
+                            ("real_length", (min(length, 80) + 1).to_bytes(2, "little")),
+                        ):
+                            addr = symbol_address(symbols, name) - 0x8000
+                            trial[addr:addr + len(data)] = data
+                        (work / "ram-image.bin").write_bytes(trial)
+                        result = subprocess.run(
+                            [required_tool("z88dk-ticks"), "-mz80", "-b", "zx128",
+                             "-int", "70908", "-iochar", "255", "-l", "0x8000",
+                             "-pc", "8000", "-end",
+                             f'{symbol_address(symbols, "real_done"):x}',
+                             "-counter", "12000000", "ram-image.bin"],
+                            cwd=work, text=True, capture_output=True)
+                        case = (atlas_count, flag, entry_di, write, offset, length)
+                        assert result.returncode == 0, (case, result.stderr)
+                        match = re.search(r"^S([0-9A-F]+)$", result.stdout, re.M)
+                        assert match, (case, result.stdout, result.stderr)
+                        observed = bytes.fromhex(match[1])
+                        state, payload, tail = observed[:18], observed[18:-3], observed[-3:]
+                        word = lambda n: int.from_bytes(state[n:n + 2], "little")
+                        assert state[0] == valid and tail[0] == valid, (case, state, tail)
+                        assert int.from_bytes(tail[1:], "little") == capacity, case
+                        assert state[1:3] == bytes([0xfe, 0 if entry_di and not
+                            (valid and length) else 4]), (case, state)
+                        assert (word(3), word(5), word(7)) == (0xfd00, 0x1357, 0x5c3a), case
+                        assert state[9:12] == bytes([0x69, 1, 0x55]), (case, state)
+                        assert word(12) == 0x5555 and state[16:] == b"\0\0", (case, state)
+                        if valid and length:
+                            expected = (b"\xa5" * length if write else bytes(
+                                (a ^ (a >> 8) ^ 0x17) & 255
+                                for a in range(0xc000 + offset, 0xc000 + offset + length)))
+                            assert payload[:-1] == expected, (case, payload)
+                        else:
+                            assert payload == bytes([0x3c if write else 0xa5]) * len(payload), case
+                        assert payload[-1] == (0x3c if write else 0xa5), (case, payload)
+                        # Flag 2 must execute its HALT with interrupts enabled,
+                        # even when REVIEW entered under DI; the real ISR ticks.
+                        if valid and length and flag == 2:
+                            assert word(14) != 0xffff, (case, "missing real frame IRQ")
+                        count += 1
+    # The Classic seam must add no code or imports to either other target.
+    (work / "ram-other.asm").write_text(
+        ports.split("PUBLIC _study_seek32", 1)[0] + "\nDEFB 0\n")
+    for target in ("NETCHESSZX_NEXT_BANKING", "NETCHESSZX_SPECTRANEXT"):
+        result = subprocess.run(
+            [required_tool("z88dk-z80asm"), f"-D{target}", "-b", "-m",
+             "-O=.", "-o=ram-other.bin", "ram-other.asm"],
+            cwd=work, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (work / "ram-other.bin").read_bytes() == b"\0", target
+        assert "_study_ram_" not in (work / "ram-other.map").read_text(), target
+    print(f"[OK] {count} REVIEW bank-7 vectors: roundtrip, bounds, flags/DI, "
+          "real HALT/IM2, IY/IX/SP, cache state and atlas-29 fallback")
+    check_review_ram_policy(work, loader, ports, isr)
+
+
+def check_review_ram_policy(work, loader, ports, isr):
+    """Native prefix policy against real bank 7, including physical readback."""
+    calls = """
+    di
+    ld hl, (policy_count)
+    ld a, (policy_store)
+    or a
+    jr nz, policy_write
+    call _ram_read
+    jr policy_returned
+policy_write:
+    call _ram_store
+policy_returned:
+    ld a, l
+    ld (real_observed), a
+    ld hl, (_study_ram_bytes)
+    ld (policy_tail), hl
+    ld hl, (_esx_result)
+    ld (policy_tail + 2), hl
+    ld hl, (_esx_count)
+    ld (policy_tail + 4), hl
+    ld hl, (_esx_buf)
+    ld (policy_tail + 6), hl
+"""
+    harness = REAL_BANK_HARNESS.replace(
+        "    call ovl_ensure_loaded\n    push af\n    pop bc\n"
+        "    ld a, c\n    and 1\n    ld (real_observed), a\n", calls)
+    # Capture state before readback, which deliberately enables IRQs itself.
+    harness = harness.replace("    ld hl, 0x6800\n    ld de, (real_length)", """
+    ld a, (policy_store)
+    or a
+    jr z, policy_emit
+    ld hl, 0x6800
+    ld de, 0x6801
+    ld bc, 80
+    ld (hl), 0x3c
+    ldir
+    ld bc, (policy_check_count)
+    ld (_esx_count), bc
+    ld hl, 0x6800
+    ld (_esx_buf), hl
+    ld hl, (policy_check_request)
+    call _study_ram_transfer
+policy_emit:
+    ld hl, 0x6800
+    ld de, (real_length)""")
+    harness = harness.replace("    ld a, 10\n    call real_emit_char\nreal_done:",
+        "    ld hl, policy_tail\n    ld de, 8\n    call real_emit_block\n"
+        "    ld a, 10\n    call real_emit_char\nreal_done:")
+    harness += """
+_esx_handle: DEFB 1
+_esx_buf: DEFW 0x3333
+_esx_count: DEFW 0x4444
+_esx_result: DEFW 0x7777
+_study_ram_offset: DEFW 0, 0
+_study_ram_bytes: DEFW 0
+_study_ram_len: DEFB 0
+DEFC _study_ram_io = 0x6800
+_esx_fread:
+esx_open_common:
+    scf
+    ret
+policy_count: DEFW 0
+policy_store: DEFB 0
+policy_check_count: DEFW 0
+policy_check_request: DEFW 0
+policy_tail: DEFS 8
+"""
+    (work / "overlay_atlas_table.asm").write_text(
+        "ovl_atlas_count EQU 28\novl_atlas_table:\n"
+        f"    DW {', '.join(str(n * 100) for n in range(29))}\n" + div_table(28))
+    (work / "policy-bank.asm").write_text(
+        harness + "\nreal_isr:" + isr + "\nreal_isr_end:\n" + loader + ports)
+    result = subprocess.run(
+        [required_tool("z88dk-z80asm"), "-DNETCHESSZX_CLASSIC_BOOT", "-b", "-m",
+         "-r0x8000", "-I.", f"-I={ROOT}", "-O=.", "-o=policy-bank.bin", "policy-bank.asm"],
+        cwd=work, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    symbols = (work / "policy-bank.map").read_text()
+    image = (work / "policy-bank.bin").read_bytes()
+    policy_size = (symbol_address(symbols, "_study_ram_capacity")
+                   - symbol_address(symbols, "ram_remaining"))
+    assert policy_size < 180, policy_size
+    # offset, prefix, count: hits, gaps, disabled/high bits, boundary truncation,
+    # transfer faults, zero count and overwrite without reducing a valid tail.
+    vectors = [(0, 0, 30), (0, 80, 30), (30, 80, 30), (80, 80, 30),
+               (81, 80, 30), (0, 0xffff, 30), (60000, 80, 30),
+               (75000, 80, 30), (0, 0x8000, 30), (0x10000, 0, 30),
+               (14335, 14336, 1), (14335, 14336, 2),
+               (14336, 14336, 0), (14336, 14336, 1), (0, 100, 81),
+               (0, 0, 0), (10, 100, 30)]
+    count = 0
+    for flag in (0, 1, 2):
+        for store in (0, 1):
+            for offset, prefix, length in vectors:
+                trial = bytearray(image)
+                check_count = min(length, 80)
+                check_offset = offset & 32767
+                if check_offset + check_count > 14336:
+                    check_offset = 0
+                for name, data in (
+                    ("real_flag", bytes([flag])), ("policy_store", bytes([store])),
+                    ("_study_ram_offset", offset.to_bytes(4, "little")),
+                    ("_study_ram_bytes", prefix.to_bytes(2, "little")),
+                    ("_study_ram_len", bytes([length])),
+                    ("policy_count", length.to_bytes(2, "little")),
+                    ("policy_check_count", check_count.to_bytes(2, "little")),
+                    ("policy_check_request", check_offset.to_bytes(2, "little")),
+                    ("real_length", (81).to_bytes(2, "little")),
+                ):
+                    addr = symbol_address(symbols, name) - 0x8000
+                    trial[addr:addr + len(data)] = data
+                (work / "policy-image.bin").write_bytes(trial)
+                result = subprocess.run(
+                    [required_tool("z88dk-ticks"), "-mz80", "-b", "zx128", "-int",
+                     "70908", "-iochar", "255", "-l", "0x8000", "-pc", "8000",
+                     "-end", f'{symbol_address(symbols, "real_done"):x}',
+                     "-counter", "12000000", "policy-image.bin"],
+                    cwd=work, text=True, capture_output=True)
+                case = (flag, store, offset, prefix, length)
+                assert result.returncode == 0, (case, result.stderr)
+                match = re.search(r"^S([0-9A-F]+)$", result.stdout, re.M)
+                assert match, (case, result.stdout, result.stderr)
+                observed = bytes.fromhex(match[1])
+                state, payload, tail = observed[:18], observed[18:-8], observed[-8:]
+                words = [int.from_bytes(tail[n:n + 2], "little") for n in range(0, 8, 2)]
+                remaining = (-1 if offset >> 16 or (offset | prefix) & 0x8000
+                             else prefix - offset)
+                attempted = remaining >= (0 if store else length)
+                truncated = store and attempted and offset + length > 14336
+                attempted = attempted and not truncated
+                transferred = bool(attempted and flag and length <= 80
+                                   and offset + length <= 14336)
+                want_prefix = (offset if truncated else 0xffff if attempted and
+                               not transferred else max(prefix, offset + length)
+                               if store and transferred else prefix)
+                expected = [want_prefix, length if transferred and not store else
+                            0x7777, length if attempted else 0x4444,
+                            0x6800 if attempted else 0x3333]
+                assert words == expected, (case, words, expected)
+                if not store:
+                    assert state[0] == transferred, (case, state)
+                word = lambda n: int.from_bytes(state[n:n + 2], "little")
+                assert (word(3), word(5), word(7)) == (0xfd00, 0x1357, 0x5c3a), case
+                assert state[9:12] == bytes([0x69, 1, 0x55]), (case, state)
+                assert word(12) == 0x5555 and state[16:] == b"\0\0", (case, state)
+                assert state[1:3] == bytes([0xfe, 4 if transferred and length else 0]), case
+                fill = 0x3c if store else 0xa5
+                want = bytearray([fill] * 81)
+                if store and flag and check_count:
+                    want[:check_count] = (bytes([0xa5] * check_count) if transferred
+                        else bytes((a ^ (a >> 8) ^ 0x17) & 255 for a in
+                                   range(0xc000 + check_offset, 0xc000 + check_offset + check_count)))
+                elif not store and transferred and length:
+                    want[:length] = bytes((a ^ (a >> 8) ^ 0x17) & 255 for a in
+                                         range(0xc000 + offset, 0xc000 + offset + length))
+                assert payload == want, (case, payload, want)
+                count += 1
+    print(f"[OK] {count} native REVIEW prefix-policy vectors; {policy_size} overlay bytes")
+
+
+# Classic overlay owning each traced call; T, E and hidden-page F load nothing.
 MOVE_OVERLAYS = {"R": ("RULES",), "G": ("GUI_LOG",), "g": ("GUI_LOG",),
                  "N": ("GUI_LOG",), "J": ("SAVELOAD",), "S": ("STATUS",),
-                 "K": ("BOARD", "RECOVERY"), "T": (), "E": ()}
+                 "K": ("BOARD", "RECOVERY"), "T": (), "E": (), "F": ()}
 
 MOVE_STUBS = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include "spectrum/render_status.h"
+#include "spectrum/platform/audio.h"
+#include "common/game_limits.h"
+#define NETCHESSZX_FASTCALL
 #define SPECTRUM_BOARD_CHECK_NONE 0u
 #define SPECTRUM_BOARD_CHECK 1u
 #define SPECTRUM_BOARD_CHECK_MATE 2u
@@ -342,8 +1055,10 @@ static void spectrum_gui_apply_move(const char *m) { (void)m; }
 static void pending_local_clear(void) {}
 static void end_game_over(const char *m) { (void)m; putchar('E'); }
 static uint8_t side_to_move_is_white(void) { return white; }
+#define GAME_SIDE_TO_MOVE_IS_FIRST() side_to_move_is_white()
 static void spectrum_app_move_timer_reset(void) { putchar('T'); }
 static void recovery_checkpoint(void) { putchar('K'); }
+static void game_stats_refresh(void) { putchar('F'); }
 static uint8_t spectrum_gui_status_phase(uint8_t s) { (void)s; putchar('S'); return status_ok; }
 static void spectrum_gui_set_turn_label(uint8_t m) { (void)m; }
 static void cursor_hide(void) {}
@@ -395,8 +1110,10 @@ def check_move_overlay_sequence(work, app):
     """Execute the real post-move bookkeeping with tracing callees: GUI_LOG's
     next row and the opponent's-turn notice follow the added move while that
     overlay is loaded, finished games get neither, and a GAME status already
-    on screen is not reloaded."""
+    on screen is not reloaded. The chess turn label and verdict come from
+    the game ports (game_ports.inc, game_move.inc)."""
     code = "".join(block(app, start, end) for start, end in (
+        ("#define GAME_STATE_CLEAR()", "#define GAME_CURSOR_HOME"),
         ("static void status_show_phase(", "static void status_show_endpoint("),
         ("static void status_refresh_game(", "static void pending_local_clear("),
         ("static void turn_set_notice(", "static void local_controls_reset("),
@@ -428,13 +1145,13 @@ def check_move_overlay_sequence(work, app):
                         want += "E"
                     else:
                         want += "" if game else "S"
-                        want += "K"
+                        want += "KF"
                     assert trace == want, (game, state, white, local, trace)
                     assert check == (1 if state == 1 else 0), (state, check)
                     if game and state == 0 and not local:
                         assert classic_move_loads(trace) == 5, trace
     trace, phase = next(lines), int(next(lines))
-    assert trace == "RGJTSK" * 2 + "RGJTK", trace
+    assert trace == "RGJTSKF" * 2 + "RGJTKF", trace
     assert phase == 4, phase
 
 
@@ -522,7 +1239,10 @@ def check_gui_log_chat_interrupt(source):
 
 
 def check_direct_read_interrupt(source):
-    start = source.rindex("uint8_t direct_read_payload_ovl(")
+    marker = "uint8_t direct_read_payload_ovl("
+    starts = [m.start() for m in re.finditer(re.escape(marker), source)]
+    head = lambda at: source[at:source.index("\n", at)]
+    start = [at for at in starts if "__naked" not in head(at)][-1]
     function = source[start:source.index(
         "return (uint8_t)SPECTRUM_NET_READ_TIMEOUT;", start)]
     assert re.search(
@@ -531,6 +1251,15 @@ def check_direct_read_interrupt(source):
         function,
         re.S,
     ), "Classic/Next DIRECT read must enable interrupts before draining UART"
+    # DIRECT_AT_ASM (Classic/Next only) replaces the C with a naked entry.
+    for at in (at for at in starts if "__naked" in head(at)):
+        body = source[at:source.index("#endasm", at)]
+        assert re.match(r"[^{]*\{\s*\(void\)ctx;\s*#asm\s+ei\s", body), (
+            "Classic/Next DIRECT ASM read must enable interrupts first"
+        )
+        assert "call _direct_drain_uart_ovl" in body, (
+            "Classic/Next DIRECT ASM read must drain UART after its ei"
+        )
 
 
 def check_about_interrupt(source):
@@ -572,6 +1301,20 @@ def check_fileui_interrupts(source):
     )
 
 
+def check_bank_window(source):
+    """While a cache bank is paged in, the top 16K is that bank's RAM: the
+    copy may use only registers and LDIR, never a resident variable, the
+    stack or a call. Flat-memory vectors cannot see a violation."""
+    body = source.split("ovl_bank_load:", 1)[1].split("ovl_bank_ports:", 1)[0]
+    lines = [line.split(";", 1)[0].strip().lower() for line in body.splitlines()]
+    lines = [line for line in lines if line]
+    outs = [index for index, line in enumerate(lines) if line.startswith("out (c),")]
+    assert len(outs) == 2, outs
+    for line in lines[outs[0] + 1:outs[1]]:
+        assert "(" not in line, line
+        assert line.split()[0] not in ("call", "push", "pop", "rst", "jp", "jr"), line
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
@@ -579,8 +1322,15 @@ if __name__ == "__main__":
         check_read(work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
         check_load_retry(
             work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
-        check_move_overlay_sequence(
-            work, (ROOT / "src/spectrum/app/app.c").read_text())
+        for flag in (1, 2):
+            check_bank_load(
+                work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text(), flag)
+        check_real_banks(work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
+        check_review_ram(work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
+        check_bank_window((ROOT / "asm/esxdos/overlay_loader.asm").read_text())
+        check_move_overlay_sequence(work, "".join(
+            (ROOT / "src/spectrum/app" / name).read_text()
+            for name in ("app.c", "game_ports.inc", "game_move.inc")))
         check_hot_classification(work)
         check_gui_log_chat_interrupt(
             (ROOT / "asm/overlay/gui_log/entry_gui_log.asm").read_text()
@@ -595,5 +1345,5 @@ if __name__ == "__main__":
             (ROOT / "src/spectrum/overlay/fileui_ovl.c").read_text()
         )
     print("[OK] Classic dispatcher, single-read loader and its retry, "
-          "move overlay order "
+          "128K bank load, move overlay order "
           "and live-interrupt overlay seams")

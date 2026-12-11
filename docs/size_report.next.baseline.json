@@ -1,0 +1,93 @@
+{
+  "artifacts": {
+    "code_bin": 28028,
+    "dat": 5113,
+    "ovl": 212992,
+    "tap": 28108
+  },
+  "code": {
+    "bss_trim_saved_bytes": 624,
+    "full_bytes": 28028,
+    "resident_bytes": 27404,
+    "trimmed_bytes": 27404
+  },
+  "markers": {
+    "TAR__register_sp": "0xFF58",
+    "__BSS_END_tail": "0xDD7C",
+    "__BSS_head": "0xDB0C",
+    "__CODE_head": "0x7000",
+    "__CODE_tail": "0x7003",
+    "__DATA_END_tail": "0xDB0C",
+    "__DATA_head": "0xDAC7",
+    "__bss_compiler_tail": "0xDCC9",
+    "__bss_user_head": "0xDCC9",
+    "__bss_user_tail": "0xDD7C",
+    "__data_compiler_tail": "0xDAF2",
+    "__register_sp": "0xFF58",
+    "_overlay_code_slot": "0x6000"
+  },
+  "memory": {
+    "bss_bytes": 624,
+    "bss_end": "0xDD7C",
+    "bss_head": "0xDB0C",
+    "bss_regions": [
+      {
+        "bytes": 624,
+        "head": "0xDB0C",
+        "tail": "0xDD7C"
+      }
+    ],
+    "ram_end": "0xDD7C",
+    "register_sp": "0xFF58",
+    "register_sp_gap_bytes": 8668,
+    "stack_guard": "0xFE00",
+    "stack_guard_gap_bytes": 8324
+  },
+  "next_pages": {
+    "extra_bytes": 73728,
+    "extra_pages": [
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      37
+    ]
+  },
+  "origin": 28672,
+  "overlays": {
+    "ABOUT": 1538,
+    "BOARD": 1701,
+    "CONFIG": 1989,
+    "CONTROL": 2130,
+    "DIRECT": 2142,
+    "FILEUI": 1998,
+    "GUI_LOG": 1798,
+    "HINTS": 0,
+    "INPUT_EDIT": 1582,
+    "MENU_CONFIG": 2299,
+    "MENU_LOGIC": 1501,
+    "MQTT_CONNECT": 2979,
+    "MQTT_TX": 1719,
+    "PGN_SAN": 1226,
+    "PGN_TAG": 1240,
+    "PGN_TEXT": 2164,
+    "RECOVERY": 1829,
+    "RESTORE": 1765,
+    "REVIEW": 1502,
+    "REVIEW_FILES": 1887,
+    "REVIEW_IO": 1364,
+    "REVIEW_PGN": 1392,
+    "RULES": 1912,
+    "SAVELOAD": 3936,
+    "SETUP": 2102,
+    "STATUS": 0,
+    "STUDY": 2112,
+    "TIME_CONFIG": 1568,
+    "total": 212992
+  },
+  "version": 1
+}

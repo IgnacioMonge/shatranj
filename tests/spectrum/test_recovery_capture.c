@@ -23,6 +23,9 @@ static char test_cells[64];
 uint8_t side_to_move;
 uint8_t castle_rights;
 int8_t ep_square;
+/* STJ2 INFO: the result notice the app leaves at OVER. */
+static const char *test_result_text;
+#define RECOVERY_RESULT_TEXT test_result_text
 
 #include "../../src/spectrum/overlay/restore_ovl.c"
 #include "../../src/spectrum/overlay/recovery_ovl.c"
@@ -43,6 +46,161 @@ uint8_t netchesszx_local_color;
 uint8_t spectrum_board_view_flipped;
 static uint16_t test_write_source;
 static uint8_t test_link;
+uint8_t netchesszx_transport;
+uint8_t spectrum_stj_info[NETCHESSZX_STJ_INFO_SIZE];
+char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE] =
+    "MNAME IGNACIO";
+char netchesszx_peer_name[NETCHESS_PLAYER_NAME_SIZE] = "PEPE";
+static uint16_t test_fat_date;
+static uint16_t test_fat_time;
+static int16_t test_day_delta;
+
+uint16_t spectrum_net_runtime_fat_date(void)
+{
+    return test_fat_date;
+}
+
+uint16_t spectrum_net_runtime_fat_time(void)
+{
+    return test_fat_time;
+}
+
+int16_t spectrum_net_runtime_fat_day_delta(void)
+{
+    return test_day_delta;
+}
+
+static int fail(const char *message);
+
+#define TEST_FAT_DATE(y, m, d) \
+    ((uint16_t)((((y) - 1980u) << 9) | ((m) << 5) | (d)))
+
+static uint16_t test_info_word(uint8_t at)
+{
+    return (uint16_t)(spectrum_stj_info[at] |
+                      (spectrum_stj_info[at + 1u] << 8));
+}
+
+/* docs/save-format-stj2.md 3.3: an empty INFO (LINK 0) is filled once from
+   the session; the result is added once at OVER. */
+static int check_info_fill(uint8_t *ctx)
+{
+    static const uint8_t white_pepe[10] = {'P', 'E', 'P', 'E'};
+    static const uint8_t black_ignacio[10] = {'I', 'G', 'N', 'A', 'C', 'I', 'O'};
+
+    memset(spectrum_stj_info, 0, sizeof spectrum_stj_info);
+    netchesszx_local_color = NETCHESSZX_COLOR_BLACK;
+    netchesszx_transport = NETCHESSZX_TRANSPORT_DIRECT;
+    netchesszx_session_state.game_over = 0u;
+    test_fat_date = TEST_FAT_DATE(2026u, 11u, 30u);
+    test_fat_time = (uint16_t)((16u << 11) | (5u << 5));
+    test_day_delta = 1;
+    test_result_text = 0;
+    if (!recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx) ||
+        memcmp(spectrum_stj_info + NETCHESSZX_STJ_INFO_WHITE, white_pepe, 10u) ||
+        memcmp(spectrum_stj_info + NETCHESSZX_STJ_INFO_BLACK, black_ignacio,
+               10u) ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] != NETCHESSZX_STJ_LINK_DIRECT ||
+        test_info_word(NETCHESSZX_STJ_INFO_DATE) !=
+            TEST_FAT_DATE(2026u, 12u, 1u) ||
+        test_info_word(NETCHESSZX_STJ_INFO_TIME) != test_fat_time ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] != 0u) {
+        return fail("an empty INFO is not filled by colour, link and date");
+    }
+    /* Filled once: a later checkpoint keeps the start values. */
+    strcpy(netchesszx_peer_name, "OTRO");
+    test_day_delta = 0;
+    if (!recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx) ||
+        memcmp(spectrum_stj_info + NETCHESSZX_STJ_INFO_WHITE, white_pepe, 10u) ||
+        test_info_word(NETCHESSZX_STJ_INFO_DATE) !=
+            TEST_FAT_DATE(2026u, 12u, 1u)) {
+        return fail("INFO changes after the first checkpoint");
+    }
+    /* Black (local) gives mate: 0-1 by checkmate. */
+    netchesszx_session_state.game_over = 1u;
+    test_result_text = "CHECKMATE: YOU WON";
+    if (!recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx) ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] !=
+            NETCHESSZX_STJ_RESULT_BLACK ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_REASON] !=
+            NETCHESSZX_STJ_REASON_CHECKMATE) {
+        return fail("OVER does not record 0-1 by checkmate");
+    }
+    test_result_text = "DRAW AGREED";
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] !=
+            NETCHESSZX_STJ_RESULT_BLACK) {
+        return fail("a recorded result is overwritten");
+    }
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] = 0u;
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] !=
+            NETCHESSZX_STJ_RESULT_DRAW ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_REASON] !=
+            NETCHESSZX_STJ_REASON_DRAW_AGREED) {
+        return fail("a draw by agreement is not 1/2-1/2");
+    }
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] = 0u;
+    test_result_text = "RESIGNATION: YOU LOST";
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] !=
+            NETCHESSZX_STJ_RESULT_WHITE ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_REASON] !=
+            NETCHESSZX_STJ_REASON_RESIGNATION) {
+        return fail("black resigning is not 1-0 by resignation");
+    }
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] = 0u;
+    test_result_text = "STALEMATE: DRAW";
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] !=
+            NETCHESSZX_STJ_RESULT_DRAW ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_REASON] !=
+            NETCHESSZX_STJ_REASON_STALEMATE) {
+        return fail("stalemate is not 1/2-1/2");
+    }
+    /* A loaded OVER game has no notice: nothing is invented. */
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] = 0u;
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_REASON] = 0u;
+    test_result_text = 0;
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_GAME_OVER, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_RESULT] != 0u) {
+        return fail("an OVER game without a notice gets a result");
+    }
+    /* No clock: date and time stay unknown; MQTT, white local. */
+    memset(spectrum_stj_info, 0, sizeof spectrum_stj_info);
+    netchesszx_session_state.game_over = 0u;
+    netchesszx_local_color = NETCHESSZX_COLOR_WHITE;
+    netchesszx_transport = NETCHESSZX_TRANSPORT_MQTT;
+    test_fat_date = 0u;
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx);
+    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] != NETCHESSZX_STJ_LINK_MQTT ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_WHITE] != 'I' ||
+        test_info_word(NETCHESSZX_STJ_INFO_DATE) != 0u ||
+        test_info_word(NETCHESSZX_STJ_INFO_TIME) != 0u) {
+        return fail("no clock or MQTT is not recorded as such");
+    }
+    /* Month and year roll in both directions. */
+    memset(spectrum_stj_info, 0, sizeof spectrum_stj_info);
+    test_fat_date = TEST_FAT_DATE(2026u, 1u, 1u);
+    test_day_delta = -1;
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx);
+    if (test_info_word(NETCHESSZX_STJ_INFO_DATE) !=
+            TEST_FAT_DATE(2025u, 12u, 31u)) {
+        return fail("a negative day delta does not roll back the year");
+    }
+    memset(spectrum_stj_info, 0, sizeof spectrum_stj_info);
+    test_fat_date = TEST_FAT_DATE(2028u, 2u, 28u);
+    test_day_delta = 2;
+    (void)recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx);
+    if (test_info_word(NETCHESSZX_STJ_INFO_DATE) !=
+            TEST_FAT_DATE(2028u, 3u, 1u)) {
+        return fail("a leap February is not 29 days");
+    }
+    test_day_delta = 0;
+    test_fat_date = 0u;
+    netchesszx_session_state.game_over = 0u;
+    return 0;
+}
 
 const spectrum_time_view_t *spectrum_time_snapshot(void)
 {
@@ -180,13 +338,22 @@ int main(void)
     }
 
     /* RETIRE writes a live game as the newest OVER checkpoint of the exact
-       position, into the record even if a caller left an output pointer. */
+       position, into the record even if a caller left an output pointer.
+       Outside a live game only the host writes one: its N to the resume
+       offer, or a chosen exit before START, declines the offered game. */
     test_writes = 0u;
     netchesszx_session_state.game_status_active = 0u;
     netchesszx_session_state.game_over = 0u;
+    netchesszx_session_role = NETCHESSZX_SESSION_ROLE_JOIN;
     if (!recovery_retire_ovl(ctx) || test_writes != 0u) {
-        return fail("retire outside a live game writes a checkpoint");
+        return fail("guest retire outside a live game writes a checkpoint");
     }
+    netchesszx_session_role = NETCHESSZX_SESSION_ROLE_HOST;
+    test_link = 0xffu;
+    if (!recovery_retire_ovl(ctx) || test_writes != 1u || test_link != 0u) {
+        return fail("host retire before a game does not decline the offer");
+    }
+    test_writes = 0u;
     netchesszx_session_state.game_status_active = 1u;
     netchesszx_session_state.game_over = 1u;
     if (!recovery_retire_ovl(ctx) || test_writes != 0u) {
@@ -211,6 +378,9 @@ int main(void)
         test_entry != SPECTRUM_OVL_RECOVERY_RETIRE) {
         return fail("retire routes to RECOVERY RETIRE");
     }
-    puts("Recovery CAPTURE codec/context vector ok");
+    if (check_info_fill(ctx)) {
+        return 1;
+    }
+    puts("Recovery CAPTURE codec/context vector and STJ2 INFO ok");
     return 0;
 }

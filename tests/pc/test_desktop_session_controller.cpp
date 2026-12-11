@@ -101,12 +101,19 @@ int main(int argc, char **argv)
         [&](DesktopSessionController::Mode, uint8_t, uint16_t) {
             interruptedReady = false;
         };
+    bool dropResult = false;
+    int reentrantEnds = 0;
+    interruptedCallbacks.sessionChanged = [&](uint8_t status, uint8_t) {
+        if (status == SESSION_CHANGED_ENDED) {
+            ++reentrantEnds;
+        }
+    };
     interruptedCallbacks.send =
         [&](DesktopSessionController::Mode, const SessionAction &,
             const QByteArray &) {
             ++interruptedSends;
             if (dropOnSend) {
-                interrupted.linkDown(1u);
+                dropResult = interrupted.linkDown(1u);
             }
             return true;
         };
@@ -122,8 +129,8 @@ int main(int argc, char **argv)
     dropOnSend = true;
     (void)interrupted.pump();
     const int sendsAfterDrop = interruptedSends;
-    check(sendsAfterDrop == 1,
-          "link-down interrupts the resumed MQTT send once");
+    check(sendsAfterDrop == 1 && dropResult && reentrantEnds == 1,
+          "re-entrant link-down returns true and emits SESSION_CHANGED_ENDED once");
     dropOnSend = false;
     check(!interrupted.pump() && interruptedSends == sendsAfterDrop,
           "invalidated MQTT batch and followups are not resumed");

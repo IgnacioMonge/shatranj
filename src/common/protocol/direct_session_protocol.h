@@ -23,6 +23,10 @@ extern "C" {
 #define NETCHESS_DIRECT_WHITE_OWNER_HOST 0u
 #define NETCHESS_DIRECT_WHITE_OWNER_GUEST 1u
 
+extern const char netchess_direct_hello_guest[];
+extern const char netchess_direct_host_hello_prefix[];
+extern const char netchess_direct_start_prefix[];
+
 /* True for any "HELLO DIRECT ..." line (host or guest variant). */
 uint8_t netchess_direct_is_hello(const char *payload) NETCHESSZX_FASTCALL;
 /* Exact "HELLO DIRECT GUEST". */

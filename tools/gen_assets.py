@@ -34,56 +34,117 @@ ABOUT_DIRECTORY_BYTES = 2 * len(ABOUT_CHUNK_BYTES)
 ABOUT_ZX0_DELTA_LIMIT = 3
 BASE_RUNTIME_BYTES = EXPECTED_UI_BYTES + RUNTIME_PIECE_BYTES
 ZX_EXTRA_PIECE_OFFSET = BASE_RUNTIME_BYTES
-ABOUT_PAYLOAD_OFFSET = ZX_EXTRA_PIECE_OFFSET + (
-    EXPECTED_PIECE_BYTES - RUNTIME_PIECE_BYTES
-)
+# Classic leaves MENU_CONFIG's cold block a zero slot after the third set;
+# tools/gen_ula_3d_kernel.py fills it once the overlay is linked.
+CLASSIC_BANK_LAYOUT = Path(__file__).resolve().parents[1] / "asm/esxdos/classic_bank_layout.inc"
+
+
+def classic_layout_equ(name):
+    match = re.search(rf"(?m)^{name}\s+EQU\s+([0-9]+)", CLASSIC_BANK_LAYOUT.read_text(encoding="ascii"))
+    if match is None:
+        raise SystemExit(f"{name} not found in {CLASSIC_BANK_LAYOUT}")
+    return int(match.group(1))
+
+
+MENU_COLD_DAT_OFFSET = classic_layout_equ("classic_menu_cold_dat")
+MENU_COLD_SLOT = classic_layout_equ("classic_menu_cold_slot")
+if MENU_COLD_DAT_OFFSET != ZX_EXTRA_PIECE_OFFSET + EXPECTED_PIECE_BYTES - RUNTIME_PIECE_BYTES:
+    raise SystemExit("classic_menu_cold_dat must follow the third piece set")
+ABOUT_PAYLOAD_OFFSET = MENU_COLD_DAT_OFFSET + MENU_COLD_SLOT
 SPECTRANEXT_ABOUT_PAYLOAD_OFFSET = BASE_RUNTIME_BYTES
 SPECTRANEXT_EXTRA_PIECE_OFFSET = (
     SPECTRANEXT_ABOUT_PAYLOAD_OFFSET + EXPECTED_ABOUT_BOARD_BYTES
 )
 NEXT_EXTRA_PIECE_OFFSET = BASE_RUNTIME_BYTES
 EXPECTED_NEXT_DAT_BYTES = EXPECTED_UI_BYTES + EXPECTED_PIECE_BYTES
-EXPECTED_UI_OFFSETS = {
-    "expand_2x": 0,
-    "font_lut": 16,
-    "chat_icon_white": 26,
-    "chat_icon_black": 32,
-    "timer_ikkle_packed": 38,
-    "font_packed": 166,
-    "badge_pattern": 454,
-    "conn_pattern": 462,
-    "rank_digit_patterns": 470,
-    "file_letter_patterns": 510,
-    "psfc_piece_chars": 550,
-    "title_msg": 556,
-    "chat_msg": 567,
-    "session_setup_msg": 572,
-    "game_setup_msg": 589,
-    "preflight_setup_msg": 600,
-    "input_prompt_msg": 622,
-    "white_turn_msg": 625,
-    "black_turn_msg": 639,
-    "white_check_msg": 653,
-    "black_check_msg": 665,
-    "menu_cursor_masks": 677,
-    "tab_label_file": 701,
-    "tab_label_link": 706,
-    "tab_label_game": 712,
-    "tab_label_flip": 718,
-    "tab_label_theme": 723,
-    "tab_label_about": 729,
-    "moves_white_msg": 735,
-    "moves_black_msg": 741,
-    "banner_info_top_msg": 747,
-    "board_theme_mark_inks": 781,
-    "board_theme_light_attrs": 786,
-    "board_theme_dark_attrs": 791,
-    "version_banner_msg": 796,
-    "taboption_labels": 812,
-    "taboption_transitions": 867,
-    "taboption_actions": 878,
-    "piece_sprites_16x16": EXPECTED_UI_BYTES,
+# Core labels and reservations have fixed (offset, capacity) pairs.
+CORE_UI_LAYOUT = {
+    "expand_2x": (0, 16),
+    "font_lut": (16, 10),
+    "chat_icon_white": (26, 6),
+    "chat_icon_black": (32, 6),
+    "timer_ikkle_packed": (38, 128),
+    "font_packed": (166, 288),
+    "badge_pattern": (454, 8),
+    "conn_pattern": (462, 8),
+    "title_msg": (556, 11),
+    "chat_msg": (567, 5),
+    "session_setup_msg": (572, 17),
+    "game_setup_msg": (589, 11),
+    "preflight_setup_msg": (600, 22),
+    "input_prompt_msg": (622, 3),
+    "dat_spare_low": (677, 8),
+    "taboption_game_labels": (685, 35),
+    "version_banner_msg": (781, VERSION_SLOT),
+    "taboption_game_sub_labels": (797, 70),
+    "dat_spare_high": (867, 22),
 }
+
+CORE_GAME_SLOTS = {
+    "board_symbols": (470, 86),
+    "turn_notices": (625, 52),
+    "moves_headings": (720, 12),
+    "board_palette": (732, 15),
+    "piece_sprites": (EXPECTED_UI_BYTES, RUNTIME_PIECE_BYTES),
+}
+CHESS_ASSET_LAYOUT = {
+    "board_symbols": (
+        ("rank_digit_patterns", 40),
+        ("file_letter_patterns", 40),
+        ("psfc_piece_chars", 6),
+    ),
+    "turn_notices": (
+        ("white_turn_msg", 14),
+        ("black_turn_msg", 14),
+        ("white_check_msg", 12),
+        ("black_check_msg", 12),
+    ),
+    "moves_headings": (("moves_white_msg", 6), ("moves_black_msg", 6)),
+    "board_palette": (
+        ("board_theme_mark_inks", 5),
+        ("board_theme_light_attrs", 5),
+        ("board_theme_dark_attrs", 5),
+    ),
+    "piece_sprites": (("piece_sprites_16x16", 384),),
+}
+
+
+def runtime_asset_offsets(is_next):
+    core = dict(CORE_UI_LAYOUT)
+    slots = dict(CORE_GAME_SLOTS)
+    # Classic borrows its adjacent banner/version slots for the second DIRECT frame.
+    core["banner_info_top_msg"] = (732 if is_next else 747, BANNER_INFO_SLOT)
+    if is_next:
+        slots["board_palette"] = (766, slots["board_palette"][1])
+
+    occupied = set()
+    for slot, (start, capacity) in (*core.items(), *slots.items()):
+        end = start + capacity
+        if not 0 <= start < end <= BASE_RUNTIME_BYTES:
+            raise SystemExit(f"DAT slot {slot}: outside runtime assets")
+        span = range(start, end)
+        if not occupied.isdisjoint(span):
+            raise SystemExit(f"DAT slot {slot}: overlaps another slot")
+        occupied.update(span)
+    if len(occupied) != BASE_RUNTIME_BYTES:
+        raise SystemExit("DAT slots must cover the full runtime block")
+
+    offsets = {name: start for name, (start, _) in core.items()}
+    for slot, (start, capacity) in slots.items():
+        end = start + capacity
+        offset = start
+        for name, width in CHESS_ASSET_LAYOUT[slot]:
+            if name in offsets or width <= 0 or offset + width > end:
+                raise SystemExit(f"DAT slot {slot}: invalid placement for {name}")
+            offsets[name] = offset
+            offset += width
+        if offset != end:
+            raise SystemExit(f"DAT slot {slot}: layout must fill all {capacity} bytes")
+    return offsets
+
+
+EXPECTED_UI_OFFSETS = runtime_asset_offsets(is_next=False)
+EXPECTED_NEXT_UI_OFFSETS = runtime_asset_offsets(is_next=True)
 
 
 def parse_screen_asset_equ(text):
@@ -214,6 +275,7 @@ def patch_slot(ui, offset, slot, text, label):
 def main(argv):
     version = None
     zx0_executable = "z88dk-zx0"
+    help_pack_path = None
     is_next = False
     is_spectranext = False
     args = [argv[0]]
@@ -227,6 +289,10 @@ def main(argv):
             zx0_executable = next(it, None)
             if zx0_executable is None:
                 raise SystemExit("--zx0 requires a value")
+        elif arg == "--help-pack":
+            help_pack_path = next(it, None)
+            if help_pack_path is None:
+                raise SystemExit("--help-pack requires a value")
         elif arg == "--next":
             is_next = True
         elif arg == "--spectranext":
@@ -238,7 +304,8 @@ def main(argv):
         raise SystemExit(
             "usage: gen_assets.py <ui_assets.asm> <pieces.asm> "
             "<screen.asm> <overlay_loader.asm> <about_board.bin> <out.dat> "
-            "--version <version> [--zx0 <executable>] [--next|--spectranext]"
+            "--version <version> [--zx0 <executable>] [--help-pack <bin>] "
+            "[--next|--spectranext]"
         )
     if is_next and is_spectranext:
         raise SystemExit("--next and --spectranext are mutually exclusive")
@@ -261,11 +328,10 @@ def main(argv):
     ui, ui_offsets = parse_defb(ui_path.read_text(encoding="ascii"))
     ui = bytearray(ui)
     screen_offsets = parse_screen_asset_equ(screen_path.read_text(encoding="ascii"))
-    expected_offsets = screen_offsets if is_next else EXPECTED_UI_OFFSETS
-    expected_ui_bytes = expected_offsets["piece_sprites_16x16"]
-    if len(ui) != expected_ui_bytes:
+    expected_offsets = EXPECTED_NEXT_UI_OFFSETS if is_next else EXPECTED_UI_OFFSETS
+    if len(ui) != EXPECTED_UI_BYTES:
         raise SystemExit(
-            f"{ui_path}: got {len(ui)} UI bytes, expected {expected_ui_bytes}"
+            f"{ui_path}: got {len(ui)} UI bytes, expected {EXPECTED_UI_BYTES}"
         )
     validate_offsets(
         str(ui_path),
@@ -285,16 +351,19 @@ def main(argv):
         )
     if is_next:
         theme, offsets = parse_defb(NEXT_UI_THEME.read_text(encoding="ascii"))
-        names = ("banner_info_top_msg", "board_theme_mark_inks",
-                 "board_theme_light_attrs", "board_theme_dark_attrs", "ui_theme_end")
-        for name, end in zip(names, names[1:]):
+        fields = (
+            ("banner_info_top_msg", BANNER_INFO_SLOT),
+            *CHESS_ASSET_LAYOUT["board_palette"],
+        )
+        ends = [name for name, _ in fields[1:]] + ["ui_theme_end"]
+        for (name, width), end in zip(fields, ends):
             values = theme[offsets[name] : offsets[end]]
             if name == "banner_info_top_msg":
-                patch_slot(ui, expected_offsets[name], BANNER_INFO_SLOT,
+                patch_slot(ui, expected_offsets[name], width,
                            values.rstrip(b"\0").decode("ascii"), name)
                 continue
-            if len(values) != 5:
-                raise SystemExit(f"{NEXT_UI_THEME}: {name} must contain 5 bytes")
+            if len(values) != width:
+                raise SystemExit(f"{NEXT_UI_THEME}: {name} must contain {width} bytes")
             off = expected_offsets[name]
             ui[off : off + len(values)] = values
     banner_version = version if "-dev" in version else f"version {version}"
@@ -345,12 +414,23 @@ def main(argv):
             f"expected {EXPECTED_ABOUT_BOARD_BYTES} or 0"
         )
 
+    # Only the Classic loader carries About; MENU_CONFIG's cold slot comes with it.
+    menu_cold = bytes(MENU_COLD_SLOT) if about and not is_spectranext else b""
     if is_spectranext:
         output = ui + runtime_pieces + about + extra_pieces
     else:
-        output = ui + runtime_pieces + extra_pieces + about
+        output = ui + runtime_pieces + extra_pieces + menu_cold + about
+    help_pack = b""
+    if help_pack_path is not None:
+        help_pack = Path(help_pack_path).read_bytes()
+        if len(help_pack) != 3072:
+            raise SystemExit(
+                f"{help_pack_path}: got {len(help_pack)} bytes, expected 3072"
+            )
+        output += help_pack
     total = len(output)
-    expected_total = expected_ui_bytes + EXPECTED_PIECE_BYTES + len(about)
+    expected_total = (EXPECTED_UI_BYTES + EXPECTED_PIECE_BYTES + len(menu_cold)
+                      + len(about) + len(help_pack))
     if total != expected_total:
         raise AssertionError(f"bad DAT size {total}, expected {expected_total}")
 

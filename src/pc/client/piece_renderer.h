@@ -8,6 +8,8 @@
 #include <QPainter>
 #include <QString>
 
+#include <cstdint>
+
 namespace PieceRenderer {
 
 QString assetPath(const QString &relativePath);
@@ -22,7 +24,7 @@ QStringList boardTextures();
 
 // Which vertex of the 8x8 block a square sits on, so the inner corners get the
 // same blunt radius as the frame drawn around them.
-enum SquareCorner {
+enum SquareCorner : uint8_t {
     CornerNone = 0,
     CornerTopLeft,
     CornerTopRight,
@@ -35,7 +37,8 @@ QString boardSquareStyle(int row, int col, int squareSize,
                          const QString &border, SquareCorner corner = CornerNone);
 QIcon boardSquareIcon(char piece, int row, int col, int squareSize,
                       int pieceIconSize, bool pieceVisible, bool legalHint,
-                      bool targetHighlight, SquareCorner corner = CornerNone);
+                      bool targetHighlight, SquareCorner corner = CornerNone,
+                      qreal dpr = 1.0);
 
 // Frame ground behind the board: the selected texture's dark square, pushed
 // down, so the well tracks the chosen board instead of a fixed near-black.
@@ -50,7 +53,7 @@ void clearIconCache();
 
 QIcon makeShatranjIcon();
 
-QImage boardTextureImage(int squareSize);
+QImage boardTextureImage(int squareSize, qreal dpr = 1.0);
 
 // Procedural rendering fallback
 QPainterPath roundedRectPath(double x, double y, double w, double h, double r);

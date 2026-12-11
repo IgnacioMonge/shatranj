@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Assemble the ULA 3D board kernel image (asm/ula3d/board3d_kernel.asm).
+
+The kernel reads resident variables directly, so it is assembled after
+the resident link with their addresses taken from the linker map (or given
+explicitly for tests). Output: a C3D_SIZE-byte image for C3D_ORG.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from gen_overlay_defs import parse_map  # noqa: E402
+import ula_3d_assets  # noqa: E402
+from ula_3d_sheet import escultura_art, isometric_art  # noqa: E402
+
+RESIDENT_SYMBOLS = {
+    "C3D_RES_SET": "_netchesszx_piece_set_index",
+    "C3D_RES_THEME": "_netchesszx_board_theme_index",
+    "C3D_RES_FLIP": "_spectrum_gui_board_flipped",
+    "C3D_RES_HINTS_ON": "_netchesszx_movement_hints",
+    "C3D_RES_HINTED_ROWS": "_netchesszx_hinted_rows",
+}
+C3D_SIZE = 8192
+CONTRACT = ROOT / "asm/ula3d/board3d_ula_contract.inc"
+CLASSIC_DAT_OFFSET = int(re.search(r"^C3D_CLASSIC_DAT_OFFSET\s+EQU\s+(\w+)",
+                                   CONTRACT.read_text(), re.M).group(1), 0)
+BANK_LAYOUT = (ROOT / "asm/esxdos/classic_bank_layout.inc").read_text()
+MENU_COLD_DAT_OFFSET, MENU_COLD_SLOT = (
+    int(re.search(rf"^{name}\s+EQU\s+([0-9]+)", BANK_LAYOUT, re.M).group(1))
+    for name in ("classic_menu_cold_dat", "classic_menu_cold_slot"))
+
+
+def resident_key(addresses: dict[str, int]) -> int:
+    """Word the image carries and the loader checks: the kernel reads these
+    resident addresses directly, so an image from another build must not run."""
+    return sum(addresses[key] for key in RESIDENT_SYMBOLS) & 0xFFFF
+
+
+def resident_addresses(map_path: Path) -> dict[str, int]:
+    symbols = parse_map(map_path)
+    missing = [name for name in RESIDENT_SYMBOLS.values() if name not in symbols]
+    if missing:
+        raise SystemExit(f"{map_path}: missing {', '.join(missing)}")
+    return {key: symbols[name] for key, name in RESIDENT_SYMBOLS.items()}
+
+
+def assemble(org: int, addresses: dict[str, int], output: Path,
+             assembler: str = "z88dk-z80asm") -> dict[str, int]:
+    """Writes the image to output and returns the kernel's symbols."""
+    tool = shutil.which(assembler) or assembler
+    with tempfile.TemporaryDirectory(prefix="ula3d_") as tmp:
+        work = Path(tmp)
+        (work / "ula3d_data.asm").write_text(ula_3d_assets.Art().asm(isometric_art(), escultura_art()))
+        lines = [f"ORG 0x{org:04x}", f"C3D_ORG EQU 0x{org:04x}"]
+        lines += [f"{k} EQU 0x{v:04x}" for k, v in sorted(addresses.items())]
+        lines.append(f"C3D_RES_KEY EQU 0x{resident_key(addresses):04x}")
+        lines.append('INCLUDE "asm/ula3d/board3d_kernel.asm"')
+        (work / "c3d_image.asm").write_text("\n".join(lines) + "\n")
+        binary = work / "c3d_image.bin"
+        run = subprocess.run(
+            [tool, "-b", "-m", f"-I={ROOT}", f"-I={work}", f"-o={binary}",
+             str(work / "c3d_image.asm")],
+            cwd=work, capture_output=True, text=True,
+        )
+        if run.returncode:
+            raise SystemExit(run.stdout + run.stderr)
+        image = binary.read_bytes()
+        symbols = parse_map(binary.with_suffix(".map"))
+        if symbols["c3d_state_end"] > org + 0x1E00 or len(image) > 0x1E00:
+            raise SystemExit("kernel code, data and state reach the shown-state arrays")
+        image += bytes(C3D_SIZE - len(image))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(image)
+    if org == 0x2000 and symbols["c3d_code_end"] > 0x3D00:
+        raise SystemExit("Classic kernel code reaches the divMMC automap page 0x3D00")
+    return symbols
+
+
+def append_to_dat(
+    dat_in: Path,
+    image: bytes,
+    offset: int,
+    dat_out: Path,
+    help_pack: bytes = b"",
+    menu_cold: bytes | None = None,
+) -> None:
+    """The release DAT: the assets, zero padding, then the kernel (and help pack) at offset.
+
+    menu_cold, MENU_CONFIG's linked cold block, fills the zero slot
+    gen_assets.py leaves for it."""
+    assets = dat_in.read_bytes()
+    if menu_cold is not None:
+        start, end = MENU_COLD_DAT_OFFSET, MENU_COLD_DAT_OFFSET + MENU_COLD_SLOT
+        if not 0 < len(menu_cold) <= MENU_COLD_SLOT:
+            raise SystemExit(f"MENU_CONFIG cold block is {len(menu_cold)} bytes (slot {MENU_COLD_SLOT})")
+        if len(assets) < end or any(assets[start:end]):
+            raise SystemExit(f"{dat_in}: no zero MENU_CONFIG slot at {start}")
+        assets = assets[:start] + menu_cold + assets[start + len(menu_cold):]
+    if len(assets) > offset:
+        raise SystemExit(f"{dat_in}: {len(assets)} bytes reach the 3D kernel at {offset}")
+    dat_out.parent.mkdir(parents=True, exist_ok=True)
+    dat_out.write_bytes(assets + bytes(offset - len(assets)) + image + help_pack)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--org", type=lambda v: int(v, 0), required=True)
+    parser.add_argument("--map", type=Path, required=True, help="resident linker map")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--assembler", default="z88dk-z80asm")
+    parser.add_argument("--dat-in", type=Path, help="asset DAT to append the image to")
+    parser.add_argument("--dat-out", type=Path, help="release DAT (assets + image)")
+    parser.add_argument("--dat-offset", type=lambda v: int(v, 0), default=CLASSIC_DAT_OFFSET)
+    parser.add_argument("--help-pack", type=Path, help="3072-byte help pack to append after 3D kernel")
+    parser.add_argument("--menu-cold", type=Path, help="MENU_CONFIG cold block for its DAT slot")
+    args = parser.parse_args()
+    symbols = assemble(args.org, resident_addresses(args.map), args.output, args.assembler)
+    code = symbols["c3d_code_end"] - args.org
+    data = symbols["c3d_data_end"] - symbols["c3d_code_end"]
+    print(f"[ULA3D] kernel code {code} B, data {data} B, image {C3D_SIZE} B at 0x{args.org:04x}")
+    if args.dat_in and args.dat_out:
+        help_pack = b""
+        if args.help_pack:
+            help_pack = args.help_pack.read_bytes()
+            if len(help_pack) != 3072:
+                raise SystemExit(f"{args.help_pack}: got {len(help_pack)} bytes, expected 3072")
+        menu_cold = args.menu_cold.read_bytes() if args.menu_cold else None
+        append_to_dat(args.dat_in, args.output.read_bytes(), args.dat_offset, args.dat_out,
+                      help_pack, menu_cold)
+        print(f"[ULA3D] {args.dat_out}: kernel at offset {args.dat_offset}")
+
+
+if __name__ == "__main__":
+    main()

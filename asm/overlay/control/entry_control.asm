@@ -1,4 +1,5 @@
 SECTION code_user
+INCLUDE "asm/app/overlay_layout.inc"
 EXTERN _control_classify_ovl
 PUBLIC _control_format_busy_ovl_entry
 PUBLIC _control_recovery_resume_ovl_entry
@@ -77,14 +78,14 @@ DEFC _control_recovery_resume_ovl_entry = _recovery_resume_ovl
 ELSE
 _control_recovery_resume_ovl_entry:
     ld a, 1
-    ld (0x5fe4), a
+    ld (OVL_CONTEXT + 4), a
     ld hl, 0
     ret
 ENDIF
 ELSE
 _control_recovery_resume_ovl_entry:
     ld a, 1
-    ld (0x5fe4), a
+    ld (OVL_CONTEXT + 4), a
     ld hl, 0
     ret
 ENDIF

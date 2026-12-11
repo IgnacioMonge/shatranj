@@ -20,6 +20,7 @@ EXTERN _spectrum_gui_edit_show
 INCLUDE "ui_layout.inc"
 INCLUDE "asm/app/player_name_layout.inc"
 IFDEF NETCHESSZX_SPECTRANEXT
+INCLUDE "asm/app/overlay_layout.inc"
 INCLUDE "asm/app/link_match_layout.inc"
 ENDIF
 
@@ -29,6 +30,13 @@ ROW_ACTION EQU 10
 ROW_NAME   EQU 11
 
 _input_edit_setup_line_ovl:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; Context byte 1: wait dots (0-3) after CODE ON while no code has come.
+    inc de
+    ld a, (de)
+    ld (setup_edit_dots), a
+    dec de
+ENDIF
     ld a, (de)
     cp 0xff
     jr nz, setup_edit_line_one
@@ -69,19 +77,50 @@ setup_edit_line:
     jr setup_edit_selected
 setup_edit_direct:
 IFDEF NETCHESSZX_SPECTRANEXT
-    ; MATCH has nothing to type: the JOIN guest picks the peer in the
-    ; host picker, and the CREATE host waits in the lobby.
+    ; MATCH: CREATE shows whether the lobby asks for a joining code (one
+    ; OFF/ON slot; ON registers the lobby from Setup and shows the code the
+    ; controller picks); JOIN types the code of the host it will pick
+    ; (empty for public hosts).
     ld a, (LINK_MATCH)
     or a
     jr z, setup_edit_ip
-    xor a
-    ld (setup_edit_flags), a
-    ld hl, setup_edit_match_line
     ld a, (_setup_choice)
     or a
-    jp nz, setup_edit_draw_line
-    ld hl, setup_edit_lobby_line
-    jp setup_edit_draw_line
+    jr nz, setup_edit_match_code
+    xor a
+    ld (setup_edit_flags), a
+    ld (OVL_CONTEXT + 2), a
+    ld a, (LINK_MATCH_CODE_ON)
+    or a
+    ld hl, setup_edit_code_off
+    jp z, setup_edit_draw_line
+    ; ON: the slot, then the lobby's code, or the resident's wait dots
+    ; until the controller sends one.
+    ld hl, setup_edit_code_on
+    ld de, setup_edit_line_buf
+    ld bc, 13
+    ldir
+    ex de, hl
+    ld de, LINK_MATCH_CODE
+    ld a, (de)
+    or a
+    jp nz, setup_edit_room_host
+    ld a, (setup_edit_dots)
+    and 3
+    jr z, setup_edit_dots_done
+    ld b, a
+setup_edit_dots_loop:
+    ld (hl), '.'
+    inc hl
+    djnz setup_edit_dots_loop
+setup_edit_dots_done:
+    ld (hl), 0
+    jp setup_edit_draw
+setup_edit_match_code:
+    ld a, 4
+    ld (setup_edit_flags), a
+    ld hl, LINK_MATCH_CODE
+    jr setup_edit_selected
 setup_edit_ip:
 ENDIF
     ld a, 8
@@ -117,6 +156,11 @@ setup_edit_have_cursor:
     ld de, setup_edit_label_room
     jr nz, setup_edit_copy_label
     ld de, setup_edit_label_ip
+IFDEF NETCHESSZX_SPECTRANEXT
+    bit 2, a
+    jr z, setup_edit_copy_label
+    ld de, setup_edit_label_code
+ENDIF
 setup_edit_copy_label:
     ld b, 6
 setup_edit_copy_label_loop:
@@ -160,7 +204,21 @@ setup_edit_room_gap_loop:
     ld (hl), ' '
     inc hl
     djnz setup_edit_room_gap_loop
-    ld de, setup_edit_text_mqtt_host
+    ; The room's second letter names its broker; none while it is typed.
+    ld a, (_netchesszx_mqtt_code + 1)
+    sub 'C'
+    cp 3
+    jr nc, setup_edit_terminate
+    ld de, setup_edit_brokers
+    or a
+    jr z, setup_edit_room_host
+    ld b, a
+setup_edit_room_skip:
+    ld a, (de)
+    inc de
+    or a
+    jr nz, setup_edit_room_skip
+    djnz setup_edit_room_skip
 setup_edit_room_host:
     ld a, (de)
     ld (hl), a
@@ -236,13 +294,16 @@ ENDIF
     ld h, 59
     jr setup_edit_show
 setup_edit_room_cursor:
-    ld h, 45
+    ; The field starts at the broker letter, after the fixed N.
+    ld h, 44
 setup_edit_show:
     call _spectrum_gui_edit_show
 setup_edit_done:
     ld l, 1
     ret
 
+; A = logical row (never GAME). Returns its screen row: PORT (3) shares the
+; endpoint's line, and SCREEN_ROW_BASE puts LINK (1) on GAME's.
 setup_edit_screen_row:
     cp ROW_ACTION
     jr z, setup_edit_screen_row_action
@@ -311,18 +372,25 @@ setup_edit_label_ip:
     DEFB "IP    "
 setup_edit_label_name:
     DEFB NETCHESSZX_SETUP_SCREEN_ROW_NAME, "NAME  "
-setup_edit_text_mqtt_host:
-    DEFB "HIVEMQ", 0
+; Room letters C, D and E (docs/wire-contract.md).
+setup_edit_brokers:
+    DEFB "HIVEMQ", 0, "MOSQUITTO", 0, "EMQX", 0
 IFDEF NETCHESSZX_SPECTRANEXT
-setup_edit_match_line:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_LINK + 1, "PEER  SELECT HOST", 0
-setup_edit_lobby_line:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_LINK + 1, "PEER  SPECTRANEXT LOBBY", 0
+setup_edit_code_off:
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, "CODE  OFF", 0
+setup_edit_code_on:
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, "CODE  ON    "
+setup_edit_label_code:
+    DEFB "CODE  "
 ENDIF
 setup_edit_row:
     DEFB 0
 setup_edit_flags:
     DEFB 0
+IFDEF NETCHESSZX_SPECTRANEXT
+setup_edit_dots:
+    DEFB 0
+ENDIF
 setup_edit_line_buf:
     ; Row + "IP    " + 15-char host + ':' + 5-char port + NUL.
     DEFS 29

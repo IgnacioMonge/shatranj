@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versi%C3%B3n-1.4-blue" alt="Versión 1.4">
+  <img src="https://img.shields.io/badge/versi%C3%B3n-1.5-blue" alt="Versión 1.5">
   <img src="https://img.shields.io/badge/protocolos-Direct%20TCP%20%7C%20MQTT-2ea44f" alt="Protocolos: Direct TCP y MQTT">
   <img src="https://img.shields.io/badge/escritorio-Windows%20%7C%20macOS%20%7C%20Linux-41cd52" alt="Escritorio: Windows, macOS y Linux">
   <img src="https://img.shields.io/badge/Spectrum-cl%C3%A1sico%20%7C%20Next%20%7C%20Spectranext-d52b1e" alt="Spectrum: clásico, Next y Spectranext">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> ·
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a><br>
   <a href="https://github.com/IgnacioMonge/shatranj/releases/latest">Descargar</a> ·
   <a href="docs/README.es.md">Documentación para desarrolladores</a> ·
   <a href="client/README.es.md">Guía del cliente Qt</a>
@@ -42,37 +42,38 @@ necesitan cuentas ni un servidor central de partidas.
 | **Juego** | Spectrum ↔ Spectrum, Spectrum ↔ escritorio o escritorio ↔ escritorio |
 | **Conexión** | Direct TCP, MQTT mediante un broker y una sala compartidos, o MATCH en Spectranext |
 | **Plataformas** | ZX Spectrum clásico, Spectrum Next, Spectranext, Windows, macOS y Linux |
-| **Partida** | Ayudas legales, relojes, historial, chat, tablas, abandono, deshacer jugadas, partidas guardadas y estadísticas de fin de partida |
+| **Partida** | Ayudas legales, relojes, historial, chat, tablas, abandono, deshacer jugadas, partidas guardadas y estadísticas de la partida |
+| **Revisión** | Repasa un PGN o un historial completo del Spectrum sin conexión. Abre un guardado de Qt para ver su posición. |
 | **Stockfish** | El cliente de escritorio puede dejar que Stockfish juegue por ti contra cualquier rival |
 | **Resistente** | Los clientes Spectrum reanudan una partida interrumpida por un cuelgue, un reset o un corte de corriente |
 | **Partidas coherentes** | Las mismas reglas, protocolo y comportamiento de sesión en todos los clientes |
 | **Versiones retro nativas** | TAP + OVL + DAT para Classic y Spectranext; un NEX autocontenido para Next |
 
-## Novedades de la versión 1.4 — Open Match
+## Novedades de la versión 1.5 — Move by Move
 
-- **Encuentra rival y juega desde tu Spectrum.** MATCH añade una sala de
-  jugadores a Spectranext: sin intercambiar IP, abrir puertos del router ni
-  acordar una sala MQTT. Elige a tu rival en Shatranj y conecta.
-- **Crea la partida a tu gusto.** Elige CREATE, tu nombre y si juegas con
-  blancas o negras. Los demás jugadores ven tu nombre y color en la sala.
-- **Únete a un rival que esté esperando.** Elige JOIN para ver la lista de
-  anfitriones y pulsa ENTER o SPACE sobre el jugador al que quieres retar.
-- **Conserva todas las opciones de juego.** MATCH incluye los mismos relojes,
-  chat, retrocesos, guardado/restauración y estadísticas de Shatranj. DIRECT y
-  MQTT siguen conectando los Spectrum con los clientes de escritorio,
-  incluidos los rivales controlados por Stockfish.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/shatranj-1.5-hero.png">
+    <img src="docs/screenshots/shatranj-1.5-hero.webp" alt="La Partida de la Ópera de Morphy jugada en directo en 3D en un ZX Spectrum Classic, un Spectrum Next y el cliente de escritorio" width="880">
+  </picture>
+</p>
 
-MATCH necesita **firmware de Spectranext 1.2 o posterior** y jugadores con
-distintas IP públicas. Los firmwares anteriores compatibles conservan DIRECT
-y MQTT. Siguen disponibles Stockfish, recuperación, estadísticas y partidas
-guardadas.
+- **3D en todas las pantallas.** Classic y Spectranext dibujan las piezas CLASSIC, ISOMET y SCULPT. En Next, CALIF, MPCHESS y TOTOY tienen sus propios modelos 3D. En el escritorio puedes girar la cámara y acercarte. Cambia VIEW en Setup o durante la partida.
+- **Repasa partidas sin conexión.** Recorre un PGN o una partida guardada del Spectrum, jugada a jugada, en Spectrum o en el escritorio. En Spectrum, **GOTO** salta a una jugada, **AUTO** reproduce la partida y **F** marca un favorito.
+- **Notas privadas.** En Spectrum, **OFFER → NOTE** fija una nota en la posición. Se guarda con la partida y vuelve a aparecer al repasarla en Spectrum o en el escritorio.
+- **Corona con cualquier pieza en Spectrum.** Previsualiza dama, torre, alfil o caballo en la casilla y confirma.
+- **Sonido y estadísticas en directo.** Los avisos AY, o el altavoz del 48K, anuncian la jugada del rival, el jaque, las ofertas y el chat. En Classic y Next, **STATS** sigue abierto mientras juegas.
+- **Más fácil encontrarse.** Si un servidor MQTT cae, el anfitrión elige uno de los dos de reserva y comparte el nuevo código de sala. Las partidas MATCH de Spectranext pueden ser privadas con un código de cuatro caracteres.
+- **Seis idiomas.** El manual del escritorio (**F1**) y esta guía están en inglés, español, francés, alemán, chino y japonés.
 
-Consulta las [notas de la release](https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4)
-para las descargas y el [changelog](CHANGELOG.md) para ver todos los cambios.
+<p align="center">
+  <a href="docs/releases/1.5.es.md"><strong>Notas de la versión 1.5</strong></a> ·
+  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><strong>Descargar Shatranj 1.5</strong></a>
+</p>
 
 ## Índice
 
-- [Novedades de la versión 1.4 — Open Match](#novedades-de-la-versión-14--open-match)
+- [Novedades de la versión 1.5 — Move by Move](#novedades-de-la-versión-15--move-by-move)
 - [Plataformas y protocolos](#plataformas-y-protocolos)
 - [Descarga](#descarga)
 - [Instalación](#instalación)
@@ -89,7 +90,7 @@ para las descargas y el [changelog](CHANGELOG.md) para ver todos los cambios.
 | Cliente | Plataformas | Modos de red | Distribución |
 | --- | --- | --- | --- |
 | Escritorio Qt | Windows, macOS, Linux | Direct TCP, MQTT | Paquete o ejecutable de la plataforma |
-| ZX Spectrum clásico | ZX Spectrum de 48K | Direct TCP, MQTT | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
+| ZX Spectrum clásico | ZX Spectrum de 48K o 128K | Direct TCP, MQTT | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
 | Spectrum Next | ZX Spectrum Next | Direct TCP, MQTT | `SHATRANJ.nex` |
 | Spectranext | ZX Spectrum con cartucho Spectranext | Direct TCP, MQTT, MATCH (firmware 1.2+) | Arranque directo o instalador guiado desde la web |
 
@@ -160,11 +161,6 @@ NextZXOS.
    `MATCH NEEDS FIRMWARE 1.2+` al enfocarlo. Una configuración MATCH guardada
    se abre como DIRECT.
 
-<p align="center">
-  <img src="docs/screenshots/shatranj-1.2-spectranext-installer.png" alt="Instalador guiado de Shatranj 1.2 en Spectranext" width="400"><br>
-  <sub>Instalador guiado del recurso para Spectranext.</sub>
-</p>
-
 Un ZIP de GitHub Releases no es un recurso montable de Spectranext; introduce
 una de las direcciones HTTPS anteriores.
 
@@ -184,10 +180,17 @@ una de las direcciones HTTPS anteriores.
 ### MATCH (Spectranext)
 
 Ambos jugadores necesitan un cartucho Spectranext con firmware 1.2 o posterior
-y distintas IP públicas. En Setup, elige **LINK MATCH**. El anfitrión elige
+(se recomienda 1.4) y distintas IP públicas. En Setup, elige **LINK MATCH**.
+El anfitrión elige
 **CREATE**, nombre y color, e inicia; aparece en la sala como `NAME (W)` o
 `NAME (B)`. El rival elige **JOIN**, inicia, selecciona ese anfitrión con
 ARRIBA/ABAJO y pulsa ENTER o SPACE. BREAK cancela.
+
+Para una partida privada, el anfitrión pone **CODE ON** en Setup y comparte el
+código de cuatro caracteres que aparece, que también queda en la fila de
+estado. El invitado lo teclea en **CODE** antes de iniciar; el anfitrión sale
+en la lista, marcado con `*`, cuando pulsa START. Un código erróneo deja la
+lista abierta con `WRONG CODE`.
 
 MATCH empareja los cartuchos mediante el servicio del firmware y después usa
 el protocolo de juego DIRECT de Shatranj. Para jugar contra Classic, Next o
@@ -203,106 +206,54 @@ la conexión. Direct no utiliza un broker MQTT.
 
 Ambos clientes se conectan al mismo broker y sala. MQTT resulta útil cuando una
 conexión directa entre pares no es conveniente, siempre que ambos clientes
-puedan acceder al broker.
+puedan acceder al broker. La segunda letra del código de sala elige el broker:
+`C` HiveMQ (por defecto), `D` Mosquitto o `E` EMQX. Si uno cae, el anfitrión
+elige otro y comparte el código nuevo.
 
 ## Galería
 
-### Novedades de la 1.4 — MATCH en Spectranext
+### 3D en el ZX Spectrum
 
-Capturas de la release 1.4 en FuseX, con la edición para Spectranext.
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.5-classic-3d.png" alt="Piezas CLASSIC, ISOMET y SCULPT en 3D en el ZX Spectrum Classic, cada una sobre una paleta distinta" width="880"><br>
+  <sub>Classic y Spectranext: CLASSIC, ISOMET y SCULPT sobre tres de las cinco paletas de tablero.</sub>
+</p>
 
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Elige MATCH en Setup</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-setup.png" alt="Configuración de Shatranj 1.4 para Spectranext con JOIN y MATCH seleccionados" width="400"></td>
-    <td align="center" width="50%"><strong>Crea tu propia partida</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-host.png" alt="Anfitrión de Shatranj 1.4 esperando rival en MATCH" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Encuentra un rival esperando</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-lobby.png" alt="Lista de anfitriones MATCH de Shatranj 1.4 con nombres y colores" width="400"></td>
-    <td align="center" width="50%"><strong>Conectados y jugando</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-game.png" alt="Partida de Shatranj 1.4 entre dos jugadores conectados mediante MATCH" width="400"></td>
-  </tr>
-</table>
+### 3D en el Spectrum Next
 
-### Novedades de la 1.3
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.5-next-3d.png" alt="Piezas CALIF, MPCHESS y TOTOY en 3D en Spectrum Next, con rombos rojos en las jugadas legales del alfil de c4" width="880"><br>
+  <sub>CALIF sobre Blue 3, MPCHESS sobre Green y TOTOY sobre Wood. Los rombos rojos marcan las jugadas legales de la pieza elegida.</sub>
+</p>
 
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Stockfish jugando por ti (macOS)</strong><br><img src="docs/screenshots/shatranj-1.3-qt-stockfish.jpg" alt="Cliente Qt de Shatranj 1.3 en macOS con Stockfish jugando y las estadísticas de la partida" width="400"></td>
-    <td align="center" width="50%"><strong>Preferencias: motor Stockfish</strong><br><img src="docs/screenshots/shatranj-1.3-qt-preferences.png" alt="Ventana de preferencias de Shatranj 1.3 con los ajustes del motor Stockfish" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Estadísticas de fin de partida</strong><br><img src="docs/screenshots/shatranj-1.3-classic-stats.png" alt="Estadísticas de fin de partida de Shatranj 1.3 en ZX Spectrum clásico" width="400"></td>
-    <td align="center" width="50%"><strong>Jugando contra Stockfish desde un Spectrum</strong><br><img src="docs/screenshots/shatranj-1.3-classic-stockfish.png" alt="Shatranj 1.3 en ZX Spectrum clásico contra Stockfish a través del cliente de macOS" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Nombres de jugador y menú rotatorio</strong><br><img src="docs/screenshots/shatranj-1.3-next-names-menu.png" alt="Nombres de jugador y grupo OFFER del menú de Shatranj 1.3 en Spectrum Next" width="400"></td>
-    <td align="center" width="50%"><strong>Reanudar tras un corte de corriente</strong><br><img src="docs/screenshots/shatranj-1.3-next-resume.png" alt="Shatranj 1.3 preguntando si se reanuda la última partida en Spectrum Next" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><strong>Novedades desde la pantalla Acerca de</strong><br><img src="docs/screenshots/shatranj-1.3-classic-whats-new.png" alt="Página de novedades de Shatranj 1.3 en ZX Spectrum clásico" width="400"></td>
-  </tr>
-</table>
+### 3D en el escritorio
 
-### Escritorio
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.5-desktop-3d.png" alt="Tablero 3D del cliente de escritorio con los juegos de piezas Merida, California, Gioco y Kiwen-suwi" width="880"><br>
+  <sub>Merida, California, Gioco y Kiwen-suwi. Activa la cámara para girar y acercarte.</sub>
+</p>
 
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>macOS — invitado Direct</strong><br><img src="docs/screenshots/shatranj-1.2-qt-macos.jpg" alt="Cliente Qt Shatranj 1.2 en macOS durante una partida Direct" width="400"></td>
-    <td align="center" width="50%"><strong>Windows — partida MQTT</strong><br><img src="docs/screenshots/shatranj-1.2-qt-windows.png" alt="Cliente Qt Shatranj 1.2 en Windows durante una partida MQTT" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><strong>Linux — partida restaurada</strong><br><img src="docs/screenshots/shatranj-1.2-qt-linux.jpg" alt="Cliente Qt Shatranj 1.2 en Linux con una partida restaurada" width="400"></td>
-  </tr>
-</table>
+### Repasa y anota
 
-### ZX Spectrum clásico
-
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Configuración y previsualización</strong><br><img src="docs/screenshots/shatranj-1.2-classic-setup.png" alt="Configuración de Shatranj 1.2 en ZX Spectrum clásico" width="400"></td>
-    <td align="center" width="50%"><strong>Partida en red</strong><br><img src="docs/screenshots/shatranj-1.2-classic-game.png" alt="Partida en red de Shatranj 1.2 en ZX Spectrum clásico" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Acerca de</strong><br><img src="docs/screenshots/shatranj-1.2-classic-about.png" alt="Pantalla Acerca de de Shatranj 1.2 en ZX Spectrum clásico" width="400"></td>
-    <td align="center"><strong>Tema de tablero alternativo</strong><br><img src="docs/screenshots/shatranj-1.2-classic-theme.png" alt="Tema de tablero alternativo de Shatranj 1.2 en ZX Spectrum clásico" width="400"></td>
-  </tr>
-</table>
-
-### Spectrum Next
-
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Configuración con sprites hardware</strong><br><img src="docs/screenshots/shatranj-1.2-next-setup.png" alt="Configuración de Shatranj 1.2 en Spectrum Next" width="400"></td>
-    <td align="center" width="50%"><strong>Partida Direct y chat</strong><br><img src="docs/screenshots/shatranj-1.2-next-chat.png" alt="Partida Direct y chat de Shatranj 1.2 en Spectrum Next" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Tema de tablero verde</strong><br><img src="docs/screenshots/shatranj-1.2-next-theme-save.png" alt="Tema de tablero verde de Shatranj 1.2 en Spectrum Next" width="400"></td>
-    <td align="center" width="50%"><strong>Opciones durante la partida</strong><br><img src="docs/screenshots/shatranj-1.2-next-in-game-options.png" alt="Opciones durante la partida de Shatranj 1.2 en Spectrum Next" width="400"></td>
-  </tr>
-</table>
-
-### Spectranext
-
-<table>
-  <tr>
-    <td align="center" width="50%"><strong>Ayudas de movimiento</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-hints.png" alt="Ayudas de movimiento de Shatranj 1.2 en Spectranext" width="400"></td>
-    <td align="center" width="50%"><strong>Tema rojo y blanco</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-promotion.png" alt="Tema de tablero rojo y blanco de Shatranj 1.2 en Spectranext" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><strong>Partidas guardadas</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-saved-games.png" alt="Navegador de partidas guardadas de Shatranj 1.2 en Spectranext" width="400"></td>
-    <td align="center" width="50%"><strong>Opciones durante la partida</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-tab-options.png" alt="Opciones durante la partida de Shatranj 1.2 en Spectranext" width="400"></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.5-review.png" alt="Setup del Spectrum con GAME en REVIEW y la Partida de la Ópera repasada en 3D con su comentario PGN junto al tablero" width="592"><br>
+  <sub>GAME: REVIEW en Setup y, después, la Partida de la Ópera en 3D con su comentario PGN en INFO.</sub>
+</p>
 
 ## Juegos de piezas y temas de tablero
 
-El tema y las piezas se eligen durante la configuración de la partida en
-Spectrum.
+En Spectrum, elígelos en Setup o en **THEME** durante la partida. En el
+escritorio, abre **Preferences → Board**.
 
 ### ZX Spectrum clásico y Spectranext
 
 Los clientes Classic y Spectranext incluyen tres juegos de piezas de 16×16 —
-**BRRY**, **SPCY** y **PIXL** — y cinco paletas: **Classic**, **Blue**,
+**BERRY**, **SPICY** y **PIXEL** — y cinco paletas: **Classic**, **Blue**,
 **Green**, **Cyan** y **Magenta**.
+
+Con **VIEW** en **3D**, la fila **SET** de Setup y del menú de partida permite
+elegir **CLASSIC** (Shatranj 2), **ISOMET** (isométrico de base cuadrada) o
+**SCULPT** (Escultura).
 
 <table>
   <tr>
@@ -310,7 +261,7 @@ Los clientes Classic y Spectranext incluyen tres juegos de piezas de 16×16 —
     <th>Temas de tablero</th>
   </tr>
   <tr>
-    <td align="center" width="34%"><img src="docs/assets/piece-sets.png" alt="Juegos de piezas BRRY, SPCY y PIXL" width="280"></td>
+    <td align="center" width="34%"><img src="docs/assets/piece-sets.png" alt="Juegos de piezas BERRY, SPICY y PIXEL" width="280"></td>
     <td align="center" width="66%"><img src="docs/assets/board-themes.png" alt="Temas Classic, Blue, Green, Cyan y Magenta" width="620"></td>
   </tr>
 </table>
@@ -319,7 +270,8 @@ Los clientes Classic y Spectranext incluyen tres juegos de piezas de 16×16 —
 
 El cliente Next utiliza sprites por hardware de 16×16 con tres juegos de piezas
 derivados de Lichess — **California**, **MPChess** y **TotoY** — y cinco temas de
-tablero RGB333: **Black & White**, **Blue 3**, **Green**, **Brown** y **Wood**.
+tablero RGB333: **Black & White**, **Blue 3**, **Green**, **Brown** y **Wood**. Con **VIEW**
+en **3D**, cada juego tiene sus propias piezas 3D sobre un tablero de 640×256.
 
 <table>
   <tr>
@@ -331,6 +283,12 @@ tablero RGB333: **Black & White**, **Blue 3**, **Green**, **Brown** y **Wood**.
     <td align="center" width="64%"><img src="docs/assets/next-board-themes.png" alt="Temas Black & White, Blue 3, Green, Brown y Wood en Spectrum Next" width="620"></td>
   </tr>
 </table>
+
+### Escritorio
+
+El cliente Qt ofrece seis juegos de piezas — **california**, **gioco**,
+**kiwen-suwi**, **merida**, **mpchess** y **totoy** — y cinco texturas de
+tablero. Cada juego tiene también piezas 3D para **View: 3D board**.
 
 ## Uso de Shatranj
 
@@ -348,6 +306,26 @@ la sesión para ambos. Qt ofrece **Game stats** a ambos jugadores y
 incluyen tiempos de turnos completados y capturas; cargar una partida inicia
 una muestra parcial.
 
+### Revisar una partida
+
+La revisión no necesita conexión y nunca modifica el fichero. En un Spectrum,
+elige **REVIEW** como opción GAME de Setup y pulsa **LOAD**. La lista muestra tus
+partidas guardadas y cada `.PGN` copiado en `/SYS/CONFIG` (`/CFG` en
+Spectranext). En una SD FAT de Classic o Next puedes conservar el nombre largo
+del PGN. La lista muestra su alias corto, por ejemplo `TORNEO~2`, y admite
+la extensión en mayúsculas o minúsculas. TYPE indica PGN o STJ. Pulsa **F** para marcar o desmarcar una
+favorita. Un asterisco delante del nombre indica que está marcada. **SAVE**
+guarda los ajustes de REVIEW para el siguiente arranque. O/P o los cursores
+recorren las jugadas y Q/A saltan a la primera o la última posición.
+**PLAY → GOTO** va a una jugada. **AUTO** inicia la reproducción al abrir
+y **EVERY** fija el intervalo (1–99 segundos). **NOTES** muestra los comentarios
+del PGN o las notas guardadas en STJ2. **INFO** muestra los datos de partida.
+En **THEME** puedes girar el tablero, alternar entre 2D y 3D y cambiar la notación.
+
+En el escritorio, desconéctate y pulsa **Review**. Puedes recorrer las jugadas
+de un PGN con una sola partida desde la posición inicial o las de un historial
+completo del Spectrum. Un guardado de Qt se abre en la posición guardada.
+
 ### Controles de escritorio
 
 | Acción | Control |
@@ -360,7 +338,8 @@ una muestra parcial.
 | Cambiar la apariencia o tu nombre | Abre **Preferences** (botón del engranaje, Ctrl+, o Cmd+,) para tablero, piezas, ayudas, nombre y Stockfish |
 | Dejar que Stockfish juegue por ti | Instálalo en **Preferences > Engine** (con una pausa opcional antes de cada jugada) y pulsa el botón **♞** junto al engranaje; se vuelve violeta mientras juega Stockfish |
 | Ver las estadísticas | Pulsa **Game stats** (botón de gráfico de barras) durante o después de la partida |
-| Leer el manual | Pulsa **?** o F1 |
+| Vista 3D y pantalla completa | Pulsa **3D** arriba a la derecha. Activa la estrella para girar con el ratón y usar el zoom. **F11** amplía el tablero y **Esc** sale. |
+| Leer el manual | Pulsa **?** o **F1** y elige el idioma. [Leer el manual de escritorio](assets/pc-client/manual/manual.es.md). |
 
 El cliente recuerda la configuración y las direcciones Direct válidas usadas
 recientemente. También muestra los relojes de partida, turno y jugada.
@@ -369,22 +348,23 @@ recientemente. También muestra los relojes de partida, turno y jugada.
 
 | Contexto | Control |
 | --- | --- |
-| Setup: cambiar de fila | Cursor arriba/abajo o `Q`/`A` |
-| Setup: cambiar una opción | Cursor izquierda/derecha o `O`/`P` |
-| Setup: editar o confirmar | Espacio o Enter |
+| Setup: moverse | Cursor arriba/abajo o `Q`/`A` recorren los controles; izquierda/derecha o `O`/`P` pasan entre los dos de una línea (GAME/LINK, IP/PORT, NOTAT/COLOR, VIEW/SOUND, SET/HINT) |
+| Setup: cambiar una opción | Espacio o Enter hace rodar el valor siguiente en su sitio y lo confirma; en una fila aún sin responder confirma el valor mostrado y pasa a la siguiente |
+| Setup: editar un campo de texto | Espacio o Enter en CODE, IP, ROOM, TIME o NAME; con NAME vacío (o ROOM, IP o CODE en JOIN) basta con empezar a escribir, y Caps Shift + `5`-`8` o BREAK salen sin escribir |
 | Tablero: mover el cursor | Cursores (`5`/`6`/`7`/`8`) o `Q`/`A`/`O`/`P` |
 | Tablero: seleccionar origen/destino | Espacio |
 | Abrir y enviar la entrada de texto | Enter |
 | Abrir el menú de partida | **EDIT** (`Caps Shift` + `1` en el teclado clásico) |
-| Menú FILE | `Q`/`A` elige slot; Enter/Espacio carga o guarda; `E` borra |
+| Menú FILE | Elige una ranura con `Q`/`A`. Enter/Espacio carga una partida o guarda en una ranura libre. `S` guarda en la ranura seleccionada. Si está ocupada, `Y` confirma la sobrescritura y `N` o BREAK la cancela. `E` borra. |
+| Estadísticas durante la partida (Classic/Next) | Elige **STATS**; cualquier tecla vuelve al tablero |
 | Tras una partida | `S` abre las estadísticas; el anfitrión responde a `RESTART? Y/N` |
 | Pantalla Acerca de | `C` muestra las novedades (Classic y Spectranext) |
 
-El menú de partida tiene las pestañas **FILE**, **FLIP** y **ABOUT** y tres
-grupos rotatorios: **NTWRK** (desconectar, reiniciar), **OFFER** (deshacer,
-tablas, abandonar) y **THEME** (tablero, juego de piezas, ayudas). Usa
-izquierda/derecha u `O`/`P` para elegir pestaña o grupo, arriba/abajo o
-`Q`/`A` para recorrer las acciones de un grupo y después Espacio/Enter.
+Las pestañas de partida son **FILE · NTWRK · OFFER · THEME · STATS · INFO**.
+Usa izquierda/derecha para elegir pestaña, arriba/abajo para recorrer sus acciones y Enter/Espacio para confirmar. **OFFER → NOTE** añade una nota privada a la posición. **THEME** reúne tablero, piezas (ASSET), ayudas, giro, vista y sonido. **INFO** abre la ayuda o la pantalla ABOUT.
+STATS permanece abierto cuando juega el oponente y se actualiza al confirmar
+la jugada, sin repintar el marco ni los encabezados. Los relojes y la conexión
+siguen activos mientras lo consultas.
 
 ### Comandos de texto
 
@@ -394,16 +374,33 @@ izquierda/derecha u `O`/`P` para elegir pestaña o grupo, arriba/abajo o
 | `/draw` | Ofrecer tablas | Qt y Spectrum |
 | `/resign` | Abandonar la partida | Qt y Spectrum |
 | `/takeback` | Solicitar deshacer la última jugada | Qt y Spectrum |
+| `/comment texto` | Guardar una nota privada de la posición, tras confirmar con Y | Spectrum |
 | `/save [nombre]` | Guardar localmente la posición | Qt; usa FILE en Spectrum |
 | `/load [nombre]` | Solicitar restaurar una posición guardada | Qt; usa FILE en Spectrum |
 
-Cualquier otro texto se envía como chat. Qt solicita `q`, `r`, `b` o `n` al
-promocionar; los clientes Spectrum promocionan automáticamente a dama. El
+Cualquier otro texto se envía como chat. Al llevar un peón a la última fila,
+Qt y todas las versiones de Spectrum muestran una dama en la casilla de destino
+con un cursor parpadeante. Las flechas (o, en el Spectrum, los alias de
+navegación habituales) alternan Q/R/B/N, **ENTER** confirma y **Esc** (Qt) o
+**BREAK** (Spectrum) cancela. La fila de avisos muestra la ayuda de flechas y
+ENTER, y la línea de entrada queda vacía. Las jugadas escritas
+pueden indicar la pieza, como `e7e8n`. El
 grupo OFFER del menú del Spectrum envía los mismos comandos `/takeback`,
 `/draw` y `/resign`. Mientras Stockfish juega por ti, Qt rechaza esos tres:
 esas decisiones son del motor.
 
 ## Compilar desde el código fuente
+
+Inicializa la dependencia fijada de UartZX después de clonar, actualizar o
+cambiar de rama:
+
+```sh
+git submodule update --init --recursive
+```
+
+En un checkout nuevo, usa `git clone --recurse-submodules`. Los archivos de
+código fuente de GitHub no incluyen el contenido de los submódulos.
+`make uartzx-updates` lista los cambios de UartZX sin mover la revisión fijada.
 
 El punto de entrada soportado es el Makefile del repositorio:
 
@@ -427,9 +424,9 @@ en la [guía de Qt](client/README.es.md).
 
 ## Créditos y licencia
 
-- **Piezas BRRY:** basadas en [Chess Pieces 16×16 One-bit](https://berryarray.itch.io/chess-pieces-16x16-one-bit) de [BerryArray](https://berryarray.itch.io).
-- **Piezas SPCY:** basadas en [Chess Pieces](https://spicygame.itch.io/chess-pieces) de [Spicy Game](https://spicygame.itch.io).
-- **Piezas PIXL:** basadas en [Pixel Art Chess Pieces](https://benrosen.github.io/posts/pixel-art-chess-pieces/) de [Ben Rosen](https://benrosen.github.io).
+- **Piezas BERRY:** basadas en [Chess Pieces 16×16 One-bit](https://berryarray.itch.io/chess-pieces-16x16-one-bit) de [BerryArray](https://berryarray.itch.io).
+- **Piezas SPICY:** basadas en [Chess Pieces](https://spicygame.itch.io/chess-pieces) de [Spicy Game](https://spicygame.itch.io).
+- **Piezas PIXEL:** basadas en [Pixel Art Chess Pieces](https://benrosen.github.io/posts/pixel-art-chess-pieces/) de [Ben Rosen](https://benrosen.github.io).
 - **Fuente Ikkle:** [Ikkle 4](https://www.dafont.com/es/ikkle-4.font) de Brixdee, base del texto compacto de Spectrum.
 - El código y el arte de terceros conservan sus licencias y avisos originales.
 

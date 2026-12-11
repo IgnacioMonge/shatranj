@@ -44,9 +44,7 @@ PUBLIC tmp_char
 PUBLIC tmp_scan
 PUBLIC draw_char64_pixels_at_tmp
 PUBLIC _spectrum_render_moves
-PUBLIC _spectrum_render_move_at
 PUBLIC _spectrum_render_chat
-PUBLIC _spectrum_render_chat_at
 PUBLIC _spectrum_render_input
 PUBLIC _spectrum_render_input_cell
 PUBLIC _spectrum_input_frame_tick
@@ -85,7 +83,6 @@ EXTERN _spectrum_overlay_exec
 EXTERN _spectrum_overlay_exec_cached
 EXTERN _spectrum_gui_edit_tick
 EXTERN _spectrum_gui_about_visible_state
-EXTERN _spectrum_moves_header_shown
 EXTERN _spectrum_frame_wait
 EXTERN _spectrum_uart_background_pump
 EXTERN netchesszx_load_stack_args2
@@ -144,26 +141,35 @@ white_turn_msg EQU NETCHESSZX_ASSET_BASE + 625
 black_turn_msg EQU NETCHESSZX_ASSET_BASE + 639
 white_check_msg EQU NETCHESSZX_ASSET_BASE + 653
 black_check_msg EQU NETCHESSZX_ASSET_BASE + 665
-menu_cursor_masks EQU NETCHESSZX_ASSET_BASE + 677
-tab_label_file EQU NETCHESSZX_ASSET_BASE + 701
-tab_label_link EQU NETCHESSZX_ASSET_BASE + 706
-tab_label_game EQU NETCHESSZX_ASSET_BASE + 712
-tab_label_flip EQU NETCHESSZX_ASSET_BASE + 718
-tab_label_theme EQU NETCHESSZX_ASSET_BASE + 723
-tab_label_about EQU NETCHESSZX_ASSET_BASE + 729
-moves_white_msg EQU NETCHESSZX_ASSET_BASE + 735
-moves_black_msg EQU NETCHESSZX_ASSET_BASE + 741
+dat_spare_low EQU NETCHESSZX_ASSET_BASE + 677
+taboption_game_labels EQU NETCHESSZX_ASSET_BASE + 685
+moves_white_msg EQU NETCHESSZX_ASSET_BASE + 720
+moves_black_msg EQU NETCHESSZX_ASSET_BASE + 726
+board_theme_mark_inks EQU NETCHESSZX_ASSET_BASE + 732
+board_theme_light_attrs EQU NETCHESSZX_ASSET_BASE + 737
+board_theme_dark_attrs EQU NETCHESSZX_ASSET_BASE + 742
 banner_info_top_msg EQU NETCHESSZX_ASSET_BASE + 747
-board_theme_mark_inks EQU NETCHESSZX_ASSET_BASE + 781
-board_theme_light_attrs EQU NETCHESSZX_ASSET_BASE + 786
-board_theme_dark_attrs EQU NETCHESSZX_ASSET_BASE + 791
-version_banner_msg EQU NETCHESSZX_ASSET_BASE + 796
-taboption_labels EQU NETCHESSZX_ASSET_BASE + 812
-taboption_transitions EQU NETCHESSZX_ASSET_BASE + 867
-taboption_actions EQU NETCHESSZX_ASSET_BASE + 878
+version_banner_msg EQU NETCHESSZX_ASSET_BASE + 781
+taboption_game_sub_labels EQU NETCHESSZX_ASSET_BASE + 797
+dat_spare_high EQU NETCHESSZX_ASSET_BASE + 867
 piece_sprites_16x16 EQU NETCHESSZX_ASSET_BASE + 889
+IFDEF NETCHESSZX_CLASSIC_BOOT
+; The boot capsule paints the banner once; after that the banner info and
+; version slots are dead and hold the second DIRECT receive slot (the first
+; stays above the IM2 vector, asm/esxdos/overlay_loader.asm).
+PUBLIC _direct_rx_payload2
+_direct_rx_payload2 EQU banner_info_top_msg
+ASSERT taboption_game_sub_labels - banner_info_top_msg >= 48
+ENDIF
+
+; The last spare DAT bytes hold the MOVES header cache: DAT is RAM, loads zero
+; there and piece-set reloads start after it. Saves resident DATA on Classic
+; and stack gap on SpectraNext.
+PUBLIC _spectrum_moves_header_shown
+_spectrum_moves_header_shown EQU dat_spare_high
 
 INCLUDE "ui_layout.inc"
+INCLUDE "asm/app/board3d_caps.inc"
 RENDER_ATTRS_ONLY EQU 2
 ; 9 * 6px lines + 2px lead-in, stop before notice row 21 (Y=168).
 NETCHESSZX_MOVE_LINES_BASE EQU 0x5cb6
@@ -172,7 +178,6 @@ NETCHESSZX_CHAT_LINES_BASE EQU 0x5d96
 SECTION bss_user
 
 board_ptr:    DEFS 2
-status_ptr:   DEFS 2
 notice_ptr:   DEFS 2
 text_ptr:     DEFS 2
 move_ptr:     DEFS 2
@@ -189,13 +194,19 @@ piece_row:    DEFS 1
 piece_col:    DEFS 1
 piece_char:   DEFS 1
 piece_scan:   DEFS 1
-scaled_row:   DEFS 1
-scaled_col:   DEFS 1
 conn_attr:    DEFS 1
 sprite_ptr:   DEFS 2
 mark_mode:    DEFS 1
 INCLUDE "asm/platform/input_state.inc"
 render_skip_clear: DEFS 1
+IFDEF NETCHESSZX_SPECTRANEXT
+; Spectranext bss_user is capped below the XFS state at 0x5B50: keep this
+; byte in resident data so the CRT's __sp_or_ret still fits.
+SECTION data_user
+ikkle_tall:   DEFB 0
+ELSE
+ikkle_tall:   DEFS 1
+ENDIF
 
 SECTION code_user
 
@@ -211,6 +222,11 @@ _spectrum_render_square:
     jp draw_one_board_square
 
 _spectrum_render_square_attr:
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, _spectrum_render_square_mark
+ENDIF
     call read_square_spec
     ld d, a
     call compute_square_bc
@@ -229,15 +245,29 @@ INCLUDE "asm/ula/log_view.inc"
 INCLUDE "asm/ula/panel_draw.inc"
 INCLUDE "asm/ula/board_coords.inc"
 INCLUDE "asm/spectrum/board_draw.inc"
+IFNDEF NETCHESSZX_CLASSIC_BOOT
 INCLUDE "asm/ula/scaled_text.inc"
+ENDIF
 INCLUDE "asm/spectrum/piece_draw.inc"
 INCLUDE "asm/ula/text.inc"
 INCLUDE "asm/ula/panel_primitives.inc"
 INCLUDE "asm/spectrum/board_theme.inc"
 INCLUDE "asm/ula/address.inc"
+IFNDEF NETCHESSZX_CLASSIC_BOOT
 INCLUDE "asm/ula/badge.inc"
+ENDIF
 INCLUDE "asm/spectrum/board_mark.inc"
+IFDEF NETCHESSZX_ULA_3D
+INCLUDE "asm/spectrum/board3d_ula.inc"
+ENDIF
 
 
 INCLUDE "asm/spectrum/setup_state.inc"
+IFDEF NETCHESSZX_CLASSIC_BOOT
+; One copy of the Setup row walk for SETUP and MENU_CONFIG (room for VIEW).
+PUBLIC setup_row_step, setup_row_order_step, setup_row_shown
+PUBLIC setup_row_mask_has_bc, setup_row_bit_bc, setup_row_visible
+INCLUDE "asm/app/setup_rows_layout.inc"
+INCLUDE "asm/app/setup_rows.inc"
+ENDIF
 INCLUDE "asm/spectrum/timer_roll.asm"

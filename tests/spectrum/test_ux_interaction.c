@@ -21,7 +21,7 @@ uint8_t spectrum_ux_can_navigate(void) { return ready && turn && !pending; }
 uint8_t spectrum_ux_local_turn(void) { return turn; }
 uint16_t spectrum_ux_move_pending(void) { return pending; }
 /* Deliberately not chess characters: interaction sees only selectability. */
-uint8_t spectrum_ux_selectable(uint8_t r, uint8_t c) { return board[r * 8 + c] == 37; }
+uint8_t spectrum_ux_selectable(uint16_t square) { return board[(uint8_t)square * 8 + (square >> 8)] == 37; }
 void movement_hints_clear(void) { hints = 0; }
 void movement_hints_show(uint16_t square) { assert(square == 0x0406u); hints = 1; }
 void spectrum_ux_selection_notice(uint16_t square) { notice_square = square; }

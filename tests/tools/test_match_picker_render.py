@@ -24,21 +24,29 @@ def check_labels(assembler, emulator):
     cases += [(name, b"DEVICE", 0) for name in (
         b"", b"W", b" (W)", b"HOST", b"HOST (X)", b"HOST [W)",
         b"HOST (W]", b"HOSTX(W)", b"HOST (W) tail", b"A\x01\x1f\x7f\xffZ (B)")]
-    cases += [(b"HOST (W)", b"", 0), (b"HOST (W)", b"DEVICE", 1)]
+    cases = [case + (0,) for case in cases]
+    cases += [(b"HOST (W)", b"", 0, 0), (b"HOST (W)", b"DEVICE", 1, 0),
+              (b"HOST (W)", b"DEVICE", 1, ord("7")),
+              (b"ABCDEFGHIJKLMNOPQRS (B)", b"DEVICE", 1, ord("A")),
+              (b"HOST (W)", b"DEVICE", 0, ord("7"))]
     calls, data, expected = [], [], []
-    for i, (name, device, protected) in enumerate(cases):
+    for i, (name, device, protected, typed) in enumerate(cases):
         snapshot = bytes(4) + device.ljust(65, b"\0") + name.ljust(24, b"\0") + bytes((protected,))
-        accepted = bool(device and not protected and len(name) >= 5 and
+        accepted = bool(device and (typed or not protected) and len(name) >= 5 and
                         name[-4:] in (b" (W)", b" (B)"))
         label = bytes((0xa5,)) * 29
         if accepted:
             clean = bytes(c if 32 <= c <= 126 else ord("?") for c in name[:-4])
-            label = b"\xa5" + clean.ljust(22, b" ") + (b"WHITE" if name[-2] == 87 else b"BLACK") + b"\0"
+            field = clean.ljust(22, b" ")
+            if protected:
+                field = field[:21] + b"*"
+            label = b"\xa5" + field + (b"WHITE" if name[-2] == 87 else b"BLACK") + b"\0"
         expected.append((snapshot, label, accepted))
         data += [f"snapshot_{i}: defb " + ",".join(map(str, snapshot)),
                  f"label_{i}: defs 29, 165", f"guard_{i}: defb 90",
                  f"accepted_{i}: defb 255"]
-        calls += [f"    ld hl, snapshot_{i}", "    push hl", f"    ld hl, label_{i}",
+        calls += [f"    ld a, {typed}", "    ld (LINK_MATCH_CODE), a",
+                  f"    ld hl, snapshot_{i}", "    push hl", f"    ld hl, label_{i}",
                   "    push hl", "    call _match_picker_label", "    ld a, l",
                   f"    ld (accepted_{i}), a"]
     with tempfile.TemporaryDirectory() as directory:
@@ -51,6 +59,7 @@ PUBLIC draw_right_hline, compute_pixel_base, pixel_down_hl, draw_ikkle_inline
 PUBLIC _spectrum_render_ikkle_abs_at, current_attr, _spectrum_gui_set_status
 PUBLIC _spectrum_gui_notify_persistent
 EXTERN _match_picker_label
+INCLUDE "asm/app/link_match_layout.inc"
 test_start:
     ld sp, 0xff00
     ld ix, 0x1234
@@ -91,7 +100,7 @@ _spectrum_gui_notify_persistent: ret
         for label, value in (("saved_sp", 0xff00), ("saved_ix", 0x1234)):
             at = symbol_address(mapping, label)
             assert int.from_bytes(ram[at:at + 2], "little") == value, f"callee preserves {label}"
-    print(f"MATCH: real ASM formatter passed {len(cases)} labels, filtering, bounds and callee ABI")
+    print(f"MATCH: real ASM formatter passed {len(cases)} labels, filtering, code marker, bounds and callee ABI")
 
 
 def main():
@@ -99,10 +108,10 @@ def main():
     emulator = required_tool("z88dk-ticks")
     check_labels(assembler, emulator)
     helpers = span("asm/ula/address.inc", "compute_screen_base:", "ula_screen_board_top_m1 EQU")
-    helpers += span("asm/ula/panel_primitives.inc", "draw_right_hline:", "draw_right_hline_full_left:")
+    helpers += span("asm/ula/panel_primitives.inc", "draw_right_hline:", "draw_banner_separator:")
     helpers += span("asm/ula/panel_primitives.inc", "clear_right_text_pixels:", "align_notice_text:")
     helpers += span("asm/ula/panel_primitives.inc", "align_notice_text:", "font_scanline:")
-    helpers += span("asm/ula/panel_entries.inc", "draw_ikkle_inline:", "PUBLIC _spectrum_render_ikkle_at")
+    helpers += span("asm/ula/panel_entries.inc", "load_ikkle_header:", "PUBLIC _spectrum_render_ikkle_at")
     helpers += span("asm/ula/panel_entries.inc", "render_ikkle_text_at:", "PUBLIC _spectrum_render_fileui_select")
     helpers += span("asm/ula/panel_entries.inc", "clear_right_panel_rows:", "_spectrum_info_clear_tail:")
     helpers += span("asm/ula/panel_primitives.inc", "font_scanline:", "clear_text_row:")
@@ -182,6 +191,7 @@ piece_scan: defb 0
 piece_row: defb 0
 piece_col: defb 0
 render_skip_clear: defb 0
+ikkle_tall: defb 0
 notice_clears: defb 0
 notice_shown: defb 0
 notice_active: defb 255

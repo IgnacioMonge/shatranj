@@ -194,8 +194,6 @@ def check_deadline(temp, body):
 
 
 def check_takeback(temp, body):
-    if body is None:
-        return 0
     stubs = """_session_tcp_move_reply:
     pop de
     ld hl,0
@@ -299,8 +297,6 @@ over_calls: defb 0
 
 
 def check_control(temp, body):
-    if body is None:
-        return 0
     vector = Vector(temp, "control", CONTROL_STUBS + "_session_cancel_remote_control:\n" + body,
                     "_session_cancel_remote_control")
     count = 0
@@ -338,9 +334,7 @@ def check_control(temp, body):
 
 
 def check_notice(temp, source):
-    body = asm_body(source, "notify_control_timeout", False)
-    if body is None:
-        return 0
+    body = asm_body(source, "notify_control_timeout")
     strings = ""
     for symbol, value in (("NETCHESS_PROTO_TAKEBACK", "TAKEBACK"),
                           ("NETCHESS_PROTO_TAKEBACK_PREFIX", "TAKEBACK "),
@@ -359,13 +353,7 @@ _spectrum_net_payload_scratch:
     ld hl,payload
     ret
 _notify_info:
-    push ix
-    ld ix,0
-    add ix,sp
-    ld l,(ix+4)
-    ld h,(ix+5)
     ld (notice_pointer),hl
-    pop ix
     ld hl,notice_calls
     inc (hl)
     ld bc,0x5678
@@ -376,7 +364,8 @@ notice_pointer: defw 0
 payload: defs 64,0xee
 """
     vector = Vector(temp, "notice", strings + stubs + "_notify_control_timeout:\n" + body,
-                    "_notify_control_timeout", sources=[ROOT / "asm/spectrum/text.asm"])
+                    "_notify_control_timeout", sources=[ROOT / "asm/spectrum/text.asm",
+                             ROOT / "tests/spectrum/session_reply_copyz_stub.asm"])
     count = 0
     for kind in (0, 1, 2, 3, 4, 0x80, 0x81, 0x82, 0x83, 255):
         state = bytes(range(23))
@@ -423,13 +412,7 @@ _session_tcp_send:
     ld l,a
     ret
 _notify_info:
-    push ix
-    ld ix,0
-    add ix,sp
-    ld l,(ix+4)
-    ld h,(ix+5)
     ld (info_pointer),hl
-    pop ix
     ld hl,info_calls
     inc (hl)
     ret
@@ -512,11 +495,11 @@ notice_kind: defb 0
         assert vector.read("_confirm_action")[0] == (0 if kind == 8 and ok else 9), case
         assert vector.read("takeback_calls")[0] == (kind == 7), case
         assert vector.read("control_calls")[0] == (kind in (5, 6)), case
-        assert vector.read("reply_calls")[0] == (kind == 8), case
+        assert vector.read("reply_calls")[0] == 0, case
         assert vector.read("gui_calls")[0] == (kind == 8 and ok), case
         assert vector.read("retry_calls")[0] == (kind < 4), case
         assert vector.read("required_calls")[0] == (kind < 4), case
-        assert vector.read("send_calls")[0] == (kind == 4), case
+        assert vector.read("send_calls")[0] == (kind in (4, 8)), case
         assert vector.read("info_calls")[0] == (kind == 4 and ok), case
         assert vector.read("notice_calls")[0] == (kind < 4 and ok), case
         if kind < 4:
@@ -533,7 +516,7 @@ notice_kind: defb 0
         if kind in (5, 6):
             assert vector.read("reset_argument")[0] == (kind == 5), case
         if kind == 8:
-            assert vector.read("reply_pointer", 2) == word(vector.address("_msg_restore_rn")), case
+            assert vector.read("send_pointer", 2) == word(vector.address("_msg_restore_rn")), case
             if ok:
                 assert vector.read("gui_argument", 2) == word(0x0123), case
         count += 1
@@ -551,8 +534,8 @@ def main():
         temp = Path(directory)
         kinds = check_kind(temp, asm_body(source, "session_decision_kind"))
         deadlines = check_deadline(temp, asm_body(source, "session_deadline_step"))
-        takebacks = check_takeback(temp, asm_body(source, "session_cancel_remote_takeback", False))
-        controls = check_control(temp, asm_body(source, "session_cancel_remote_control", False))
+        takebacks = check_takeback(temp, asm_body(source, "session_cancel_remote_takeback"))
+        controls = check_control(temp, asm_body(source, "session_cancel_remote_control"))
         notices = check_notice(temp, (ROOT / "src/spectrum/app/app.c").read_text())
         expiries = check_expiry(temp, asm_body(source, "session_expire_decision"))
     print(f"Session Z80: {kinds} classifier, {deadlines} deadline, "

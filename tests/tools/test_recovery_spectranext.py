@@ -2,8 +2,8 @@
 """SpectraNext game recovery: product ASM against the XFS adapter model.
 
 Runs the SpectraNext builds of the journal append (SAVELOAD entry 3), the
-RECOVERY checkpoint writer and move-list replay, and the CONTROL resume entry
-together in the Z80 emulator. The model (tests/tools/xfs_model.py) keeps one handle, reports
+RECOVERY checkpoint writer, move-list replay and CONFIG commit, and the CONTROL
+resume entry together in the Z80 emulator. The model (tests/tools/xfs_model.py) keeps one handle, reports
 errors only through spxn_rom_error() and clears uncommitted files on a power
 cut, so the flows below prove what survives power-off.
 """
@@ -31,6 +31,10 @@ SCRATCH = 0x672B
 RESULTS = 0xB000
 MOVE_LOG = 0x5CB6
 REPLAY_CHUNK = 128
+# The model takes replace buffers only in 0x6000..0x67FF, so the vector keeps
+# the CONFIG record in scratch, clear of the two staged paths.
+CONFIG_RECORD = SCRATCH + 40
+CONFIG_BYTES = bytes((0x30 + i) & 0xFF for i in range(57))
 
 
 def asm_bytes(data: bytes) -> str:
@@ -80,6 +84,15 @@ def step_code(index: int, step: tuple, snapshots: dict[bytes, str]) -> str:
             "    ld a, 0xff\n    ld (0x5fe4), a\n"
             "    call _recovery_replay_ovl_entry\n" + store
         )
+    if kind == "config":
+        # CONFIG staged the target at OVL_SCRATCH and the temp at +18.
+        return (
+            f"    ld hl, config_target\n    ld de, {SCRATCH}\n    ld bc, 16\n    ldir\n"
+            f"    ld hl, config_temp\n    ld de, {SCRATCH + 18}\n    ld bc, 17\n    ldir\n"
+            f"    ld hl, config_bytes\n    ld de, {CONFIG_RECORD}\n    ld bc, 57\n    ldir\n"
+            "    ld a, 0xff\n    ld (0x5fe4), a\n"
+            "    call _recovery_config_commit_ovl_entry\n" + store
+        )
     if kind == "seedlog":
         return (
             f"    ld hl, {MOVE_LOG}\n    ld de, {MOVE_LOG + 1}\n"
@@ -108,13 +121,13 @@ def run(tmp: Path, name: str, steps: list[tuple], *,
     source = f"""
 SECTION code_user
 EXTERN _recovery_write_ovl_entry, _recovery_resume_ovl
-EXTERN _recovery_replay_ovl_entry
+EXTERN _recovery_replay_ovl_entry, _recovery_config_commit_ovl_entry
 EXTERN _saveload_journal_append_ovl
 PUBLIC _spectrum_journal_pend, _spectrum_journal_fd, _spectrum_journal_warning
 PUBLIC _spectrum_journal_count, _spectrum_journal_crc
 PUBLIC _netchesszx_local_color, _netchesszx_session_role
 PUBLIC _spectrum_net_background_drain, _recovery_capture_ovl, _esx_fsync
-PUBLIC _recovery_retire_ovl
+PUBLIC _recovery_retire_ovl, _setup_config_record
 PUBLIC _move_line_count, _last_ply_seen
 PUBLIC _spectrum_gui_side_panels_visible, _spectrum_render_moves
 {XFS_PUBLIC}
@@ -185,6 +198,13 @@ _netchesszx_local_color: DEFB 0
 _netchesszx_session_role: DEFB 0
 write_snapshot: DEFS 60
 load_buffer: DEFS 60
+DEFC _setup_config_record = {CONFIG_RECORD}
+config_target: DEFM "/CFG/SAVE01.STJ"
+    DEFB 0
+config_temp: DEFM "/CFG/SHATRCV.NEW"
+    DEFB 0
+config_bytes:
+{asm_bytes(CONFIG_BYTES)}
 {snapshot_data}
 {data}
 """ + xfs_model(**failures)
@@ -341,6 +361,14 @@ def check_writer_faults(tmp: Path) -> None:
     s = run(tmp, "write_ram_leftover", [("ckpt", new, F_PLAYED)],
             files={"slot0": r10}, fail_replace_call=1)
     assert s["steps"][0] == (0, 3) and s["files"]["slot1"] is None, s
+    # The failed UNLINK's byte is the page-A number: no value may decide.
+    for page_a in (2, 7):
+        s = run(tmp, f"write_leftover_page{page_a}", [("ckpt", new, F_PLAYED)],
+                files={"slot0": r10, "rcvtemp": (b"stale", True)}, page_a=page_a)
+        assert s["steps"][0] == (1, 0), s["steps"]
+        s = run(tmp, f"write_absent_page{page_a}", [("ckpt", new, F_PLAYED)],
+                files={"slot0": r10}, fail_replace_call=1, page_a=page_a)
+        assert s["steps"][0] == (0, 3) and s["files"]["rcvtemp"] is None, s
 
 
 def check_resume_rules(tmp: Path) -> None:
@@ -397,7 +425,8 @@ def check_apply_consume(tmp: Path) -> None:
             files={"tmp": (journal_body(["e2e4"]), True)})
     assert s["steps"][0][0] == 1 and s["fd"] == 1 and s["commits"] == 0, s
     # A failed create at apply time degrades to partial with a warning.
-    s = run(tmp, "apply_create_fail", [("apply",)], pend=0xC0, fail_open_call=2)
+    s = run(tmp, "apply_create_fail", [("apply",)], pend=0xC0, fail_open_call=2,
+            trunc_creates=0)
     assert (s["steps"][0][0], s["fd"], s["pend"], s["warning"]) == (0, 0x40, 0, 1), s
     # An existing committed TMP is truncated in place and not recommitted.
     s = run(tmp, "apply_reuse_flash", [("apply",)], pend=0xC0,
@@ -483,6 +512,18 @@ def check_replay(tmp: Path) -> None:
                 assert s["opens"] == 0, (label, s)
 
 
+def check_config_commit(tmp: Path) -> None:
+    """RECOVERY entry 4 replaces the CONFIG file with the staged record."""
+    s = run(tmp, "config_commit", [("config",)])
+    assert s["steps"][0] == (1, 0), s["steps"]
+    assert s["files"]["save"] == (CONFIG_BYTES, True), s["files"]
+    assert (s["replaces"], s["active"]) == (1, 0), s
+
+    s = run(tmp, "config_commit_io", [("config",)], fail_replace_call=1)
+    assert s["steps"][0] == (0, 3), s["steps"]
+    assert s["files"]["save"] is None, s["files"]
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="recovery_spxn_") as directory:
         tmp = Path(directory)
@@ -491,6 +532,7 @@ def main() -> int:
         check_resume_rules(tmp)
         check_apply_consume(tmp)
         check_replay(tmp)
+        check_config_commit(tmp)
     print("SpectraNext recovery ASM vectors passed")
     return 0
 

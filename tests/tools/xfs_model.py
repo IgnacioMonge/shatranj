@@ -6,14 +6,21 @@ handle, errors reported through spxn_rom_error(), no carry, and new files in
 cartridge RAM until committed. `flash` marks a committed file; a power cut
 keeps only those. Hardware rules from SpectraNext docs/porting.md are
 enforced: READ at end of file fails with EOF ($21) and 0 bytes; a committed
-file cannot be unlinked (EIO) or committed again; O_CREAT on an existing
-flash path is counted as a violation (use O_WRONLY|O_TRUNC); a committed
-leftover temp makes spxf_replace_atomic() fail. Every path and the replace
+file cannot be unlinked or committed again; a failed UNLINK reports the
+caller's page-A number (`page_a`, 3 after reset), not an errno, whether the
+path is missing or committed; O_WRONLY|O_TRUNC also creates a missing path
+(both 1.4-5217bab9); O_CREAT on an existing flash path is counted as a
+violation (use O_WRONLY|O_TRUNC); a committed leftover temp makes
+spxf_replace_atomic() fail. Every path and the replace
 buffer must be staged in low RAM (0x6000..0x67FF), because the real ROM pages
-its module over the executing overlay.
+its module over the executing overlay. `savetmp` (/CFG/SHATSAVE.TMP) and
+`save` (/CFG/SAVE01.STJ) serve the STJ1 SAVE vector. `virtual=1` makes `tmp`
+a source of 64 KiB or more (every read returns the full count of zeros) and
+discards `savetmp` writes past the first 256 bytes, since the files live in
+a 512-byte span of the 64 KiB test address space.
 """
 
-XFS_FILES = ("slot0", "slot1", "tmp", "new", "rcvtemp")
+XFS_FILES = ("slot0", "slot1", "tmp", "new", "rcvtemp", "savetmp", "save")
 XFS_BASE = 0xC000
 XFS_SPAN = 0x200
 
@@ -51,7 +58,7 @@ xm_path_skip:
     pop hl
     inc b
     ld a, b
-    cp 5
+    cp 7
     jr c, xm_path_next
 xm_path_unstaged:
     ld hl, xm_bad_paths
@@ -83,7 +90,8 @@ xm_open:
     ld (xm_rom_error), a
     ld (xm_active), a           ; opening another file drops the old handle
     ld a, (xm_open_calls)
-    inc a
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
     ld (xm_open_calls), a
     ld b, a
     ld a, (xm_fail_open_call)
@@ -125,8 +133,12 @@ xm_truncate:
 xm_open_trunc_existing:
     ld a, (hl)
     or a
-    ld a, 2                     ; ENOENT: O_TRUNC without O_CREAT
+    jr nz, xm_truncate
+    ld a, XM_TRUNC_CREATES      ; 1.4: $0202 behaves as $0302 on a missing path
+    or a
+    ld a, 2                     ; ENOENT
     jr z, xm_err
+    ld (hl), 1
     jr xm_truncate
 xm_open_existing:
     ld a, (hl)
@@ -182,7 +194,9 @@ _esx_fseek_end:
     inc hl
     ld d, (hl)
     ld (xm_pos), de
+    ld (_spxn_regs + 5), de     ; DE:HL size, as xfs_compat.asm leaves it
     ld hl, 0
+    ld (_spxn_regs + 3), hl
     ret
 xm_seek_end_fail:
     ld hl, 1
@@ -210,7 +224,8 @@ _esx_fread:
     cp 1
     ret nz
     ld a, (xm_read_calls)
-    inc a
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
     ld (xm_read_calls), a
     ld b, a
     ld a, (xm_fail_read_call)
@@ -220,6 +235,28 @@ _esx_fread:
     ld (xm_rom_error), a
     ret
 xm_read_go:
+    ld a, (xm_virtual)
+    or a
+    jr z, xm_read_real
+    ld a, (xm_idx)
+    cp 2
+    jr nz, xm_read_real
+    ld bc, (_esx_count)         ; virtual tmp: always the full count
+    ld (_esx_result), bc
+    ld hl, (_esx_buf)
+xm_read_virtual:
+    ld (hl), 0
+    inc hl
+    dec bc
+    ld a, b
+    or c
+    jr nz, xm_read_virtual
+    ld hl, (xm_pos)
+    ld bc, (_esx_count)
+    add hl, bc
+    ld (xm_pos), hl
+    ret
+xm_read_real:
     ld a, (xm_idx)
     call xm_file
     inc hl
@@ -273,7 +310,8 @@ _esx_fwrite:
     cp 2
     ret nz
     ld a, (xm_write_calls)
-    inc a
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
     ld (xm_write_calls), a
     ld b, a
     ld a, (xm_fail_write_call)
@@ -290,6 +328,20 @@ xm_write_go:
     ld a, b
     or c
     ret z
+    ld a, (xm_virtual)
+    or a
+    jr z, xm_write_real
+    ld a, (xm_idx)
+    cp 5
+    jr nz, xm_write_real
+    ld hl, (xm_pos)
+    ld a, h
+    or a
+    jr z, xm_write_real
+    add hl, bc                  ; past the span: drop the data, keep the position
+    ld (xm_pos), hl
+    ret
+xm_write_real:
     push bc
     call xm_data_at
     ex de, hl
@@ -326,7 +378,8 @@ _esx_fclose:
     or a
     jr z, xm_close_fail
     ld a, (xm_close_calls)
-    inc a
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
     ld (xm_close_calls), a
     ld b, a
     xor a
@@ -341,17 +394,24 @@ xm_close_fail:
     ld hl, 0x00ff
     ret
 
-; A missing path reports ENOENT; a committed file cannot be unlinked (EIO).
+; A missing path and a committed file both fail with the page-A number.
 _esx_funlink:
     xor a
     ld (xm_active), a
+    ld a, (xm_unlink_calls)
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
+    ld (xm_unlink_calls), a
+    ld b, a
+    ld a, (xm_fail_unlink_call)
+    cp b
+    jr z, xm_unlink_fail
     call xm_path
     jr c, xm_unlink_fail
     call xm_file
     ld a, (hl)
     or a
-    ld a, 2
-    jr z, xm_unlink_error
+    jr z, xm_unlink_fail
     push hl
     inc hl
     inc hl
@@ -359,8 +419,7 @@ _esx_funlink:
     ld a, (hl)
     pop hl
     or a
-    ld a, 3
-    jr nz, xm_unlink_error
+    jr nz, xm_unlink_fail
     ld (hl), 0
     ld a, (xm_unlinks)
     inc a
@@ -369,8 +428,7 @@ _esx_funlink:
     ld (_esx_result), hl
     ret
 xm_unlink_fail:
-    ld a, 9
-xm_unlink_error:
+    ld a, XM_PAGE_A
     ld (xm_rom_error), a
     ld hl, 0
     ld (_esx_result), hl
@@ -380,6 +438,14 @@ xm_unlink_error:
 _esx_frename:
     xor a
     ld (xm_active), a
+    ld a, (xm_rename_calls)
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
+    ld (xm_rename_calls), a
+    ld b, a
+    ld a, (xm_fail_rename_call)
+    cp b
+    jr z, xm_rename_injected
     call xm_path
     jr c, xm_rename_fail
     ld (xm_idx_tmp), a
@@ -408,6 +474,9 @@ _esx_frename:
     ld hl, 1
     ld (_esx_result), hl
     ret
+xm_rename_injected:
+    ld a, 9
+    ld (xm_rom_error), a
 xm_rename_fail:
     ld hl, 0
     ld (_esx_result), hl
@@ -469,7 +538,8 @@ _spxf_replace_atomic:
     xor a
     ld (xm_active), a
     ld a, (xm_replace_calls)
-    inc a
+    add a, 1                    ; saturate: 0 means no injected failure
+    sbc a, 0
     ld (xm_replace_calls), a
     ld b, a
     ld a, (xm_fail_replace_call)
@@ -486,7 +556,7 @@ _spxf_replace_atomic:
     jr c, xm_replace_fail
     cp 4
     jr nz, xm_replace_fail      ; the temp must be the private RCV temp
-    ; A committed leftover temp: UNLINK is EIO, OPEN $0302 rewrites it and
+    ; A committed leftover temp: UNLINK fails, OPEN $0302 rewrites it and
     ; the second CHMOD fails, so the helper returns an error and the temp,
     ; now holding this record, stays committed.
     ld a, 4
@@ -567,12 +637,18 @@ xm_bad_create: DEFB 0
 xm_commits: DEFB 0
 xm_replace_calls: DEFB 0
 xm_bad_paths: DEFB 0
+xm_unlink_calls: DEFB 0
+xm_rename_calls: DEFB 0
+_spxn_regs: DEFS 7
+xm_virtual: DEFB XM_VIRTUAL
 xm_fail_open_call: DEFB XM_FAIL_OPEN_CALL
 xm_fail_read_call: DEFB XM_FAIL_READ_CALL
 xm_fail_write_call: DEFB XM_FAIL_WRITE_CALL
 xm_fail_write_bytes: DEFB XM_FAIL_WRITE_BYTES
 xm_fail_close_call: DEFB XM_FAIL_CLOSE_CALL
 xm_fail_replace_call: DEFB XM_FAIL_REPLACE_CALL
+xm_fail_unlink_call: DEFB XM_FAIL_UNLINK_CALL
+xm_fail_rename_call: DEFB XM_FAIL_RENAME_CALL
 xm_names:
     DEFM "/CFG/SHATRCV0.RCV"
     DEFB 0
@@ -584,6 +660,10 @@ xm_names:
     DEFB 0
     DEFM "/CFG/SHATRCV.NEW"
     DEFB 0
+    DEFM "/CFG/SHATSAVE.TMP"
+    DEFB 0
+    DEFM "/CFG/SAVE01.STJ"
+    DEFB 0
 """
 
 XFS_PUBLIC = (
@@ -591,7 +671,7 @@ XFS_PUBLIC = (
     "PUBLIC _esx_fwrite, _esx_fclose, _esx_funlink, _esx_mkdir, _esx_commit\n"
     "PUBLIC _esx_fopen_write_trunc, _esx_frename\n"
     "PUBLIC _esx_fseek_end, _spxn_xfs_fseek, _spxn_rom_error\n"
-    "PUBLIC _spxf_replace_atomic\n"
+    "PUBLIC _spxf_replace_atomic, _spxn_regs\n"
     "PUBLIC _esx_handle, _esx_buf, _esx_count, _esx_result\n"
 )
 
@@ -604,6 +684,11 @@ def xfs_model(**failures: int) -> str:
         "XM_FAIL_WRITE_BYTES": failures.get("fail_write_bytes", 0),
         "XM_FAIL_CLOSE_CALL": failures.get("fail_close_call", 0),
         "XM_FAIL_REPLACE_CALL": failures.get("fail_replace_call", 0),
+        "XM_FAIL_UNLINK_CALL": failures.get("fail_unlink_call", 0),
+        "XM_FAIL_RENAME_CALL": failures.get("fail_rename_call", 0),
+        "XM_PAGE_A": failures.get("page_a", 3),
+        "XM_TRUNC_CREATES": failures.get("trunc_creates", 1),
+        "XM_VIRTUAL": failures.get("virtual", 0),
     }
     source = XFS_MODEL
     for marker, value in names.items():

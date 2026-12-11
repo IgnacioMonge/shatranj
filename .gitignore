@@ -10,6 +10,7 @@ src/**/*.c.asm
 *.dll
 *.o
 *.obj
+!assets/spectrum/board3d_sets/torneo/torneo.obj
 *.i
 .aider*
 aider-pro

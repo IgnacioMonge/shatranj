@@ -24,11 +24,12 @@ EXTERN _spxn_rom_error
 EXTERN _spectrum_journal_pend
 EXTERN _spectrum_net_background_drain
 
-NETCHESSZX_OVERLAY_CONTEXT EQU 0x5fe0
+INCLUDE "asm/app/overlay_layout.inc"
+NETCHESSZX_OVERLAY_CONTEXT EQU OVL_CONTEXT
 RECOVERY_REPLAY_RESULT EQU NETCHESSZX_OVERLAY_CONTEXT + 4
-; Overlay scratch (NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR, 160 bytes): one
-; chunk plus the staged path. Nothing else in RECOVERY runs during a replay.
-journal_append_buf EQU 0x672B
+; Overlay scratch (160 bytes): one chunk plus the staged path. Nothing else in
+; RECOVERY runs during a replay.
+journal_append_buf EQU OVL_SCRATCH
 JA_CHUNK EQU 128
 JA_PATH EQU journal_append_buf + JA_CHUNK
 JA_PATH_SIZE EQU 18

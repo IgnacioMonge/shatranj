@@ -1,44 +1,23 @@
 clear_board_coords:
     ld a, NETCHESSZX_GAME_BOARD_TOP_ROW - 1
-    call compute_screen_base_de8
-cbc_file_scan:
-    push bc
-    push de
-    ld h, d
-    ld l, e
+    call compute_screen_base
     ld a, NETCHESSZX_GAME_BOARD_LEFT_COL - 1
     add a, l
-    ld l, a
-    ld b, 18
-    xor a
-cbc_file_byte:
-    ld (hl), a
-    inc hl
-    djnz cbc_file_byte
-    pop de
-    pop bc
-    inc d
-    djnz cbc_file_scan
+    ld e, a
+    ld d, h
+    ld c, 17
+    call clear_pixels_8
 
-    ld c, NETCHESSZX_GAME_BOARD_TOP_ROW
-    ld b, 16
-cbc_rank_row:
-    push bc
-    ld a, c
-    call compute_screen_base_de8
-cbc_rank_scan:
-    ld h, d
-    ld l, e
+    ld a, NETCHESSZX_GAME_BOARD_TOP_ROW
+    call compute_screen_base
     ld a, NETCHESSZX_GAME_BOARD_LEFT_COL - 1
     add a, l
     ld l, a
-    xor a
-    ld (hl), a
-    inc d
+    ld b, 128
+cbc_rank_scan:
+    ld (hl), 0
+    call pixel_down_hl
     djnz cbc_rank_scan
-    pop bc
-    inc c
-    djnz cbc_rank_row
     ret
 
 ; Cell i gets file index i (7 - i flipped) and rank index file xor 7;
@@ -87,50 +66,26 @@ draw_rank_digit_centered:
     ld (hl), a
 
     pop af
-    ld e, a
-    add a, a
-    add a, a
-    add a, e
-    ld e, a
-    ld d, 0
     ld hl, rank_digit_patterns
-    add hl, de
-    ld (sprite_ptr), hl
-
-    ; compute_screen_base preserves B; callers do not retain a scan counter.
-    ld b, 5
-
-drdc_loop:
-    ld hl, (sprite_ptr)
-    ld c, (hl)
-    inc hl
-    ld (sprite_ptr), hl
-
+    call coord_sprite_ptr
     ld a, (board_row)
     add a, a
     add a, a
     add a, a
     add a, a
     add a, NETCHESSZX_GAME_BOARD_TOP_ROW * 8 + 5
-    ld d, a
-    ld a, 5
-    sub b
-    add a, d
-    ld d, a
-    srl a
-    srl a
-    srl a
-    call compute_screen_base
-    ld a, d
-    and 7
-    add a, h
-    ld h, a
-    ld a, NETCHESSZX_GAME_BOARD_LEFT_COL - 1
-    add a, l
-    ld l, a
-    ld (hl), c
+    ld c, NETCHESSZX_GAME_BOARD_LEFT_COL - 1
+    jp blit_5_scanlines
 
-    djnz drdc_loop
+coord_sprite_ptr:
+    ld e, a
+    add a, a
+    add a, a
+    add a, e
+    ld e, a
+    ld d, 0
+    add hl, de
+    ex de, hl
     ret
 
 ; A = file pattern index (0-7, 'A'-'H').
@@ -141,61 +96,35 @@ draw_file_letter_centered:
     ld a, (board_col)
     add a, a
     add a, NETCHESSZX_GAME_BOARD_LEFT_COL
+    ld c, a
     add a, l
     ld l, a
     ld a, (current_attr)
     ld (hl), a
 
     pop af
-    ld e, a
-    add a, a
-    add a, a
-    add a, e
-    ld e, a
-    ld d, 0
     ld hl, file_letter_patterns
-    add hl, de
-    ld (sprite_ptr), hl
-
-    ld b, 5
-
-dflc_loop:
-    ld hl, (sprite_ptr)
-    ld a, (hl)
-    rrca
-    rrca
-    rrca
-    rrca
-    ld c, a
-    and 0x01
-    ld (tmp_attr), a
+    call coord_sprite_ptr
+    ld hl, ula_screen_board_top_m1 + 0x0100
     ld a, c
-    srl a
-    ld c, a
-    inc hl
-    ld (sprite_ptr), hl
-
-    ld hl, ula_screen_board_top_m1
-    ld a, 5
-    sub b
-    inc a
-    add a, h
-    ld h, a
-    ld a, (board_col)
-    add a, a
-    add a, NETCHESSZX_GAME_BOARD_LEFT_COL
     add a, l
     ld l, a
-    ld (hl), c
-    ld a, (tmp_attr)
-    or a
-    jr z, dflc_no_carry
-    inc hl
-    ld a, (hl)
-    or 0x80
+    ld b, 5
+dflc_loop:
+    ld a, (de)
+    inc de
+    rrca
+    rrca
+    rrca
+    rrca
+    srl a
     ld (hl), a
+    jr nc, dflc_no_carry
+    inc l
+    set 7, (hl)
+    dec l
 dflc_no_carry:
-
+    inc h
     djnz dflc_loop
     ret
 

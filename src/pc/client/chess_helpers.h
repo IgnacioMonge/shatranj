@@ -26,8 +26,6 @@ char lowerPiece(char piece);
 QString sanPieceLetter(char piece);
 
 bool isMoveSyntaxOk(const QString &move);
-bool isMqttRoomSyntaxOk(const QString &room);
-bool isDirectIpSyntaxOk(const QString &host);
 
 // UCI bridge: FEN for the engine and its "bestmove" reply.
 QString fenFromCompact(const CompactRulesState &state, int fullmove);

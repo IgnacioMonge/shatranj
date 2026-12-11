@@ -1,17 +1,32 @@
 #include <QAbstractSocket>
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHostAddress>
+#include <QItemSelectionModel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QSettings>
+#include <QSpinBox>
+#include <QTableWidget>
 #include <QTcpServer>
+#include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QVector>
 
 #include "common/session/session.h"
+#include "pc/client/board_widget.h"
 #include "pc/client/desktop_transport_codec.h"
 #include "pc/client/main_window.h"
+#include "pc/client/piece_renderer.h"
+#include "pc/client/save_game_store.h"
 
 #include <cstdio>
 #include <memory>
@@ -1079,6 +1094,7 @@ bool runSubscriptionWriteFailureCase(MainWindow &window)
         std::fputs("FAIL: SUBSCRIBE failure left deferred MQTT state\n", stderr);
         ok = false;
     }
+    window.testSetMqttWriteFailure(false);
     socket->abort();
     return ok;
 }
@@ -1129,6 +1145,210 @@ bool runTxFailureCase(MainWindow &window)
     return closed;
 }
 
+// Prepares first so handleSocketConnected sees MQTT mode and sends CONNECT.
+bool connectMqttBootstrapUntilConnect(MainWindow &window, QTcpServer &server,
+                                      std::unique_ptr<QTcpSocket> &peer)
+{
+    if (!window.testPrepareMqttGuestBootstrap() ||
+        !server.listen(QHostAddress::LocalHost, 0)) {
+        return false;
+    }
+    QTcpSocket *socket = window.testSocket();
+    socket->abort();
+    socket->connectToHost(QHostAddress::LocalHost, server.serverPort());
+    if (!socket->waitForConnected(2000) ||
+        !server.waitForNewConnection(2000)) {
+        return false;
+    }
+    peer.reset(server.nextPendingConnection());
+    if (peer == nullptr) {
+        return false;
+    }
+    const QByteArray bytes = takeDirectBytes(peer.get());
+    return !bytes.isEmpty() && static_cast<uint8_t>(bytes.at(0)) == 0x10u;
+}
+
+bool runMqttHandshakeTimeoutCase()
+{
+    MainWindow window;
+    QTcpServer server;
+    std::unique_ptr<QTcpSocket> peer;
+    if (!connectMqttBootstrapUntilConnect(window, server, peer)) {
+        std::fputs("FAIL: MQTT bootstrap did not send CONNECT\n", stderr);
+        return false;
+    }
+    const bool armed = window.testMqttHandshakeTimerActive();
+    window.testExpireMqttHandshake();
+    const bool failed =
+        window.testSocket()->state() == QAbstractSocket::UnconnectedState;
+
+    QTcpServer secondServer;
+    std::unique_ptr<QTcpSocket> secondPeer;
+    if (!connectMqttBootstrapUntilConnect(window, secondServer, secondPeer)) {
+        std::fputs("FAIL: MQTT reconnect did not send CONNECT\n", stderr);
+        return false;
+    }
+    window.testHandleMqttPacket(QByteArray("\x20\x02\x00\x00", 4));
+    const bool stillArmed = window.testMqttHandshakeTimerActive();
+    acknowledgeSubscribes(window, window.testMqttPendingSubacks());
+    const bool disarmed = !window.testMqttHandshakeTimerActive();
+    window.testSocket()->abort();
+
+    const bool ok = armed && failed && stillArmed && disarmed;
+    if (!ok) {
+        std::fputs("FAIL: MQTT handshake timer did not arm, expire, or disarm\n",
+                   stderr);
+    }
+    return ok;
+}
+
+bool waitForPeerBytes(QTcpSocket *peer, const QByteArray &needle)
+{
+    QElapsedTimer wait;
+    wait.start();
+    QByteArray bytes;
+    while (wait.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        bytes.append(peer->readAll());
+        if (bytes.contains(needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename Predicate>
+bool pumpUntil(Predicate done)
+{
+    QElapsedTimer wait;
+    wait.start();
+    while (!done() && wait.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return done();
+}
+
+bool runMqttControlWriteFailureCase()
+{
+    constexpr qint64 kSilence = 10001;
+    MainWindow window;
+    window.testShowLog();
+    QTcpServer first;
+    if (!window.testPrepareMqttGuestBootstrap() || !first.listen(QHostAddress::LocalHost, 0)) {
+        return false;
+    }
+    window.testSetMqttWriteFailure(true);
+    window.testSocket()->connectToHost(QHostAddress::LocalHost, first.serverPort());
+    const bool connectFailed = pumpUntil([&] {
+        return window.testLogText().contains(QStringLiteral("MQTT CONNECT send failed"));
+    }) && window.testSocket()->state() == QAbstractSocket::UnconnectedState &&
+         !window.testMqttHandshakeTimerActive();
+
+    window.testSetMqttWriteFailure(false);
+    QTcpServer second;
+    std::unique_ptr<QTcpSocket> peer;
+    if (!connectMqttTestPeer(window, second, peer)) return false;
+    window.testSetMqttWriteFailure(true);
+    window.testCheckMqttKeepalive(kSilence, 0);
+    const bool pingFailed = window.testSocket()->state() == QAbstractSocket::UnconnectedState &&
+                            !window.testMqttPingPending() &&
+                            window.testLogText().contains(QStringLiteral("MQTT PINGREQ send failed"));
+    if (!connectFailed || !pingFailed) {
+        std::fputs("FAIL: MQTT control write failure left a connection or timer active\n", stderr);
+    }
+    return connectFailed && pingFailed;
+}
+
+// TX idle schedules a ping even with recent RX; later TX cannot answer it.
+bool runMqttPingTimeoutCase()
+{
+    constexpr qint64 kSilence = 10001;
+    MainWindow window;
+    QTcpServer server;
+    std::unique_ptr<QTcpSocket> peer;
+    if (!connectMqttTestPeer(window, server, peer)) {
+        std::fputs("FAIL: MQTT ping test peer did not connect\n", stderr);
+        return false;
+    }
+    window.testCheckMqttKeepalive(0, kSilence);
+    const bool txActive = !window.testMqttPingPending() &&
+                          window.testSocket()->state() == QAbstractSocket::ConnectedState;
+    window.testCheckMqttKeepalive(kSilence, 0);
+    const bool pinged = waitForPeerBytes(peer.get(), QByteArray("\xC0\x00", 2)) &&
+                        window.testMqttPingPending();
+    peer->write(QByteArray("\x30\x05\x00\x01" "a" "zz", 7)); // a PUBLISH, not PINGRESP
+    const bool received = pumpUntil([&] { return !window.testMqttPingPending(); });
+    window.testCheckMqttKeepalive(kSilence, 0);
+    const bool alive = waitForPeerBytes(peer.get(), QByteArray("\xC0\x00", 2)) &&
+                       window.testMqttPingPending() &&
+                       window.testSocket()->state() == QAbstractSocket::ConnectedState;
+    // A real outbound packet resets TX idle, but must not answer the ping.
+    window.testHandleMqttPacket(DesktopTransportCodec::encodeMqttPublish(
+        99u, QByteArrayLiteral("a"), QByteArrayLiteral("zz"), false));
+    const bool sent = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x00\x63", 4)) &&
+                      window.testMqttPingPending();
+    window.testCheckMqttKeepalive(0, kSilence);
+    const bool failed =
+        window.testSocket()->state() == QAbstractSocket::UnconnectedState;
+
+    const bool ok = txActive && pinged && received && alive && sent && failed;
+    if (!ok) {
+        std::fputs("FAIL: MQTT PINGRESP timeout did not ping, stay alive, or fail\n",
+                   stderr);
+    }
+    return ok;
+}
+
+// T-06: a QoS 1 PUBLISH that cannot be decoded is still acknowledged.
+bool runUndecodablePublishAckCase()
+{
+    MainWindow window;
+    QTcpServer server;
+    std::unique_ptr<QTcpSocket> peer;
+    if (!connectMqttTestPeer(window, server, peer)) {
+        std::fputs("FAIL: undecodable PUBLISH test peer did not connect\n", stderr);
+        return false;
+    }
+    const QByteArray topic("NC1234/x");
+    const QByteArray payload(300, 'p');
+    const int remaining = 2 + topic.size() + 2 + payload.size();
+    QByteArray big;
+    big.append(char(0x32));
+    big.append(char(0x80 | (remaining & 0x7f)));
+    big.append(char(remaining >> 7));
+    big.append(char(0x00));
+    big.append(char(topic.size()));
+    big.append(topic);
+    big.append(char(0x12));
+    big.append(char(0x34));
+    big.append(payload);
+    window.testHandleMqttPacket(big);
+    const bool ok = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x12\x34", 4));
+    if (!ok) {
+        std::fputs("FAIL: undecodable QoS1 PUBLISH was not acknowledged\n", stderr);
+    }
+    return ok;
+}
+
+bool runLogPlainTextCase()
+{
+    MainWindow window;
+    window.testShowLog();
+    const QByteArray payload = QByteArrayLiteral("<b>X</b><img src=y> &lt;z&gt;");
+    // encodeMqttPublish is always QoS 1, so packet id 0 would not encode.
+    window.testHandleMqttPacket(DesktopTransportCodec::encodeMqttPublish(
+        1u, QByteArrayLiteral("NC1234/t"), payload, false));
+    window.testHandleMqttPacket(DesktopTransportCodec::encodeMqttPublish(
+        2u, QByteArrayLiteral("NC1234/t"), QByteArrayLiteral("<!doctype html>"), false));
+    const QString log = window.testLogText();
+    const bool ok = log.contains(QStringLiteral("<b>X</b><img src=y> &lt;z&gt;")) &&
+                    log.contains(QStringLiteral("<!doctype html>"));
+    if (!ok) {
+        std::fputs("FAIL: LOG did not show MQTT payload markup literally\n", stderr);
+    }
+    return ok;
+}
+
 bool runDirectIpHistoryCase()
 {
     const QStringList initial = {
@@ -1164,6 +1384,510 @@ bool runDirectIpHistoryCase()
     }
     return ok;
 }
+
+bool runEndpointSwitchCase()
+{
+    QSettings settings;
+    settings.setValue("connection/mqtt", true);
+    settings.setValue("connection/pcHost", false);
+    settings.setValue("connection/host", "192.0.2.10");
+    settings.setValue("connection/port", 1888);
+    MainWindow window;
+    QObject *root = window.testSocket()->parent();
+    const auto radio = [root](const QString &text) -> QRadioButton * {
+        for (auto *button : root->findChildren<QRadioButton *>()) {
+            if (button->text() == text) return button;
+        }
+        return nullptr;
+    };
+    QLineEdit *endpoint = nullptr;
+    for (auto *edit : root->findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == "Host") endpoint = edit;
+    }
+    auto *port = root->findChild<QSpinBox *>();
+    auto *mqtt = radio("MQTT"), *direct = radio("Direct"), *host = radio("Host"), *guest = radio("Guest");
+    if (!port || !mqtt || !direct || !host || !guest || !endpoint ||
+        !mqtt->isChecked() || port->value() != 1888 || endpoint->text() != "192.0.2.10") return false;
+    direct->click();
+    endpoint->setText("192.0.2.20");
+    port->setValue(5123);
+    host->click();
+    mqtt->click();
+    if (endpoint->text() != "192.0.2.10" || port->value() != 1888 || endpoint->isReadOnly()) return false;
+    endpoint->setText("chess.lan");
+    direct->click();
+    if (!endpoint->isReadOnly()) return false;
+    guest->click();
+    if (endpoint->text() != "192.0.2.20" || port->value() != 5123) return false;
+    mqtt->click();
+    return endpoint->text() == "chess.lan" && port->value() == 1888;
+}
+
+bool runDirectRetryStatusCase()
+{
+    const bool ok =
+        directRetryStatus(QAbstractSocket::ConnectionRefusedError,
+                          QStringLiteral("Connection refused"), 3) ==
+            QStringLiteral("Opponent not ready - retry 3 in 2 s") &&
+        directRetryStatus(QAbstractSocket::UnknownSocketError, QString(), 1) ==
+            QStringLiteral("Opponent not ready - retry 1 in 2 s") &&
+        directRetryStatus(QAbstractSocket::NetworkError,
+                          QStringLiteral("Host unreachable"), 2) ==
+            QStringLiteral("Host unreachable - retry 2 in 2 s");
+    if (!ok) {
+        std::fputs("FAIL: DIRECT retry status hid the socket error\n", stderr);
+    }
+    return ok;
+}
+
+bool runCancelDirectThenMqttConnectsCase()
+{
+    QTcpServer silentDirect;
+    QTcpServer mockMqtt;
+    if (!silentDirect.listen(QHostAddress::LocalHost, 0) ||
+        !mockMqtt.listen(QHostAddress::LocalHost, 0)) {
+        return false;
+    }
+    MainWindow window;
+    QObject *root = window.testSocket()->parent();
+    const auto radio = [root](const QString &text) -> QRadioButton * {
+        for (auto *button : root->findChildren<QRadioButton *>()) {
+            if (button->text() == text) return button;
+        }
+        return nullptr;
+    };
+    QLineEdit *endpoint = nullptr;
+    QLineEdit *room = nullptr;
+    for (auto *edit : root->findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("Host")) endpoint = edit;
+        if (edit->accessibleName() == QStringLiteral("Room")) room = edit;
+    }
+    auto *port = root->findChild<QSpinBox *>();
+    auto *mqtt = radio(QStringLiteral("MQTT"));
+    auto *guest = radio(QStringLiteral("Guest"));
+    if (!endpoint || !room || !port || !mqtt || !guest) return false;
+
+    window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"),
+                                          silentDirect.serverPort());
+    if (!pumpUntil([&] { return silentDirect.hasPendingConnections(); })) {
+        std::fputs("FAIL: direct guest did not connect before cancel\n", stderr);
+        return false;
+    }
+    std::unique_ptr<QTcpSocket> directPeer(silentDirect.nextPendingConnection());
+    // Cancel while still pre-HELLO connecting.
+    window.testClickConnectButton();
+    QCoreApplication::processEvents();
+
+    // Now switch to MQTT and connect cleanly.
+    mqtt->click();
+    guest->click();
+    endpoint->setText(QStringLiteral("127.0.0.1"));
+    port->setValue(mockMqtt.serverPort());
+    room->setText(QStringLiteral("NC1234"));
+    window.testClickConnectButton();
+
+    if (!pumpUntil([&] { return mockMqtt.hasPendingConnections(); })) {
+        std::fputs("FAIL: MQTT after cancelled Direct did not connect\n", stderr);
+        return false;
+    }
+    std::unique_ptr<QTcpSocket> mqttPeer(mockMqtt.nextPendingConnection());
+    (void)pumpUntil([&] { return mqttPeer->bytesAvailable() > 0; });
+    const QVector<QByteArray> packets = takeMqttPackets(mqttPeer.get());
+    const bool sentConnect = mqttPacketCount(packets, 1u) == 1;
+    window.testSocket()->abort();
+    if (!sentConnect) {
+        std::fputs("FAIL: MQTT after cancelled Direct did not send CONNECT\n", stderr);
+    }
+    return sentConnect;
+}
+
+bool runHostConnackSubscribesOwnPresenceCase()
+{
+    MainWindow window;
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+
+    QObject *root = window.testSocket()->parent();
+    const auto radio = [root](const QString &text) -> QRadioButton * {
+        for (auto *button : root->findChildren<QRadioButton *>()) {
+            if (button->text() == text) return button;
+        }
+        return nullptr;
+    };
+    QLineEdit *endpoint = nullptr;
+    QLineEdit *room = nullptr;
+    for (auto *edit : root->findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("Host")) endpoint = edit;
+        if (edit->accessibleName() == QStringLiteral("Room")) room = edit;
+    }
+    auto *port = root->findChild<QSpinBox *>();
+    auto *mqtt = radio(QStringLiteral("MQTT"));
+    auto *host = radio(QStringLiteral("Host"));
+    auto *white = radio(QStringLiteral("White"));
+    if (!endpoint || !room || !port || !mqtt || !host || !white) return false;
+
+    mqtt->click();
+    host->click();
+    white->click();
+    endpoint->setText(QStringLiteral("127.0.0.1"));
+    port->setValue(server.serverPort());
+    room->setText(QStringLiteral("NCABCD"));
+    window.testClickConnectButton();
+    if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+    std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+    (void)pumpUntil([&] { return peer->bytesAvailable() > 0; });
+    if (mqttPacketCount(takeMqttPackets(peer.get()), 1u) != 1) return false;
+
+    window.testHandleMqttPacket(QByteArray::fromHex("20020000"));
+    QCoreApplication::processEvents();
+    const QHash<uint16_t, QString> pending = window.testMqttPendingSubacks();
+    QSet<QString> pendingSet;
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        pendingSet.insert(it.value());
+    }
+    const QSet<QString> expected = {
+        QStringLiteral("meta"), QStringLiteral("b2w"),
+        QStringLiteral("ack_w"), QStringLiteral("pres_b"),
+        QStringLiteral("pres_w")};
+    if (pending.size() != 5 || pendingSet != expected) {
+        std::fputs("FAIL: Host CONNACK did not subscribe own presence topic\n", stderr);
+        return false;
+    }
+    acknowledgeSubscribes(window, pending);
+    const bool ok = window.testMqttOperational() &&
+                    window.testMqttActiveSubscriptions() == expected;
+    window.testSocket()->abort();
+    if (!ok) {
+        std::fputs("FAIL: Host MQTT subscriptions did not become operational\n", stderr);
+    }
+    return ok;
+}
+
+bool runOversizedMqttSocketPubackCase()
+{
+    MainWindow window;
+    QTcpServer server;
+    std::unique_ptr<QTcpSocket> peer;
+    if (!connectMqttTestPeer(window, server, peer)) return false;
+    (void)takeMqttPackets(peer.get());
+
+    const auto makeQos1Publish = [](int bodyLen, uint16_t packetId) {
+        const QByteArray topic("netchesszx/v1/room/w2b");
+        const int remaining = 2 + topic.size() + 2 + bodyLen;
+        QByteArray frame;
+        frame.append(char(0x32));
+        int v = remaining;
+        do {
+            uint8_t b = static_cast<uint8_t>(v & 0x7f);
+            v >>= 7;
+            if (v != 0) b |= 0x80u;
+            frame.append(static_cast<char>(b));
+        } while (v != 0);
+        frame.append(char(topic.size() >> 8));
+        frame.append(char(topic.size() & 0xff));
+        frame.append(topic);
+        frame.append(char(packetId >> 8));
+        frame.append(char(packetId & 0xff));
+        frame.append(QByteArray(bodyLen, 'z'));
+        return frame;
+    };
+
+    // >512 B QoS 1 PUBLISH and >=16 KiB QoS 1 PUBLISH sent in chunks over socket.
+    const QByteArray med = makeQos1Publish(600, 0x0102u);
+    const QByteArray huge = makeQos1Publish(16500, 0x0304u);
+    for (const QByteArray &frame : {med, huge}) {
+        for (qsizetype pos = 0; pos < frame.size(); pos += 43) {
+            peer->write(frame.mid(pos, 43));
+            peer->flush();
+            QCoreApplication::processEvents();
+        }
+    }
+    const bool ackedMed = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x01\x02", 4));
+    const bool ackedHuge = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x03\x04", 4));
+    const bool stillConnected = window.testSocket()->state() == QAbstractSocket::ConnectedState;
+
+    // PUBACK write failure must fail the MQTT connection.
+    window.testSetMqttWriteFailure(true);
+    window.testHandleMqttPacket(DesktopTransportCodec::encodeMqttPublish(
+        55u, QByteArrayLiteral("netchesszx/v1/room/meta"), QByteArrayLiteral("PING"), false));
+    const bool pubackFailClosed = window.testSocket()->state() == QAbstractSocket::UnconnectedState;
+    window.testSetMqttWriteFailure(false);
+
+    if (!ackedMed || !ackedHuge || !stillConnected || !pubackFailClosed) {
+        std::fprintf(stderr, "FAIL: oversized MQTT PUBACK med=%d huge=%d conn=%d fail=%d\n",
+                     ackedMed, ackedHuge, stillConnected, pubackFailClosed);
+        return false;
+    }
+    return true;
+}
+
+bool runGameOverPromptAndControlBlockCase()
+{
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    MainWindow window;
+    window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"), server.serverPort());
+    if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+    std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+    if (!peer || takeDirectBytes(peer.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n")) {
+        return false;
+    }
+    if (peer->write("HELLO DIRECT HOST WHITE=GUEST\n") <= 0 || !peer->waitForBytesWritten(2000) ||
+        !pumpUntil([&] { return window.testSessionReady(); })) {
+        return false;
+    }
+    (void)takeDirectBytes(peer.get());
+    if (peer->write("GAME START WHITE=GUEST\n") <= 0 || !peer->waitForBytesWritten(2000)) {
+        return false;
+    }
+    if (!waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK GAME START\n"))) return false;
+
+    const auto playLocal = [&](const char *move, const char *ack) {
+        window.testSubmitChat(QString::fromLatin1(move));
+        if (!waitForPeerBytes(peer.get(), QByteArray(move) + '\n')) return false;
+        return peer->write(ack) > 0 && peer->waitForBytesWritten(2000);
+    };
+    const auto playRemote = [&](const char *move, const char *ackNeedle) {
+        if (peer->write(move) <= 0 || !peer->waitForBytesWritten(2000)) return false;
+        return waitForPeerBytes(peer.get(), QByteArray(ackNeedle));
+    };
+
+    if (!playLocal("f2f3", "ACK 1\n") || !playRemote("MOVE 2 e7e5\n", "ACK 2") ||
+        !playLocal("g2g4", "ACK 3\n") ||
+        !pumpUntil([&] {
+            return window.testRestoreUiIdle() &&
+                   window.testTurnLabelText() == QStringLiteral("BLACK TO MOVE");
+        })) {
+        std::fputs("FAIL: setup Fool's Mate opening\n", stderr);
+        return false;
+    }
+
+    // Open Draw confirmation modal, and deliver checkmate while it is open.
+    bool drawSent = false;
+    bool modalClosed = false;
+    bool mateSent = false;
+    QTimer::singleShot(30, [&]() {
+        if (QApplication::activeModalWidget() != nullptr) {
+            mateSent = peer->write("MOVE 4 d8h4\n") > 0;
+            peer->flush();
+        }
+    });
+    const bool drawOpened = window.testClickDrawButton();
+    QCoreApplication::processEvents();
+    drawSent = peer->readAll().contains("DRAW\n");
+    modalClosed = QApplication::activeModalWidget() == nullptr;
+    const bool mateAcked = mateSent && waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK 4 Qh4#\n"));
+    drawSent = drawSent || peer->readAll().contains("DRAW\n");
+
+    // Late remote DRAW while gameOver_ must be rejected without opening a prompt.
+    peer->write("DRAW\n");
+    peer->flush();
+    const bool lateDrawRejected = waitForPeerBytes(peer.get(), QByteArrayLiteral("NACK DRAW\n")) &&
+                                  QApplication::activeModalWidget() == nullptr;
+
+    // Late local /resign and /draw must not send anything.
+    window.testSubmitChat(QStringLiteral("/resign"));
+    window.testSubmitChat(QStringLiteral("/draw"));
+    QCoreApplication::processEvents();
+    const QByteArray extra = peer->readAll();
+    const bool lateLocalBlocked = !extra.contains("RESIGN") && !extra.contains("DRAW") &&
+                                  QApplication::activeModalWidget() == nullptr;
+
+    // 2D click blocked when gameStatsVisible().
+    QObject *root = window.testSocket()->parent();
+    auto *board = root->findChild<BoardWidget *>(QStringLiteral("boardFrame"));
+    auto *statsBtn = [&]() -> QPushButton * {
+        for (auto *b : root->findChildren<QPushButton *>()) {
+            if (b->accessibleName() == QStringLiteral("Game stats")) return b;
+        }
+        return nullptr;
+    }();
+    bool statsBlocked = false;
+    if (board && statsBtn) {
+        statsBtn->click();
+        QCoreApplication::processEvents();
+        for (auto *b : board->findChildren<QPushButton *>()) {
+            if (b->accessibleName().startsWith(QStringLiteral("Board square "))) {
+                b->click();
+                break;
+            }
+        }
+        statsBlocked = board->gameStatsVisible() &&
+                       board->selection().selectedRow < 0;
+        statsBtn->click();
+    }
+
+    // Post-game RESET from peer must still open the restart prompt.
+    QTimer::singleShot(100, [&]() {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            box->button(QMessageBox::Yes)->click();
+        }
+    });
+    peer->write("RESET\n");
+    peer->flush();
+    const bool restartPromptWorked = waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK RESET\n"));
+
+    window.testSocket()->abort();
+    peer->abort();
+    const bool ok = drawOpened && !drawSent && modalClosed && mateAcked &&
+                    lateDrawRejected && lateLocalBlocked && statsBlocked && restartPromptWorked;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: D-004/D-005 opened=%d drawSent=%d closed=%d mate=%d "
+                     "lateDraw=%d lateLocal=%d stats=%d restart=%d\n",
+                     drawOpened, drawSent, modalClosed, mateAcked,
+                     lateDrawRejected, lateLocalBlocked, statsBlocked, restartPromptWorked);
+    }
+    return ok;
+}
+
+bool runPreferencesMorphAndSavedGamesDeselectCase()
+{
+    QTemporaryDir savesDir;
+    if (!savesDir.isValid()) return false;
+
+    MainWindow window;
+    window.testSetSavesDirectory(savesDir.path());
+    QObject *root = window.testSocket()->parent();
+    auto *board = root->findChild<BoardWidget *>(QStringLiteral("boardFrame"));
+    auto *prefsBtn = [&]() -> QToolButton * {
+        for (auto *b : root->findChildren<QToolButton *>()) {
+            if (b->accessibleName() == QStringLiteral("Preferences")) return b;
+        }
+        return nullptr;
+    }();
+    if (!board || !prefsBtn) return false;
+
+    // Ensure 2D mode, pieces visible, animations settled.
+    board->setView3d(false);
+    board->stopAnimations();
+    board->setPiecesVisible(true);
+    board->refresh();
+
+    const QStringList sets = PieceRenderer::pieceSets();
+    if (sets.size() < 2) return false;
+    auto findSquare = [board](const QString &sq) -> QPushButton * {
+        for (auto *b : board->findChildren<QPushButton *>()) {
+            if (b->accessibleName() == QStringLiteral("Board square ") + sq) return b;
+        }
+        return nullptr;
+    };
+    QPushButton *h1Before = findSquare(QStringLiteral("H1"));
+    QPushButton *a8Before = findSquare(QStringLiteral("A8"));
+    if (!h1Before || !a8Before) return false;
+    const QImage oldH1Icon = h1Before->icon().pixmap(50, 50).toImage();
+    const QImage oldA8Icon = a8Before->icon().pixmap(50, 50).toImage();
+
+    // Change piece set via Preferences dialog in 2D mode: morph must stay alive on tick 0.
+    const QString prevSet = PieceRenderer::pieceSet();
+    const QString targetSet = prevSet == sets.first() ? sets.at(1) : sets.first();
+    QTimer::singleShot(0, [&]() {
+        if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            for (auto *combo : dlg->findChildren<QComboBox *>()) {
+                const int idx = combo->findData(targetSet);
+                if (idx >= 0) {
+                    combo->setCurrentIndex(idx);
+                    break;
+                }
+            }
+            dlg->accept();
+        }
+    });
+    prefsBtn->click();
+    bool timerRunning = false;
+    for (QTimer *t : board->findChildren<QTimer *>()) {
+        if (t->isActive()) timerRunning = true;
+    }
+    const QImage h1DuringMorph = h1Before->icon().pixmap(50, 50).toImage();
+    const QImage a8DuringMorph = a8Before->icon().pixmap(50, 50).toImage();
+    const bool morphNotKilled = timerRunning && h1DuringMorph == oldH1Icon &&
+                                a8DuringMorph != oldA8Icon;
+    board->stopAnimations();
+
+    // In 3D mode, changing piece set must skip morph animation altogether.
+    board->setView3d(true);
+    const QString restoreSet = prevSet.isEmpty() ? sets.first() : prevSet;
+    QTimer::singleShot(0, [&]() {
+        if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            for (auto *cb : dlg->findChildren<QCheckBox *>()) {
+                if (cb->text() == QStringLiteral("3D board")) cb->setChecked(true);
+            }
+            for (auto *combo : dlg->findChildren<QComboBox *>()) {
+                const int idx = combo->findData(restoreSet);
+                if (idx >= 0) {
+                    combo->setCurrentIndex(idx);
+                    break;
+                }
+            }
+            dlg->accept();
+        }
+    });
+    prefsBtn->click();
+    bool anyTimerIn3d = false;
+    for (QTimer *t : board->findChildren<QTimer *>()) {
+        if (t->isActive()) anyTimerIn3d = true;
+    }
+    // Restore 2D preference cleanly in settings and UI.
+    QSettings settings;
+    settings.remove(QStringLiteral("appearance"));
+    emit board->view3dToggleRequested();
+
+    // Saved games deselection test: connect Direct peer so Load game is enabled.
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"), server.serverPort());
+    if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+    std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+    if (!peer || takeDirectBytes(peer.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n") ||
+        peer->write("HELLO DIRECT HOST WHITE=HOST\n") <= 0 ||
+        !peer->waitForBytesWritten(2000) ||
+        !pumpUntil([&] { return window.testSessionReady(); })) {
+        return false;
+    }
+    const QString slotPath = SaveGameStore::slotFilePath(
+        savesDir.path(), SaveGameStore::slotBaseName(1, QDateTime::currentDateTime()));
+    if (!window.testWriteSaveFilePath(slotPath)) return false;
+
+    QPushButton *loadGameBtn = nullptr;
+    for (auto *b : root->findChildren<QPushButton *>()) {
+        if (b->accessibleName() == QStringLiteral("Load game")) loadGameBtn = b;
+    }
+    if (!loadGameBtn || !loadGameBtn->isEnabled()) return false;
+
+    bool selectedEnabled = false;
+    bool deselectedDisabled = false;
+    QTimer::singleShot(0, [&]() {
+        if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            auto *table = dlg->findChild<QTableWidget *>();
+            QPushButton *loadBtn = nullptr;
+            QPushButton *eraseBtn = nullptr;
+            for (auto *b : dlg->findChildren<QPushButton *>()) {
+                if (b->text() == QStringLiteral("Load")) loadBtn = b;
+                if (b->text() == QStringLiteral("Erase")) eraseBtn = b;
+            }
+            if (table && loadBtn && eraseBtn) {
+                table->selectRow(0);
+                selectedEnabled = loadBtn->isEnabled() && eraseBtn->isEnabled();
+                table->selectionModel()->clearSelection();
+                deselectedDisabled = table->currentRow() == 0 &&
+                                     !loadBtn->isEnabled() && !eraseBtn->isEnabled();
+            }
+            dlg->reject();
+        }
+    });
+    loadGameBtn->click();
+    window.testSocket()->abort();
+    peer->abort();
+    window.testSetSavesDirectory(QString());
+
+    const bool ok = morphNotKilled && !anyTimerIn3d && selectedEnabled && deselectedDisabled;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: D-011 morphNotKilled=%d anyTimer3d=%d sel=%d desel=%d\n",
+                     morphNotKilled, anyTimerIn3d, selectedEnabled, deselectedDisabled);
+    }
+    return ok;
+}
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1175,12 +1899,28 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("ShatranjMqttTxFailureTest"));
     QApplication::setOrganizationName(QStringLiteral("NetChessZXTests"));
 
+    QTemporaryDir profile;
+    if (!profile.isValid()) return 1;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
+    if (!runEndpointSwitchCase()) {
+        std::fputs("FAIL: switching transport or role lost the endpoint or port\n", stderr);
+        return 1;
+    }
+    QSettings().remove("connection");
     if (!runDirectIpHistoryCase()) {
+        return 1;
+    }
+    if (!runDirectRetryStatusCase()) {
         return 1;
     }
     MainWindow window;
     if (!window.testStatusBarAligned()) {
         std::fputs("FAIL: status bar is not aligned to board controls\n", stderr);
+        return 1;
+    }
+    if (!window.testBoardFullScreen()) {
+        std::fputs("FAIL: 3D board full screen\n", stderr);
         return 1;
     }
     if (!window.testSessionEndPresentation()) {
@@ -1203,7 +1943,17 @@ int main(int argc, char *argv[])
         !runConnectedWindowShutdownCase() ||
         !runSubscriptionWriteFailureCase(window) ||
         !runTxFailureCase(window) ||
-        !runDirectPlayerNameCase()) {
+        !runDirectPlayerNameCase() ||
+        !runMqttHandshakeTimeoutCase() ||
+        !runMqttControlWriteFailureCase() ||
+        !runMqttPingTimeoutCase() ||
+        !runUndecodablePublishAckCase() ||
+        !runLogPlainTextCase() ||
+        !runCancelDirectThenMqttConnectsCase() ||
+        !runHostConnackSubscribesOwnPresenceCase() ||
+        !runOversizedMqttSocketPubackCase() ||
+        !runGameOverPromptAndControlBlockCase() ||
+        !runPreferencesMorphAndSavedGamesDeselectCase()) {
         return 1;
     }
     std::puts("pc mqtt lifecycle, tx failure, and direct retry policy: ok");

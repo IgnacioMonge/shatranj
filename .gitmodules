@@ -1,0 +1,4 @@
+[submodule "uartzx"]
+	path = asm/vendor/uartzx
+	url = https://github.com/IgnacioMonge/UartZX.git
+	branch = main

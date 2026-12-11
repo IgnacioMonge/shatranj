@@ -7,6 +7,12 @@ const volatile spectrum_setup_view_t *netchesszx_host_setup_view(void)
 }
 #define setup_test_state app_workspace.setup
 void spectrum_setup_set_visible(uint16_t mask) { setup_test_state.visible_mask = mask; }
+void spectrum_setup_sync_visuals(void)
+{
+    setup_test_state.focus_board_theme = netchesszx_board_theme_index;
+    setup_test_state.choice[SETUP_CHOICE_SET] = netchesszx_piece_set_index;
+    setup_test_state.focus_choice[SETUP_CHOICE_SET] = netchesszx_piece_set_index;
+}
 void spectrum_setup_accept_set(void)
 {
     setup_test_state.choice[SETUP_CHOICE_SET] = setup_test_state.focus_choice[SETUP_CHOICE_SET];

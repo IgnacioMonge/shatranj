@@ -1,0 +1,12 @@
+[Event "Taller de mates"]
+[Site "Aula ZX"]
+[Date "2026.11.30"]
+[Duration "00:03:00"]
+[Round "1"]
+[White "LUNA"]
+[Black "SOL"]
+[Result "1-0"]
+
+1. e4 e5 2. Bc4 {El alfil apunta a f7.} Nc6
+3. Qh5 {Dama y alfil atacan f7.} Nf6 {Ataca la dama, pero deja f7.}
+4. Qxf7# {El alfil protege a la dama.} 1-0

@@ -57,6 +57,10 @@ def main():
     turn = "clear_turn_strip:\n" + entries.split("clear_turn_strip:\n", 1)[1].split(
         "\n_spectrum_render_notice:", 1,
     )[0]
+    # clear_turn_strip now tails into the shared clear_pixels_8.
+    pixels = "\nclear_pixels_8:\n" + primitives.split("\nclear_pixels_8:\n", 1)[1].split(
+        "\nfill_attr_line:", 1,
+    )[0] + "\n"
     separator = "fileui_separator:\n    ld hl, ula_screen_fileui_separator" + entries.split(
         "    ld hl, ula_screen_fileui_separator", 1,
     )[1].split("\nattr_cell_for_tmpcol:", 1)[0]
@@ -69,7 +73,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
         harness = temp / "panel_addresses.asm"
-        harness.write_text(HARNESS + indicator + turn + separator + pattern)
+        harness.write_text(HARNESS + indicator + turn + pixels + separator + pattern)
         binary = temp / "panel_addresses.bin"
         symbols = assemble_vector(required_tool("z80asm"), harness, [], binary)
         address = lambda name: symbol_address(symbols, name)

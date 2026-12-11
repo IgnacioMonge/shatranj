@@ -40,7 +40,7 @@ semantics.
 | `ACK RESET` / `NACK RESET [reason]` | Reset response. |
 | `CANCEL RESET` | Cancel a still-pending RESET request. The receiver answers `NACK RESET`. |
 | `RESIGN` | Unilateral resignation. Sender retransmits until `ACK RESIGN` arrives. |
-| `ACK RESIGN` | Resignation acknowledged. Receivers must ACK every `RESIGN`, including retransmissions. The finished game remains available until a separately requested RESET is accepted. |
+| `ACK RESIGN` | Resignation acknowledged. Receivers must ACK every `RESIGN`, including retransmissions. During an active game, remote RESIGN ends it and cancels any RESTORE in flight; late chunks receive RN and late RY/RA/RN cannot apply it. In READY or OVER, RESIGN only receives its ACK and preserves any new RESTORE. The finished game remains available until a separately requested RESET or RESTORE is accepted. |
 | `CHAT <text>` | Chat text. Max visible text is 42 chars. |
 | `MACH` + code (`ZX` / `NXT` / `MAC` / `LNX` / `PC` / `SPCX`) | Optional peer machine identity. Both peers may emit after the link is ready (`peer_ready`). Informational only: never changes game state, color, or control flow. Unknown codes and missing announcements leave the peer platform unknown. Legacy 1.1 peers ignore `MACH` silently on Direct and on Spectrum MQTT (first letter `M` is not `MQTT_TEXT`). |
 | `MNAME <name>` | Optional player name. Both peers may emit it after the link is ready (`peer_ready`), next to `MACH` (the Qt client sends it just before `MACH`, so a Spectrum already knows the name when `MACH` repaints its status bar), only when the local player configured a name. `<name>` is 1 to 10 characters from `A`-`Z`, `0`-`9`, `-` and `_`, with no spaces and nothing after it. Informational only: never changes game state, color, or control flow. A receiver ignores a malformed name and keeps showing its color label (`WHITE`/`BLACK`). Legacy peers ignore `MNAME` silently for the same reason as `MACH`. The Qt client reserves `STOCKFISH` for its engine autopilot: while an engine plays its side it always sends `MNAME STOCKFISH` (never the user name), cannot switch player during a session, and sends `CHAT <ENGINE> PLAYS <WHITE|BLACK> - LEVEL <n>` once per session, at the first game start or applied restore. The Spectrum appends `: STOCKFISH` to the peer platform in its status bar (for example `VS MAC: STOCKFISH` from the macOS client) when the peer name is exactly `STOCKFISH` at that repaint. |
@@ -68,6 +68,22 @@ prefix as a shorter message.
 The interoperable application-payload limit is 47 wire bytes. Spectrum's
 48-byte receive buffers include the local NUL terminator; `CHAT ` plus the
 maximum 42 visible chat characters occupies exactly all 47 wire bytes.
+
+Every MQTT topic is `netchesszx/v1/<room>/<suffix>`. `<room>` is `N`, a
+broker letter, and four uppercase hexadecimal digits. `<suffix>` is one of
+`w2b`, `b2w`, `ack_w`, `ack_b`, `pres_w`, `pres_b`, or `meta`. The Spectrum
+limits a topic to 48 bytes.
+
+The broker letter names the broker both peers use, on port 1883:
+
+| Letter | Broker |
+| --- | --- |
+| `C` | `broker.hivemq.com` (a Spectrum build's `MQTT_HOST`) |
+| `D` | `test.mosquitto.org` |
+| `E` | `broker.emqx.io` |
+
+A peer that does not know a room's letter rejects the room. The Qt client
+lets a custom broker override the letter for local testing.
 
 MQTT uses room topics by side. Lateral topics name the direction (`w2b` =
 white publishes, black listens; `b2w` the reverse). ACK topics name the
@@ -137,6 +153,8 @@ complete 60-character, unpadded Base64URL encoding of the 45-byte binary save
 record.
 No padding or NUL terminator is transmitted. It then answers `RA` on success
 or `RN` on rejection/failure.
+A decoded record whose side not to move is in check (or checkmated) is
+rejected with `RN`; stalemate for that side stays valid.
 
 The control deadline gives each stage bounded retries. While waiting for `RY`,
 the initiator retries `RQ`; while waiting for `RA`, it retries the two chunks in
@@ -181,9 +199,11 @@ interoperate because nothing new is sent.
   it is a nickname, not an authenticated identity.
 - Keep MQTT `GAME START` plain for canonical output.
 
-DRAW and RESIGN end the current game without an automatic RESET. Either role
-may subsequently request RESET; the receiver asks for consent. Retransmitted
-accepted DRAW requests are still ACKed while that finished game remains current.
+DRAW and RESIGN end the current game without an automatic RESET. The protocol
+accepts a later RESET from either role (a 1.2 peer may send it as guest);
+current clients offer it only to the host. The receiver asks for consent.
+Retransmitted accepted DRAW requests are still ACKed while that finished game
+remains current.
 No payload or version-negotiation change is required.
 
 Mixed peers using the 1.2 automatic-rematch behavior retain these
@@ -191,7 +211,8 @@ limitations: after the new peer resigns, the older receiver can show
 `RESTARTING GAME` until the new peer manually requests RESET, which the older
 peer accepts automatically. When the older peer initiates the automatic RESET
 after resignation or an accepted draw, the new Spectrum asks `S:STATS ACCEPT
-RESTART? Y/N` (Qt: `Opponent restart y/n?`): S opens the statistics without
-answering, and declining ends the session (NACK, then BYE). Between new peers
+RESTART? Y/N` (Qt: dialog `Opponent requested a restart. Accept?`, status
+`Opponent asks to restart`): S opens the statistics without answering, and
+declining ends the session (NACK, then BYE). Between new peers
 only the host requests the consented restart; a refusal ends the session. Physical mixed-version
 validation remains pending.

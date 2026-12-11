@@ -91,5 +91,7 @@ const volatile spectrum_setup_view_t *netchesszx_host_setup_view(void);
 extern const volatile spectrum_setup_view_t spectrum_setup_view;
 #endif
 void spectrum_setup_open(uint8_t flags) NETCHESSZX_FASTCALL;
+void spectrum_setup_redraw(void);
+uint8_t spectrum_setup_apply_initial_view(void);
 uint8_t spectrum_setup_step(uint8_t key) NETCHESSZX_FASTCALL;
 #endif

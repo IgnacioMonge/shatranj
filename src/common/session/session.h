@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "common/protocol/game_protocol.h"
+#include "common/game_limits.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -110,8 +111,9 @@ extern "C" {
 #define SESSION_PAYLOAD_MAX 192u
 #define SESSION_ACTION_CAPACITY 6u
 #define SESSION_DIRECT_TX_CAPACITY_MIN 48u
-#define SESSION_RESTORE_BYTES 60u
+#define SESSION_RESTORE_BYTES (GAME_SNAPSHOT_WIRE_SIZE / 3u * 4u)
 #define SESSION_CHAT_TEXT_MAX 42u
+#define SESSION_MOVE_TEXT_LEN GAME_MOVE_TEXT_LEN
 
 #define SESSION_DELIVER_REMOTE_MOVE 1u
 #define SESSION_DELIVER_LOCAL_MOVE 2u
@@ -219,8 +221,8 @@ typedef struct SessionAction {
 } SessionAction;
 
 typedef struct SessionWorkspace {
-    char move[6];
-    char last_move[6];
+    char move[SESSION_MOVE_TEXT_LEN + 1u];
+    char last_move[SESSION_MOVE_TEXT_LEN + 1u];
     char chat[SESSION_CHAT_TEXT_MAX + 1u];
     uint8_t restore[SESSION_RESTORE_BYTES];
 } SessionWorkspace;

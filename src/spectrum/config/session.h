@@ -34,7 +34,7 @@
 #ifdef NETCHESSZX_MQTT_HOST_TOKEN
 #define NETCHESSZX_MQTT_HOST NETCHESSZX_STRINGIFY(NETCHESSZX_MQTT_HOST_TOKEN)
 #else
-#define NETCHESSZX_MQTT_HOST "test.mosquitto.org"
+#define NETCHESSZX_MQTT_HOST "broker.hivemq.com" /* room letter C */
 #endif
 #endif
 
@@ -72,6 +72,29 @@ extern __at(NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR) uint8_t netchesszx_hinted_rows[8
 extern uint8_t netchesszx_hinted_rows[8];
 #endif
 
+/* Setup's REVIEW options, persisted by the normal SAVE action.
+   Bits 0-1 LIST: which files the review browser lists; bit 2 AUTO: the
+   review starts playing; bits 4-5 NOTES/INFO: the review panel keeps the
+   CHAT area for PGN comments and tags; bit 6 restores GAME: REVIEW. */
+#define NETCHESSZX_REVIEW_LIST_MASK 0x03u
+#define NETCHESSZX_REVIEW_LIST_ALL 0u
+#define NETCHESSZX_REVIEW_LIST_PGN 1u
+#define NETCHESSZX_REVIEW_LIST_SAVED 2u
+#define NETCHESSZX_REVIEW_AUTO 0x04u
+#define NETCHESSZX_REVIEW_NOTES 0x10u
+#define NETCHESSZX_REVIEW_INFO 0x20u
+#define NETCHESSZX_REVIEW_SETUP 0x40u
+extern uint8_t netchesszx_review_flags;
+/* EVERY, the seconds between automatic steps (1..99), is stored XOR 3 so
+   the cleared BSS reads as 3 s, the former fixed rate. */
+#define NETCHESSZX_REVIEW_EVERY_BIAS 3u
+#define NETCHESSZX_REVIEW_EVERY_MAX 99u
+extern uint8_t netchesszx_review_every_x;
+/* SOUND OFF in Setup: nonzero silences the AY cues (cleared BSS = ON). */
+extern uint8_t netchesszx_audio_mute;
+#define netchesszx_review_every() \
+    ((uint8_t)(netchesszx_review_every_x ^ NETCHESSZX_REVIEW_EVERY_BIAS))
+
 void netchesszx_board_theme_apply(uint8_t theme);
 uint8_t netchesszx_piece_set_load(uint8_t set) NETCHESSZX_FASTCALL;
 
@@ -87,11 +110,20 @@ extern uint16_t netchesszx_direct_port;
 /* MATCH: the DIRECT wire protocol over a peer chosen in the firmware
    matchmaking menu. Both roles connect to the service; neither listens. */
 #define NETCHESSZX_MATCH_HOST "shatranj@match.spx"
+/* Its size as a constant: sizeof on the literal makes zsdcc emit a dead
+   copy of the string in every overlay that uses it. */
+#define NETCHESSZX_MATCH_HOST_SIZE 19u
 #if defined(NETCHESSZX_FIXED_LOW_RAM)
 #define netchesszx_link_match \
     (*(uint8_t *)NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR)
+#define netchesszx_match_code \
+    ((char *)NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ADDR)
+#define netchesszx_match_code_on \
+    (*(uint8_t *)NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR)
 #else
 extern uint8_t netchesszx_link_match;
+extern char netchesszx_match_code[NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE];
+extern uint8_t netchesszx_match_code_on;
 #endif
 #define netchesszx_transport_is_match() \
     (!netchesszx_transport_is_mqtt() && netchesszx_link_match != 0u)

@@ -17,14 +17,35 @@ MAIN_BASE = 0x4000
 MAIN_SIZE = 0xC000
 MIN_BUNDLE_SIZE = BANK_SIZE * 2
 MAIN_BANKS = ((5, 0x4000), (2, 0x8000), (0, 0xC000))
-LOADER_COMPRESSED_BANK_BASE = 8
+LOADER_COMPRESSED_BANK_BASE = 12
+LOADER_MAX_BUNDLE_BANKS = 4
 LOADER_RAW_BANK_BASE = 16
-LOADER_RAW_BANK_COUNT = 15
-OVERLAY_PAGE_COUNT = 18
+LOADER_RAW_BANK_COUNT = 19
+OVERLAY_PAGE_COUNT = 26
+# board3d_contract.inc owns the matching hardware page numbers.
+BOARD3D_RESOURCE_BANK = 35
+BOARD3D_KERNEL_BANK = 40
+BOARD3D_FRAMEBUFFER_BANKS = {*range(9, 12), *range(41, 44)}
+HEADER_BUNDLE_OFFSET = 34304  # After the About palette, before the About bitmap.
+HEADER_MAP_OFFSET = 0x0600
+HEADER_PALETTE_OFFSET = 0x07E0
+HEADER_SIZE = 0x0800
+# 8K pages free for game data once boot has expanded the bundle and installed
+# the mirrors: the dead compressed window and the empty raw-bundle page 37.
+# The NEX owns them by takeover; .nexload starts it in 48K mode, so NextZXOS
+# reserves none of them. Pages below 24 belong to NextZXOS and Layer 2.
+NEXT_EXTRA_PAGES = (
+    *range(LOADER_COMPRESSED_BANK_BASE * 2,
+           (LOADER_COMPRESSED_BANK_BASE + LOADER_MAX_BUNDLE_BANKS) * 2),
+    37,
+)
+NEXTZXOS_PAGE_END = 24
 OVERLAY_EXEC_SIZE = 0x1000
 RESIDENT_MIRROR_BASE = 0x7000
 RESIDENT_MIRROR_END = RESIDENT_MIRROR_BASE + OVERLAY_EXEC_SIZE
-EXTENSION_TABLE_SIZE = 147
+EXTENSION_TABLE_SIZE = 180
+# next_ext_call patches only the low byte of a jump into this table.
+assert EXTENSION_TABLE_SIZE <= 256
 MIRROR_INSTALL_SYMBOLS = (
     "next_install_overlay_mirrors",
     "next_map_slot2",
@@ -141,6 +162,23 @@ def validate_graphics_bank(
     return end
 
 
+def validate_extra_pages(
+    regions: list[BundleRegion], compressed_banks: range, raw_bank_base: int, raw_banks: int
+) -> None:
+    raw_first = raw_bank_base * 2
+    for page in NEXT_EXTRA_PAGES:
+        if page < NEXTZXOS_PAGE_END:
+            raise SystemExit(f"Next extra page {page} belongs to NextZXOS or Layer 2")
+        if compressed_banks.start * 2 <= page < compressed_banks.stop * 2:
+            continue
+        if not raw_first <= page < raw_first + raw_banks * 2:
+            raise SystemExit(f"Next extra page {page} is outside the NEX bundle")
+        start = (page - raw_first) * PAGE_SIZE
+        if any(ranges_overlap(start, start + PAGE_SIZE, region.offset, region.end)
+               for region in regions):
+            raise SystemExit(f"Next extra page {page} holds bundle data")
+
+
 def build_header(load_banks: list[int], pc: int, sp: int) -> bytearray:
     header = bytearray(NEX_HEADER_SIZE)
     header[0:4] = b"Next"
@@ -157,6 +195,60 @@ def build_header(load_banks: list[int], pc: int, sp: int) -> bytearray:
     return header
 
 
+def header_data(logo_path: Path, badge_path: Path) -> bytes:
+    from PIL import Image
+
+    grays = {(c, c, c, 255) for c in (146, 182, 219, 255)}
+    clear = (0, 0, 0, 0)
+    with Image.open(logo_path) as logo:
+        if (
+            logo.size != (128, 16)
+            or logo.mode != "RGBA"
+            or {rgba for _, rgba in logo.getcolors(5) or []} != {clear, *grays}
+            or logo.getbbox()[1::2] != (1, 15)
+        ):
+            raise SystemExit(
+                "Next logo must be 128x16 with four RGB333 grays on transparent rows 1–14"
+            )
+        image = Image.new("RGB", (512, 16))
+        image.paste(logo, (0, 0), logo)
+    with Image.open(badge_path) as original:
+        if original.size != (44, 16):
+            raise SystemExit("Next badge must be 44x16")
+        badge = original.convert("RGB")
+    black = (0, 0, 0)
+    badge_colors = {rgb for _, rgb in badge.getcolors(9) or []} - {black}
+    levels = tuple(round(value * 255 / 7) for value in range(8))
+    if len(badge_colors) != 8 or any(
+        c not in levels for rgb in badge_colors for c in rgb
+    ):
+        raise SystemExit("Next badge must have black and eight RGB333 colors")
+    image.paste(badge, (468, 0))
+    colors = [black, *sorted(badge_colors), *sorted(rgb[:3] for rgb in grays)]
+    palette = bytearray()
+    for rgb in colors:
+        r, g, b = (levels.index(c) for c in rgb)
+        palette.extend(((r << 5) | (g << 2) | (b >> 1), b & 1))
+    indices = {color: index for index, color in enumerate(colors)}
+    pixels = image.load()
+    data = bytearray(HEADER_SIZE)
+    data[HEADER_PALETTE_OFFSET : HEADER_PALETTE_OFFSET + len(palette)] = palette
+    tile = 1  # Index zero is the transparent tile spanning the ULA text and gaps.
+    for top in (0, 8):
+        for col in (*range(16), *range(58, 64)):
+            data[HEADER_MAP_OFFSET + (4 + top // 8) * 80 + 8 + col] = tile
+            left = col * 8
+            offset = tile * 32
+            for y in range(top, top + 8):
+                for x in range(left, left + 8, 2):
+                    data[offset] = (indices[pixels[x, y]] << 4) | indices[
+                        pixels[x + 1, y]
+                    ]
+                    offset += 1
+            tile += 1
+    return bytes(data)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", type=Path, required=True)
@@ -170,9 +262,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--org", type=lambda value: int(value, 0), default=RESIDENT_MIRROR_BASE
     )
-    parser.add_argument("--bundle-bank-base", type=int, default=8)
-    parser.add_argument("--raw-bank-base", type=int, default=16)
-    parser.add_argument("--max-bundle-banks", type=int, default=4)
+    parser.add_argument("--bundle-bank-base", type=int, default=LOADER_COMPRESSED_BANK_BASE)
+    parser.add_argument("--raw-bank-base", type=int, default=LOADER_RAW_BANK_BASE)
+    parser.add_argument("--max-bundle-banks", type=int, default=LOADER_MAX_BUNDLE_BANKS)
     parser.add_argument("--zx0", default="z88dk-zx0")
     parser.add_argument("--dat-offset", type=lambda value: int(value, 0), default=8192)
     parser.add_argument("--sprite-patterns", type=Path)
@@ -180,6 +272,8 @@ def main(argv: list[str]) -> int:
         "--sprite-offset", type=lambda value: int(value, 0), default=16384
     )
     parser.add_argument("--sprite-pal", type=Path)
+    parser.add_argument("--badge", type=Path)
+    parser.add_argument("--logo", type=Path)
     parser.add_argument(
         "--sprite-pal-offset", type=lambda value: int(value, 0), default=32768
     )
@@ -191,6 +285,8 @@ def main(argv: list[str]) -> int:
         "--about-pixels-offset", type=lambda value: int(value, 0), default=49152
     )
     parser.add_argument("--graphics-bank", type=Path)
+    parser.add_argument("--board3d-assets", type=Path)
+    parser.add_argument("--board3d-kernel", type=Path)
     parser.add_argument(
         "--graphics-bank-offset", type=lambda value: int(value, 0), default=0
     )
@@ -205,8 +301,10 @@ def main(argv: list[str]) -> int:
         )
     if args.raw_bank_base != LOADER_RAW_BANK_BASE:
         raise SystemExit(f"loader requires raw bundle bank {LOADER_RAW_BANK_BASE}")
-    if args.max_bundle_banks <= 0:
-        raise SystemExit("max bundle banks must be positive")
+    if args.max_bundle_banks != LOADER_MAX_BUNDLE_BANKS:
+        raise SystemExit(
+            f"loader requires a {LOADER_MAX_BUNDLE_BANKS}-bank compressed window"
+        )
 
     if args.about_nxi and args.about_pixels_offset % BANK_SIZE != 0:
         raise SystemExit(
@@ -281,6 +379,16 @@ def main(argv: list[str]) -> int:
             BundleRegion("sprite palette", args.sprite_pal_offset, sprite_pal),
             "sprite palette overlaps another bundle area",
         )
+    if bool(args.logo) != bool(args.badge):
+        parser.error("--logo and --badge must be supplied together")
+    if args.logo:
+        append_bundle_region(
+            regions,
+            BundleRegion(
+                "Next header", HEADER_BUNDLE_OFFSET, header_data(args.logo, args.badge)
+            ),
+            "Next header overlaps another bundle area",
+        )
     if args.about_nxi:
         about = args.about_nxi.read_bytes()
         if len(about) != 512 + 49152:
@@ -353,6 +461,12 @@ def main(argv: list[str]) -> int:
         args.bundle_bank_base, compressed_end, args.raw_bank_base, raw_end
     ):
         raise SystemExit("compressed and expanded bundle banks overlap")
+    validate_extra_pages(
+        regions,
+        range(args.bundle_bank_base, args.bundle_bank_base + args.max_bundle_banks),
+        args.raw_bank_base,
+        raw_banks,
+    )
     for bank in main_present:
         if args.bundle_bank_base <= bank < compressed_end:
             raise SystemExit("compressed bundle overlaps main RAM bank")
@@ -361,7 +475,32 @@ def main(argv: list[str]) -> int:
 
     packed_bundle = packed + bytes(packed_size - len(packed))
     bundle_banks = list(range(args.bundle_bank_base, compressed_end))
-    load_banks = main_present + bundle_banks
+    board3d = {}
+    if bool(args.board3d_assets) != bool(args.board3d_kernel):
+        raise SystemExit("3D resources and kernel must be supplied together")
+    if args.board3d_assets:
+        assets = args.board3d_assets.read_bytes()
+        kernel = args.board3d_kernel.read_bytes()
+        if not 0 < len(assets) <= 5 * BANK_SIZE:
+            raise SystemExit("3D resources exceed five 16K banks")
+        if not 0 < len(kernel) <= 0x1E00:
+            raise SystemExit("3D kernel overlaps its private state at 0x5e00")
+        for name in ("next3d_regs", "next3d_call", "next3d_mmu"):
+            if symbol(symbols, name) < 0xA000:
+                raise SystemExit(f"{name} overlaps the 3D kernel's remapped MMU4")
+        cache_addr = symbol(symbols, "next3d_cache")
+        if not 0x2000 <= cache_addr <= 0x4000 - 128:
+            raise SystemExit("next3d_cache must fit inside the permanent MMU1 page")
+        for offset in range(0, len(assets), BANK_SIZE):
+            bank = BOARD3D_RESOURCE_BANK + offset // BANK_SIZE
+            board3d[bank] = assets[offset : offset + BANK_SIZE].ljust(BANK_SIZE, b"\0")
+        board3d[BOARD3D_KERNEL_BANK] = kernel.ljust(BANK_SIZE, b"\0")
+        claimed = set(main_present + bundle_banks) | set(
+            range(args.raw_bank_base, raw_end)
+        )
+        if claimed & (board3d.keys() | BOARD3D_FRAMEBUFFER_BANKS):
+            raise SystemExit("3D pages overlap live loader or bundle banks")
+    load_banks = main_present + bundle_banks + sorted(board3d)
     header = build_header(load_banks, pc, sp)
 
     with args.out.open("wb") as handle:
@@ -373,6 +512,8 @@ def main(argv: list[str]) -> int:
         for index, _bank in enumerate(bundle_banks):
             offset = index * BANK_SIZE
             handle.write(packed_bundle[offset : offset + BANK_SIZE])
+        for bank in sorted(board3d):
+            handle.write(board3d[bank])
 
     banks = ",".join(str(bank) for bank in load_banks)
     sprite_msg = f"; sprites {len(sprite_patterns)}" if sprite_patterns else ""

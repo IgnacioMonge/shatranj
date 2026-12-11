@@ -1,6 +1,7 @@
 SECTION code_user
 
 INCLUDE "ui_layout.inc"
+INCLUDE "asm/app/board3d_caps.inc"
 
 IFDEF NETCHESSZX_NEXT
 INCLUDE "assets/next/theme_constants.asm"
@@ -12,15 +13,36 @@ PUBLIC _menu_config_validate_ip_ovl_entry
 PUBLIC _menu_config_edit_line_ovl_entry
 PUBLIC _menu_config_render_ovl_entry
 PUBLIC _menu_config_nav_ovl_entry
-PUBLIC _menu_config_piece_set_options_asm
 
 EXTERN _spectrum_info_line
+EXTERN _spectrum_frame_wait
+EXTERN _spectrum_uart_background_pump
+IFDEF NETCHESSZX_NEXT_BANKING
+EXTERN font_packed, font_lut
+ELSE
+EXTERN font_scanline, tmp_scan
+ENDIF
+IFDEF NETCHESSZX_CLASSIC_BOOT
+DEFINE MC_RESIDENT_CLEAR
+ENDIF
+IFDEF NETCHESSZX_SPECTRANEXT
+DEFINE MC_RESIDENT_CLEAR
+ENDIF
+IFDEF MC_RESIDENT_CLEAR
+EXTERN clear_right_text_row
+EXTERN _spectrum_info_clear_tail
+ENDIF
 IFDEF NETCHESSZX_CLASSIC_BOOT
 EXTERN clear_right_panel_rows
 EXTERN draw_ikkle_inline
 EXTERN draw_right_hline
 EXTERN game_setup_msg
 EXTERN session_setup_msg
+; The cold block (mc_cold_load) comes from the DAT or the 128K bank cache.
+EXTERN ovl_dat_read
+EXTERN ovl_bank_copy
+EXTERN ovl_piece_cache_ready
+INCLUDE "asm/esxdos/classic_bank_layout.inc"
 ELSE
 EXTERN _spectrum_info_show_game_setup
 EXTERN _spectrum_info_show_setup
@@ -38,26 +60,49 @@ EXTERN _setup_action_focus
 EXTERN _setup_room_editing
 EXTERN _setup_edit_row
 EXTERN _netchesszx_direct_host
+EXTERN _netchesszx_review_flags
+EXTERN _netchesszx_review_every_x
+EXTERN _spectrum_append_u16
+EXTERN _setup_edit_backup
 EXTERN _last_ip
 
-ROW_GAME        EQU 0
-ROW_LINK1       EQU 1
-ROW_LINK2       EQU 2
-ROW_TIME        EQU 4
-ROW_COLOR       EQU 5
-ROW_NOTATION    EQU 6
-ROW_BOARD       EQU 7
-ROW_SET         EQU 8
-ROW_HINTS       EQU 9
-ROW_ACTION      EQU 10
-ROW_NAME        EQU 11
+INCLUDE "asm/app/setup_rows_layout.inc"
+IFDEF NETCHESSZX_BOARD_3D
+EXTERN _spectrum_next_3d_start_view
+ENDIF
+; Rows whose value is one resident byte: SOUND, VIEW.
+IFDEF NETCHESSZX_SETUP_AUDIO
+EXTERN _netchesszx_audio_mute
+DEFINE MC_VALUE_BYTE
+ELSE
+IFDEF NETCHESSZX_BOARD_3D
+DEFINE MC_VALUE_BYTE
+ENDIF
+ENDIF
 SETUP_CLEAR_ENDPOINT EQU 0xfe
-CTX_KEY         EQU 0x5fe0
-CTX_FORCE_LO    EQU 0x5fe1
-CTX_CLEAR_FROM  EQU 0x5fe3
-CTX_NOTICE      EQU 0x5fe5
-CTX_FLAGS       EQU 0x5fe6
-PAINT_MASK_ALL EQU 0x0bef
+SETUP_CLEAR_REVIEW EQU 0xfd
+INCLUDE "asm/app/overlay_layout.inc"
+CTX_KEY         EQU OVL_CONTEXT
+CTX_FORCE_LO    EQU OVL_CONTEXT + 1
+CTX_CLEAR_FROM  EQU OVL_CONTEXT + 3
+CTX_NOTICE      EQU OVL_CONTEXT + 5
+CTX_FLAGS       EQU OVL_CONTEXT + 6
+PAINT_MASK_ALL EQU 0x0bff
+; GAME: REVIEW (defined-mask bit 12, bit 4 of its high byte) puts LIST in
+; LINK's slot and AUTO, EVERY, NOTES and INFO on TIME's row, which
+; _setup_action_focus (0-3) walks; netchesszx_review_flags holds LIST in
+; bits 0-1, AUTO in bit 2.
+REVIEW_CHOSEN   EQU 4
+REVIEW_AUTO     EQU 0x04
+REVIEW_EVERY_BIAS EQU 3
+; Option entries' choice: bit 7 VIEW; bit 6 not under REVIEW; bit 5 only
+; under REVIEW, with the option's focus in bits 3-4 and its review-flag
+; shift in bits 0-2; 6 SOUND; else the _setup_choice index.
+MC_VIEW_CHOICE  EQU 0x80
+MC_AUDIO_CHOICE EQU 6
+MC_NOT_REVIEW   EQU 0x40
+MC_REVIEW_ONLY  EQU 0x20
+MC_LINK_CHOICE  EQU MC_NOT_REVIEW | 1
 
 INCLUDE "asm/app/player_name_layout.inc"
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -78,119 +123,62 @@ FLAG_ACTION_UI  EQU 0x20
     DW _menu_config_render_ovl_entry
     DW _menu_config_nav_ovl_entry
 
-_menu_config_run_ovl_entry:
-    inc de
-    inc de
-    ld a, (de)
-    ld c, a
-    inc de
-    ld a, (de)
-    ld b, a
-menu_config_run_dirty:
-    bit 0, c
-    ld hl, menu_config_line_game
-    call nz, menu_config_info_line
-    bit 1, c
-    ld hl, menu_config_line_link
-IFDEF NETCHESSZX_SPECTRANEXT
-    ; Firmware without matchmaking offers no MATCH.
-    ld a, (LINK_MATCH_OK)
-    or a
-    jr nz, menu_config_run_link
-    ld hl, menu_config_line_link2
-menu_config_run_link:
-    bit 1, c
-ENDIF
-    call nz, menu_config_info_line
-    bit 5, c
-    jr nz, menu_config_run_game_header
-    bit 6, c
-    jr z, menu_config_run_game_header_done
-    ld a, (_setup_visible_mask)
-    bit 5, a
-    jr nz, menu_config_run_game_header_done
-menu_config_run_game_header:
-    call menu_config_show_game_setup
-menu_config_run_game_header_done:
-    bit 5, c
-    ld hl, menu_config_line_color
-    call nz, menu_config_info_line
-    bit 6, c
-    ld hl, menu_config_line_notation
-    call nz, menu_config_info_line
-    bit 7, c
-    ld hl, menu_config_line_board
-    call nz, menu_config_info_line
-    bit 0, b
-    ld hl, menu_config_line_set
-    call nz, menu_config_info_line
-    bit 1, b
-    ld hl, menu_config_line_hints
-    call nz, menu_config_info_line
-    ld l, 1
-    ret
-
 _menu_config_render_ovl_entry:
+IFDEF NETCHESSZX_CLASSIC_BOOT
+    call mc_cold_load
+ENDIF
     push de
-    ld hl, (_setup_visible_mask)
+    call mc_review_every
+    pop de
     ld a, (_setup_cursor)
-    ld b, a
-    inc b
-    ld de, 1
-menu_config_render_cursor_shift:
-    dec b
-    jr z, menu_config_render_cursor_mask
-    sla e
-    rl d
-    jr menu_config_render_cursor_shift
-menu_config_render_cursor_mask:
-    ld a, l
-    and e
-    ld c, a
-    ld a, h
-    and d
-    or c
+    call setup_row_shown
     jr nz, menu_config_render_cursor_ready
     xor a
     ld (_setup_cursor), a
 menu_config_render_cursor_ready:
-    pop de
+IFDEF NETCHESSZX_CLASSIC_BOOT
+    ; A cold load spends the entry's DE, which is the context.
+    ld de, _spectrum_overlay_context + 2
+ELSE
     inc de
     inc de
+ENDIF
     ld a, (de)
     or a
     jr z, menu_config_render_incremental
-    ld hl, (_setup_visible_mask)
-    ld (menu_config_render_dirty), hl
+    ; A full render marks every visible row dirty.
     call _spectrum_info_show_setup
-    jr menu_config_render_force
+    ld hl, (_setup_visible_mask)
+    jr menu_config_render_store
 menu_config_render_incremental:
     inc de
     ld a, (de)
     cp SETUP_CLEAR_ENDPOINT
     jr nz, menu_config_render_incremental_normal
     ; CONNECTION rows only. Skip the GAME SETUP header and NOTAT..HINTS.
-    ; Do not merge CTX force: it used to carry COLOR and retriggered the
-    ; header via run_dirty's 0x60 test. Wipe COLOR/ACTION when hidden;
-    ; recreate COLOR only when its info-panel pixels are blank.
-    ld hl, (_setup_visible_mask)
-    ld a, l
+    ; Do not merge CTX force into dirty: render_apply would redraw the
+    ; header. CTX carries COLOR's bit when JOIN hides it or CREATE shows
+    ; it: its line, NOTAT's too, then reprints (mc_pair); a COLOR that goes
+    ; clears it first, attributes included. Wipe ACTION when hidden.
+    ld a, (_setup_visible_mask)
+    ld c, a
     and 0x0c
     ld l, a
     ld h, 0
     ld (menu_config_render_dirty), hl
-    ld a, (_setup_visible_mask)
-    bit 5, a
-    jr nz, menu_config_endpoint_color
+    ld a, (_spectrum_overlay_context)
+    and 1 << ROW_COLOR
+    jr z, menu_config_endpoint_text
+    or l
+    ld l, a
+    bit ROW_COLOR, c
+    jr nz, menu_config_endpoint_text
+    push hl
     ld a, NETCHESSZX_SETUP_SCREEN_ROW_COLOR
     call menu_config_clear_row
-    jr menu_config_endpoint_action
-menu_config_endpoint_color:
-    ld a, (_spectrum_overlay_context)
-    bit 5, a
-    jr z, menu_config_endpoint_action
-    ld hl, menu_config_line_color
-    call menu_config_info_line
+    pop hl
+menu_config_endpoint_text:
+    ld (mc_text_mask), hl
 menu_config_endpoint_action:
     ld a, (_setup_visible_mask + 1)
     bit 2, a
@@ -201,22 +189,26 @@ menu_config_endpoint_apply:
     ld hl, (menu_config_render_dirty)
     jr menu_config_render_apply
 menu_config_render_incremental_normal:
-    ld hl, 0
-    ld (menu_config_render_dirty), hl
+    cp SETUP_CLEAR_REVIEW
+    jp z, menu_config_render_review
     cp 0xff
     jr z, menu_config_render_force
     cp ROW_ACTION
     jr nz, menu_config_render_clear_normal
-    ld a, NETCHESSZX_SETUP_CLEAR_ACTION_FROM
+    ld a, NETCHESSZX_SETUP_CLEAR_ACTION_FROM - 1
     jr menu_config_render_clear
 menu_config_render_clear_normal:
-    cp ROW_TIME
-    jr c, menu_config_render_clear
-    jr nz, menu_config_render_clear_game
-    ld a, NETCHESSZX_SETUP_CLEAR_TIME_FROM
+    cp ROW_TIME + 1
+    jr nc, menu_config_render_clear_game
+    ; CONNECTION rows go two to a line (GAME+LINK, IP+PORT, then TIME): a
+    ; pair's first row clears from its own line, the second from the line
+    ; below, so LINK keeps GAME's line. (A + 3) / 2 - 1 = (A + 1) / 2: the
+    ; ADD clears carry.
+    add a, 1
+    rra
     jr menu_config_render_clear
 menu_config_render_clear_game:
-    add a, NETCHESSZX_SETUP_GAME_ROW_OFFSET
+    add a, NETCHESSZX_SETUP_GAME_ROW_OFFSET - 1
 menu_config_render_clear:
     ld l, a
     call menu_config_clear_tail
@@ -229,45 +221,58 @@ menu_config_render_force:
     ld a, h
     and d
     ld h, a
-    ld de, (menu_config_render_dirty)
-    ld a, l
-    or e
-    ld l, a
-    ld a, h
-    or d
-    ld h, a
+menu_config_render_store:
     ld (menu_config_render_dirty), hl
 menu_config_render_apply:
+    ; Option rows print with their attributes (menu_config_paint_options).
+    ; NOTAT (bit 6), GAME SETUP's first row in every game, redraws its
+    ; header; BOARD (bit 7) its swatch line.
     ld a, l
-    and 0x0c
-    cpl
-    and l
-    ld l, a
-    ld a, h
-    or l
-    jr z, menu_config_render_overlay_done
-    ld b, h
-    ld c, l
-    call menu_config_run_dirty
-menu_config_render_overlay_done:
+    push af
+    bit ROW_NOTATION, a
+    call nz, _spectrum_info_show_game_setup
+    pop af
+    rla
+    ld hl, menu_config_line_board
+    call c, _spectrum_info_line
+    ld hl, (menu_config_render_dirty)
     ld a, (_spectrum_overlay_context + 3)
     cp SETUP_CLEAR_ENDPOINT
-    jr nz, menu_config_paint_attrs_all
-    ld hl, (menu_config_render_dirty)
+    jr z, menu_config_render_endpoint_attrs
+    cp SETUP_CLEAR_REVIEW
+    jr nz, menu_config_render_text_mask
+    ; Entering or leaving REVIEW reprints VIEW/SOUND (SOUND toggles OFF)
+    ; and NOTAT without redrawing the GAME SETUP header.
+    set ROW_NOTATION, l
+menu_config_render_text_mask:
+    ld (mc_text_mask), hl
+    jr menu_config_paint_attrs_masked
+menu_config_render_endpoint_attrs:
     ; CONNECTION-only dirty (ENDPOINT): keep GAME SETUP attrs, including
-    ; BOARD swatches, on screen. COLOR attrs follow visibility.
+    ; BOARD swatches, on screen. COLOR attrs follow visibility; a reprinted
+    ; NOTAT line gets its own back.
     ld a, (_setup_visible_mask)
-    and 0x20
+    and 1 << ROW_COLOR
+    ld hl, (mc_text_mask)
     or l
     or 3
     ld l, a
-    jp menu_config_paint_attrs_masked
+    jr menu_config_paint_attrs_masked
 
+; L = first line - 1. Clears the info panel's lines from there to the
+; notice; Classic runs the same loop resident (_spectrum_info_clear_tail).
+ASSERT NETCHESSZX_SETUP_CLEAR_TAIL_ROW_OFFSET + 1 == NETCHESSZX_INFO_SETUP_LINE_BASE_ROW
+ASSERT NETCHESSZX_SETUP_CLEAR_LIMIT_ROW == NETCHESSZX_INFO_PANEL_CLEAR_LIMIT_ROW
+IFDEF MC_RESIDENT_CLEAR
+DEFC menu_config_clear_tail = _spectrum_info_clear_tail
+; A = line: pixels and ATTR_TEXT over the panel's 14 cells.
+DEFC menu_config_clear_row = clear_right_text_row
+ELSE
 menu_config_clear_tail:
     ld a, l
-    add a, NETCHESSZX_SETUP_CLEAR_TAIL_ROW_OFFSET
+    add a, NETCHESSZX_INFO_SETUP_LINE_BASE_ROW
 menu_config_clear_tail_loop:
-    cp NETCHESSZX_SETUP_CLEAR_LIMIT_ROW
+    cp NETCHESSZX_INFO_PANEL_CLEAR_LIMIT_ROW
     ret nc
     push af
     call menu_config_clear_row
@@ -315,58 +320,41 @@ menu_config_clear_pixels:
     ld bc, NETCHESSZX_INFO_PANEL_WIDTH_BYTES - 1
     ldir
     ret
-
-menu_config_info_line:
-    push bc
-    call _spectrum_info_line
-    pop bc
-    ret
-
-menu_config_show_game_setup:
-    push bc
-    call _spectrum_info_show_game_setup
-    pop bc
-    ret
+ENDIF
 
 _menu_config_paint_attrs_ovl_entry:
+IFDEF NETCHESSZX_CLASSIC_BOOT
+    call mc_cold_load
+ENDIF
+    call mc_review_every
     ld hl, (CTX_FORCE_LO)
     ld a, h
     or l
-    jr nz, menu_config_paint_attrs_masked
-menu_config_paint_attrs_all:
+    jr nz, menu_config_paint_entry_masked
     ld hl, PAINT_MASK_ALL
+menu_config_paint_entry_masked:
+    ; After a step: lines follow the marked rows. ENTER/SPACE moved the
+    ; cursor's value forward: it rolls instead (mc_key 1).
+    ld (mc_text_mask), hl
+    ld a, (CTX_KEY)
+    cp 13
+    jr z, menu_config_paint_roll
+    cp 32
+    jr z, menu_config_paint_roll
+    ; 2: arrows only move focus; 0: explicit ordinary text repaint.
+    rlca
+    sbc a, a
+    and 2
+    jr menu_config_paint_go
+menu_config_paint_roll:
+    ld a, 1
+    jr menu_config_paint_go
 menu_config_paint_attrs_masked:
+    xor a
+menu_config_paint_go:
+    ld (mc_key), a
     ld (menu_config_paint_mask), hl
-    ld hl, _setup_choice + 4
-    call menu_config_pack_choices
-    ld (menu_config_values), a
-    ld hl, (_setup_visible_mask)
-    ld a, l
-    ld (menu_config_visible_l), a
-    ld a, h
-    ld (menu_config_visible_h), a
-    ld hl, (_setup_defined_mask)
-    ld a, l
-    ld (menu_config_defined_l), a
-    ld a, h
-    ld (menu_config_defined_h), a
-    ld a, (_setup_cursor)
-    ld (menu_config_cursor), a
-    ld hl, _setup_focus_choice + 4
-    call menu_config_pack_choices
-    ld (menu_config_focus_bits), a
-    ld a, (_setup_focus_board_theme)
-    ld (menu_config_board_theme), a
-    ld a, (_setup_focus_choice + 5)
-    ld (menu_config_piece_set), a
-    ld a, (_setup_choice + 5)
-    ld (menu_config_piece_selected), a
-    call menu_config_paint_binary_attrs
-IFDEF NETCHESSZX_SPECTRANEXT
-    ld a, (menu_config_paint_mask)
-    bit 1, a
-    call nz, menu_config_paint_link3
-ENDIF
+    call menu_config_paint_options
     ld a, (menu_config_paint_mask)
     bit 2, a
     call nz, menu_config_paint_room_attrs
@@ -377,9 +365,6 @@ ENDIF
     bit 7, a
     call nz, menu_config_paint_board_attrs
     ld a, (menu_config_paint_mask + 1)
-    bit 0, a
-    call nz, menu_config_paint_set_attrs
-    ld a, (menu_config_paint_mask + 1)
     bit 3, a
     call nz, menu_config_paint_name_attrs
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -387,7 +372,10 @@ IFDEF NETCHESSZX_SPECTRANEXT
     or a
     jr nz, menu_config_notice_done
     ld a, (_setup_cursor)
-    dec a                   ; LINK row
+    dec a                   ; LINK row (LIST's under REVIEW)
+    jr nz, menu_config_notice_done
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
     jr nz, menu_config_notice_done
     ld hl, menu_config_firmware_notice
     call _spectrum_gui_notify_persistent
@@ -401,27 +389,7 @@ menu_config_firmware_notice:
     DEFB "MATCH NEEDS FIRMWARE 1.2+", 0
 ENDIF
 
-menu_config_pack_choices:
-    ld b, 5
-    xor a
-menu_config_pack_choices_loop:
-    add a, a
-    or (hl)
-    dec hl
-    djnz menu_config_pack_choices_loop
-    ret
-
 _menu_config_nav_ovl_entry:
-    call menu_config_nav_clear_ctx
-    ld a, (CTX_KEY)
-    cp KEY_UP
-    jr z, menu_config_nav_prev
-    cp KEY_DOWN
-    jr z, menu_config_nav_next
-    ld l, 1
-    ret
-
-menu_config_nav_clear_ctx:
     xor a
     ld hl, CTX_FORCE_LO
     ld b, 6
@@ -431,29 +399,68 @@ menu_config_nav_clear_loop:
     djnz menu_config_nav_clear_loop
     dec a
     ld (CTX_CLEAR_FROM), a
-    ret
-
-menu_config_nav_prev:
-    xor a
-    jr menu_config_nav_go
-menu_config_nav_next:
-    ld a, 1
+    ; UP steps back (A = 0), DOWN forward (A = 1); other keys change nothing.
+    ld a, (CTX_KEY)
+    sub KEY_UP
+    jr z, menu_config_nav_go
+    dec a
+    jr nz, menu_config_nav_done
+    inc a
+ASSERT KEY_DOWN == KEY_UP + 1
 menu_config_nav_go:
     ld b, a
     ld a, (_setup_cursor)
-    ld (menu_config_nav_scratch), a
+    push af                 ; the row being left
+    cp ROW_TIME
+    jr nz, menu_config_nav_step
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    jr z, menu_config_nav_step
+    ; REVIEW's options in reading order: AUTO, EVERY (only while AUTO is
+    ; on), NOTES, INFO; past either end the cursor leaves TIME's row.
+    ld hl, _setup_action_focus
     ld a, b
-    call menu_config_nav_step_row
+    add a, a
+    dec a
+    ld c, a
+    ld a, (hl)
+menu_config_nav_option:
+    add a, c
+    cp 4
+    jr nc, menu_config_nav_step
+    ld (hl), a
+    dec a
+    jr nz, menu_config_nav_paint
+    ld a, (_netchesszx_review_flags)
+    and REVIEW_AUTO
+    ld a, (hl)
+    jr z, menu_config_nav_option
+    jr menu_config_nav_paint
+menu_config_nav_step:
+    ld a, b
+    call setup_row_step
     ld (_setup_cursor), a
+    ; Arriving on TIME's row: REVIEW's options start from AUTO going down
+    ; (D = 1), from INFO going up (unused outside REVIEW).
+    cp ROW_TIME
+    jr nz, menu_config_nav_action
+    ld a, d
+    dec a
+    and 3
+    jr menu_config_nav_focus
+menu_config_nav_action:
     cp ROW_ACTION
     jr nz, menu_config_nav_paint
     ld a, (_setup_config_dirty)
     xor 1
+    inc a
+menu_config_nav_focus:
     ld (_setup_action_focus), a
 menu_config_nav_paint:
-    ld a, (menu_config_nav_scratch)
+    pop af
+    push af
     call menu_config_nav_mark_row
-    ld a, (menu_config_nav_scratch)
+    pop af
     cp ROW_BOARD
     jr nz, menu_config_nav_mark_next
     ld a, (_setup_game_focus)
@@ -475,24 +482,25 @@ IFDEF NETCHESSZX_SPECTRANEXT
     ld a, 1                 ; NOTICE_SELECT
 menu_config_nav_notice:
     ld (CTX_NOTICE), a
-menu_config_nav_done:
 ENDIF
+menu_config_nav_done:
     ld l, 1
     ret
 
 menu_config_nav_mark_row:
     push af
-    call menu_config_nav_row_bit
-    ld hl, (CTX_FORCE_LO)
-    ld a, l
+    call setup_row_bit_bc
+    ld hl, CTX_FORCE_LO
+    ld a, (hl)
     or c
-    ld l, a
-    ld a, h
+    ld (hl), a
+    inc hl
+    ld a, (hl)
     or b
-    ld h, a
-    ld (CTX_FORCE_LO), hl
+    ld (hl), a
     pop af
-    ld d, FLAG_TIME_UI
+    ; TIME's row also carries REVIEW's options, which this overlay paints.
+    ld d, FLAG_TIME_UI | FLAG_PAINT
     cp ROW_TIME
     jr z, menu_config_nav_mark_flag
     ld d, FLAG_ACTION_UI
@@ -505,321 +513,26 @@ menu_config_nav_mark_flag:
     ld (CTX_FLAGS), a
     ret
 
-; A = 0 previous / 1 next. Same screen order as SETUP's su_order_step.
-menu_config_nav_step_row:
-    ld d, a
-    ld a, (_setup_cursor)
-menu_config_nav_step_loop:
-    call menu_config_nav_order_step
-    jr c, menu_config_nav_step_restore
-    call menu_config_nav_visible
-    ld a, e
-    ret nz
-    jr menu_config_nav_step_loop
-menu_config_nav_step_restore:
-    ld a, (_setup_cursor)
-    ret
-
-; A = row, D = 0 previous / 1 next. NAME sits between TIME and COLOR.
-menu_config_nav_order_step:
-    dec d
-    inc d
-    jr z, menu_config_nav_order_prev
-    cp ROW_TIME
-    jr z, menu_config_nav_order_name
-    cp ROW_NAME
-    jr z, menu_config_nav_order_color
-    inc a
-    cp ROW_ACTION + 1
-    ccf
-    ret
-menu_config_nav_order_prev:
-    cp ROW_COLOR
-    jr z, menu_config_nav_order_name
-    cp ROW_NAME
-    jr z, menu_config_nav_order_time
-    sub 1
-    ret
-; Reached only through an equal CP, so CF is already clear.
-menu_config_nav_order_name:
-    ld a, ROW_NAME
-    ret
-menu_config_nav_order_color:
-    ld a, ROW_COLOR
-    ret
-menu_config_nav_order_time:
-    ld a, ROW_TIME
-    ret
-
-menu_config_nav_visible:
-    ld e, a
-IFDEF NETCHESSZX_SPECTRANEXT
-    ; Same rule as SETUP's su_visible_a: MATCH's endpoint takes no focus.
-    sub ROW_LINK2
-    cp 2
-    jr nc, menu_config_nav_not_match
-    ld a, (_setup_choice + 1)
-    or a
-    jr nz, menu_config_nav_not_match
-    ld a, (LINK_MATCH)
-    or a
-    jr nz, menu_config_nav_false
-menu_config_nav_not_match:
-    ld a, e
+IFDEF NETCHESSZX_CLASSIC_BOOT
+EXTERN setup_row_step, setup_row_shown, setup_row_bit_bc, setup_row_mask_has_bc
+ELSE
+INCLUDE "asm/app/setup_rows.inc"
 ENDIF
-    cp ROW_LINK2
-    jr nz, menu_config_nav_check_port
-    ld a, (_setup_choice + 1)
-    or a
-    jr nz, menu_config_nav_bit_restore
-    ld a, (_setup_choice)
-    or a
-    jr z, menu_config_nav_false
-menu_config_nav_bit_restore:
-    ld a, e
-menu_config_nav_check_port:
-    cp 3
-    jr nz, menu_config_nav_bit
-    ld a, (_setup_choice + 1)
-    or a
-    jr nz, menu_config_nav_false
-    ld a, e
-menu_config_nav_bit:
-    call menu_config_nav_row_bit
-    ld hl, (_setup_visible_mask)
-    ld a, l
-    and c
-    ret nz
-    ld a, h
-    and b
-    ret
-menu_config_nav_false:
-    xor a
-    ret
-
-menu_config_nav_row_bit:
-    ld bc, 1
-    or a
-    ret z
-menu_config_nav_row_bit_loop:
-    sla c
-    rl b
-    dec a
-    jr nz, menu_config_nav_row_bit_loop
-    ret
-
-_menu_config_edit_line_ovl_entry:
-    ld l, 0
-    ret
-
-menu_config_setup_screen_row:
-    cp ROW_ACTION
-    jr z, menu_config_setup_screen_row_action
-    cp ROW_TIME
-    jr z, menu_config_setup_screen_row_time
-    cp 3
-    jr nz, menu_config_setup_screen_row_normal
-    dec a
-menu_config_setup_screen_row_normal:
-    cp ROW_COLOR
-    jr c, menu_config_setup_screen_row_base
-    add a, NETCHESSZX_SETUP_GAME_ROW_OFFSET
-menu_config_setup_screen_row_base:
-    add a, NETCHESSZX_SETUP_SCREEN_ROW_BASE
-    ret
-menu_config_setup_screen_row_time:
-    ld a, NETCHESSZX_SETUP_SCREEN_ROW_TIME
-    ret
-menu_config_setup_screen_row_action:
-    ld a, NETCHESSZX_SETUP_SCREEN_ROW_ACTION
-    ret
-
-menu_config_paint_binary_attrs:
-    ld hl, menu_config_binary_attrs
-    ld a, 1
-menu_config_paint_binary_loop:
-    ld (menu_config_binary_bit), a
-    ld a, (hl)
-    or a
-    ret z
-    ld (menu_config_binary_mask), a
-    inc hl
-    ld a, (hl)
-    ld c, a
-    and 0x3f
-    ld (menu_config_binary_row), a
-    ld a, c
-    ld (menu_config_binary_invert), a
-    inc hl
-    push hl
-    bit 7, c
-    jr nz, menu_config_paint_binary_high
-    ld a, (menu_config_paint_mask)
-    ld b, a
-    ld a, (menu_config_visible_l)
-    jr menu_config_paint_binary_active
-menu_config_paint_binary_high:
-    ld a, (menu_config_paint_mask + 1)
-    ld b, a
-    ld a, (menu_config_visible_h)
-menu_config_paint_binary_active:
-    and b
-    ld b, a
-    ld a, (menu_config_binary_mask)
-    and b
-    jr z, menu_config_paint_binary_skip
-    call menu_config_prepare_binary
-    ld a, (menu_config_binary_row)
-    call menu_config_setup_screen_row
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld de, NETCHESSZX_SETUP_ATTR_BASE
-    add hl, de
-    ex (sp), hl
-    ld b, (hl)
-    inc hl
-    ex (sp), hl
-    call menu_config_header_span
-    ; CONNECTION SETUP values start on an odd 4-pixel column after the
-    ; 4-pixel shift, so the first option cell is immediately after a
-    ; 3-cell label. GAME SETUP still uses a 4-cell label and lands here
-    ; without a skip.
-menu_config_paint_binary_left:
-    ex (sp), hl
-    ld b, (hl)
-    inc hl
-    ld c, b
-    ex (sp), hl
-    call menu_config_paint_left_binary
-    ld a, NETCHESSZX_SETUP_BINARY_GAP_CELLS
-    sub c
-menu_config_paint_binary_gap:
-    inc hl
-    dec a
-    jr nz, menu_config_paint_binary_gap
-    ex (sp), hl
-    ld b, (hl)
-    inc hl
-    ex (sp), hl
-    call menu_config_paint_right_binary
-    pop hl
-    jr menu_config_paint_binary_next
-menu_config_paint_binary_skip:
-    pop hl
-    inc hl
-    inc hl
-    inc hl
-menu_config_paint_binary_next:
-    ld a, (menu_config_binary_bit)
-    add a, a
-    jr menu_config_paint_binary_loop
-
-menu_config_prepare_binary:
-    ld a, (menu_config_binary_bit)
-    ld b, a
-    ld a, (menu_config_values)
-    and b
-    ld c, a
-    ld a, (menu_config_focus_bits)
-    and b
-    ld e, a
-    ld a, (menu_config_binary_invert)
-    bit 6, a
-    jr z, menu_config_prepare_binary_no_invert
-    ld a, c
-    xor b
-    ld c, a
-    ld a, e
-    xor b
-    ld e, a
-menu_config_prepare_binary_no_invert:
-    ld a, c
-    ld (menu_config_value_flag), a
-    ld a, e
-    ld (menu_config_focus_value), a
-    ld a, (menu_config_binary_invert)
-    bit 7, a
-    ld a, (menu_config_defined_l)
-    jr z, menu_config_prepare_binary_defined
-    ld a, (menu_config_defined_h)
-menu_config_prepare_binary_defined:
-    ld c, a
-    ld a, (menu_config_binary_mask)
-    and c
-    ld (menu_config_defined_flag), a
-    ld a, (menu_config_cursor)
-    ld c, a
-    ld a, (menu_config_binary_row)
-    cp c
-    ld a, 0
-    jr nz, menu_config_prepare_binary_row_done
-    inc a
-menu_config_prepare_binary_row_done:
-    ld (menu_config_row_focus), a
-    ret
 
 menu_config_header_span:
     ld a, NETCHESSZX_ATTR_SETUP_HEADER
     jp menu_config_attr_span
 
-menu_config_paint_left_binary:
-    ld a, b
-    ld (menu_config_option_width), a
-    ld d, 0
-    ld a, (menu_config_defined_flag)
-    or a
-    jr z, menu_config_left_selected_done
-    ld a, (menu_config_value_flag)
-    or a
-    jr nz, menu_config_left_selected_done
-    inc d
-menu_config_left_selected_done:
-    ld e, 0
-    ld a, (menu_config_row_focus)
-    or a
-    jr z, menu_config_left_focused_done
-    ld a, (menu_config_focus_value)
-    or a
-    jr nz, menu_config_left_focused_done
-    inc e
-menu_config_left_focused_done:
-    ld a, (menu_config_option_width)
-    ld b, a
-    jp menu_config_option_span
-
-menu_config_paint_right_binary:
-    ld a, b
-    ld (menu_config_option_width), a
-    ld d, 0
-    ld a, (menu_config_defined_flag)
-    or a
-    jr z, menu_config_right_selected_done
-    ld a, (menu_config_value_flag)
-    or a
-    jr z, menu_config_right_selected_done
-    inc d
-menu_config_right_selected_done:
-    ld e, 0
-    ld a, (menu_config_row_focus)
-    or a
-    jr z, menu_config_right_focused_done
-    ld a, (menu_config_focus_value)
-    or a
-    jr z, menu_config_right_focused_done
-    inc e
-menu_config_right_focused_done:
-    ld a, (menu_config_option_width)
-    ld b, a
-    jp menu_config_option_span
-
 ; A = defined bit, C = setup row. D=1 if defined and not being edited.
-; B (span width) is preserved; E is scratch.
+; B (span width) and HL are preserved; E is scratch.
+menu_config_text_selected_hi:
+    push hl
+    ld hl, _setup_defined_mask + 1
+    jr menu_config_text_selected_go
 menu_config_text_selected:
+    push hl
+    ld hl, _setup_defined_mask
+menu_config_text_selected_go:
     ld e, a
     ld d, 0
     ld a, (_setup_room_editing)
@@ -827,16 +540,18 @@ menu_config_text_selected:
     jr z, menu_config_text_selected_def
     ld a, (_setup_edit_row)
     cp c
-    ret z
+    jr z, menu_config_text_selected_done
 menu_config_text_selected_def:
-    ld a, (menu_config_defined_l)
+    ld a, (hl)
     and e
-    ret z
+    jr z, menu_config_text_selected_done
     inc d
+menu_config_text_selected_done:
+    pop hl
     ret
 
 menu_config_paint_room_attrs:
-    ld a, (menu_config_visible_l)
+    ld a, (_setup_visible_mask)
     bit 2, a
     ret z
     ld hl, NETCHESSZX_SETUP_ROOM_LABEL_ATTR
@@ -845,8 +560,8 @@ menu_config_paint_room_attrs:
     ld b, NETCHESSZX_SETUP_ROOM_HEADER_WIDTH
     call menu_config_header_span
     pop hl
-    ld a, (menu_config_values)
-    bit 1, a
+    ld a, (_setup_choice + 1)
+    or a
     jr nz, menu_config_room_mqtt
 IFDEF NETCHESSZX_SPECTRANEXT
     ld a, (LINK_MATCH)
@@ -855,7 +570,7 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ENDIF
     ; DIRECT keeps IP and PORT as independent controls. The 4-pixel shift
     ; puts ':' and PORT[0] in one ULA cell, so PORT's span owns that cell
-    ; and ':' inherits PORT's colour. IP never paints into 0x593d.
+    ; and ':' inherits PORT's colour. IP never paints into PORT's cell.
     ; Repaint the whole IP field unfocused first: swapping seats changes
     ; the source between _last_ip and the peer host, and a shorter value
     ; would leave the previous one's attributes standing to its right.
@@ -869,124 +584,45 @@ ENDIF
     pop hl
     call menu_config_direct_ip_width
     ld b, a
-    jr menu_config_room_width_done
+    jr menu_config_room_focus
 menu_config_room_mqtt:
     ld b, NETCHESSZX_SETUP_MQTT_ROOM_ATTRS
-menu_config_room_width_done:
     ld a, 4
     ld c, 2
     call menu_config_text_selected
+menu_config_room_focus:
     call menu_config_focus_box
     jp menu_config_option_span
 
 IFDEF NETCHESSZX_SPECTRANEXT
-; MATCH's fixed "SELECT HOST"/"SPECTRANEXT LOBBY" answer takes no focus. Its span runs to
-; the row end so it also recolours the PORT cells DIRECT left behind.
+; MATCH's CODE row: CREATE's OFF/ON slot and JOIN's typed code share the
+; three cells DIRECT's IP starts in; the three after them hold CREATE's
+; lobby code (or its wait dots) in the read-only cyan of the other fixed
+; values (blank for OFF and JOIN). The row end is left alone: DIRECT's
+; PORT cells differ in ink only, invisible once blank.
 menu_config_room_match:
     ld a, 4
     ld c, 2
     call menu_config_text_selected
-    ld e, 0
-    ld b, 32 - (NETCHESSZX_SETUP_ROOM_VALUE_ATTR & 0x1f)
+    call menu_config_focus_box
+    ld b, 3
+    call menu_config_option_span
+    ld de, 0x0100
+    ld b, 3
     jp menu_config_option_span
 
-; LINK in screen order MQTT, DIRECT, MATCH. Options are painted right to
-; left: each focus marker shares its attribute cell with the previous
-; option's last cell, and that option's span must win the letter colour.
-menu_config_paint_link3:
-    ld a, (menu_config_visible_l)
-    bit 1, a
-    ret z
-    ld hl, NETCHESSZX_SETUP_ATTR_BASE + NETCHESSZX_SETUP_SCREEN_ROW_LINK * 32
-    ld b, NETCHESSZX_SETUP_LINK_LABEL_WIDTH
-    call menu_config_header_span
-    ; C = selected option (0xff while LINK is unanswered).
-    ld c, 0xff
-    ld a, (menu_config_defined_l)
-    bit 1, a
-    jr z, menu_config_link3_focus
-    ld a, (_setup_choice + 1)
-    or a
-    ld c, LINK_FOCUS_MQTT
-    jr nz, menu_config_link3_focus
-    ld a, (LINK_MATCH)
-    add a, LINK_FOCUS_DIRECT
-    ld c, a
-menu_config_link3_focus:
-    ; B = focused option (0xff unless the cursor is on LINK).
-    ld b, 0xff
-    ld a, (menu_config_cursor)
-    cp ROW_LINK1
-    jr nz, menu_config_link3_paint
-    ld a, (LINK_FOCUS)
-    ld b, a
-menu_config_link3_paint:
-    ; Start at MATCH, or at DIRECT when the firmware has no matchmaking.
-    ld a, (LINK_MATCH_OK)
-    inc a
-menu_config_link3_option:
-    push af
-    push bc
-    ; D = selected, E = focused for option A.
-    ld d, 0
-    cp c
-    jr nz, menu_config_link3_not_selected
-    inc d
-menu_config_link3_not_selected:
-    ld e, 0
-    cp b
-    jr nz, menu_config_link3_not_focused
-    inc e
-menu_config_link3_not_focused:
-    ld hl, menu_config_link3_cells
-    add a, a
-    add a, l
-    ld l, a
-    jr nc, menu_config_link3_cell
-    inc h
-menu_config_link3_cell:
-    ld a, (hl)
-    inc hl
-    ld b, (hl)
-    ld l, a
-    ld h, (NETCHESSZX_SETUP_ATTR_BASE + NETCHESSZX_SETUP_SCREEN_ROW_LINK * 32) / 256
-    call menu_config_option_span
-    pop bc
-    pop af
-    sub 1
-    jr nc, menu_config_link3_option
-    ret
-
-; Attribute cell (low byte) and width of MQTT, DIRECT and MATCH.
-menu_config_link3_cells:
-    DEFB (NETCHESSZX_SETUP_ATTR_BASE + NETCHESSZX_SETUP_SCREEN_ROW_LINK * 32 + 3) & 0xff, 3
-    DEFB (NETCHESSZX_SETUP_ATTR_BASE + NETCHESSZX_SETUP_SCREEN_ROW_LINK * 32 + 6) & 0xff, 4
-    DEFB (NETCHESSZX_SETUP_ATTR_BASE + NETCHESSZX_SETUP_SCREEN_ROW_LINK * 32 + 10) & 0xff, 3
 ENDIF
 
 menu_config_direct_ip_width:
-    ld de, _last_ip
+    push hl
+    ld hl, _last_ip
     ld a, (_setup_choice)
     or a
     jr z, menu_config_direct_ip_count
-    ld de, _netchesszx_direct_host
+    ld hl, _netchesszx_direct_host
 menu_config_direct_ip_count:
-    ld b, 0
-menu_config_direct_ip_count_loop:
-    ld a, (de)
-    or a
-    jr z, menu_config_direct_ip_width_ready
-    inc de
-    inc b
-    jr menu_config_direct_ip_count_loop
-menu_config_direct_ip_width_ready:
-    ld a, b
-    or a
-    jr nz, menu_config_direct_ip_nonempty
-    inc a
-menu_config_direct_ip_nonempty:
-    add a, 2
-    srl a
+    call menu_config_text_width
+    pop hl
     cp NETCHESSZX_SETUP_DIRECT_IP_MAX_ATTRS + 1
     ret c
     ld a, NETCHESSZX_SETUP_DIRECT_IP_MAX_ATTRS
@@ -994,31 +630,26 @@ menu_config_direct_ip_nonempty:
 
 ; NAME label, then its value span sized to the name like the DIRECT IP.
 menu_config_paint_name_attrs:
-    ld a, (menu_config_visible_h)
+    ld a, (_setup_visible_mask + 1)
     bit 3, a
     ret z
     ld hl, NETCHESSZX_SETUP_NAME_LABEL_ATTR
     ld b, NETCHESSZX_SETUP_NAME_HEADER_WIDTH
     call menu_config_header_span
+    ld a, 8
     ld c, ROW_NAME
-    ld d, 0
-    ld a, (menu_config_defined_h)
-    bit 3, a
-    jr z, menu_config_name_selected_done
-    ld a, (_setup_room_editing)
-    or a
-    jr z, menu_config_name_selected
-    ld a, (_setup_edit_row)
-    cp c
-    jr z, menu_config_name_selected_done
-menu_config_name_selected:
-    inc d
-menu_config_name_selected_done:
+    call menu_config_text_selected_hi
     call menu_config_focus_box
     ; Cells = (length + 2) / 2: the name starts on a cell's right nibble,
     ; and an empty name still owns the one cell of its cursor.
     push hl
     ld hl, PLAYER_NAME
+    call menu_config_text_width
+    pop hl
+    jp menu_config_option_span
+
+; HL = text. Its shifted value occupies (length + 2) / 2 cells, at least 1.
+menu_config_text_width:
     ld b, 2
     xor a
 menu_config_name_length:
@@ -1028,24 +659,27 @@ menu_config_name_length:
     inc b
     jr menu_config_name_length
 menu_config_name_length_done:
-    pop hl
     srl b
-    jp menu_config_option_span
+    ld a, b
+    ret
 
 menu_config_paint_mqtt_attrs:
-    ld a, (menu_config_visible_l)
+    ld a, (_setup_visible_mask)
     bit 2, a
     ret z
     ld a, (_setup_choice + 1)
     or a
     jr z, menu_config_port_attrs
-    ; HIVEMQ starts with JOIN at attr 26 after the 4-pixel value shift.
+    ; The broker starts at attr 26 after the 4-pixel value shift: ROOM's
+    ; second control, as PORT is IP's.
     ld hl, NETCHESSZX_SETUP_MQTT_JOIN_ATTR
     ld b, NETCHESSZX_SETUP_MQTT_JOIN_ATTRS
-    ld a, NETCHESSZX_ATTR_SETUP_SELECTED
-    jp menu_config_attr_span
+    ld a, 8
+    ld c, 3
+    call menu_config_text_selected
+    jp menu_config_room_focus
 menu_config_port_attrs:
-    ld a, (menu_config_visible_l)
+    ld a, (_setup_visible_mask)
     bit 3, a
     ret z
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1092,247 +726,42 @@ menu_config_focus_box:
     cp c
     ret z
 menu_config_focus_box_cursor:
-    ld a, (menu_config_cursor)
+    ld a, (_setup_cursor)
     cp c
     ret nz
     inc e
     ret
 
 menu_config_paint_board_attrs:
-    ld a, (menu_config_visible_l)
+    ld a, (_setup_visible_mask)
     bit 7, a
     ret z
     ld hl, NETCHESSZX_SETUP_BOARD_ATTR
     ld b, NETCHESSZX_SETUP_BOARD_HEADER_WIDTH
     call menu_config_header_span
-    ld a, (menu_config_cursor)
+    ld a, (_setup_cursor)
     cp ROW_BOARD
     jr nz, menu_config_board_not_cursor
-    ld a, (menu_config_board_theme)
+    ld a, (_setup_focus_board_theme)
     ld l, a
     jr menu_config_board_swatches_go
 menu_config_board_not_cursor:
-    ld a, (menu_config_defined_l)
+    ld a, (_setup_defined_mask)
     bit 7, a
     jr z, menu_config_board_not_defined
-    ld a, (menu_config_board_theme)
+    ld a, (_setup_focus_board_theme)
     add a, 5
     ld l, a
     jr menu_config_board_swatches_go
 menu_config_board_not_defined:
     ld l, 0xff
 menu_config_board_swatches_go:
-    jp menu_config_board_swatches
-
-menu_config_paint_set_attrs:
-    ld a, (menu_config_visible_h)
-    bit 0, a
-    ret z
-    ld hl, NETCHESSZX_SETUP_SET_ATTR
-    ld b, NETCHESSZX_SETUP_SET_HEADER_WIDTH
-    call menu_config_header_span
-    ld a, (menu_config_defined_h)
-    bit 0, a
-    jr nz, menu_config_set_selected_ready
-    ld a, 0xff
-    jr menu_config_set_selected_store
-menu_config_set_selected_ready:
-    ld a, (_setup_choice + 5)
-menu_config_set_selected_store:
-    ld (menu_config_piece_selected), a
-    ld a, (menu_config_cursor)
-    cp ROW_SET
-    jr nz, menu_config_set_not_cursor
-    ld a, (menu_config_piece_set)
-    ld l, a
-    jr menu_config_set_options
-menu_config_set_not_cursor:
-    ld l, 0xff
-menu_config_set_options:
-    jp _menu_config_piece_set_options_asm
-
-menu_config_option_span:
-    call menu_config_option_marker
-    ld a, e
-    or a
-    jr z, menu_config_option_not_focused
-    ; Ink-only focus: ULA cells are 8 pixels and the font is 4, so a paper
-    ; box always spills into the neighbouring glyph. Bright ink on black
-    ; paper leaves padding spaces invisible.
-    ld a, d
-    or a
-    ld a, NETCHESSZX_ATTR_SETUP_FOCUS
-    jr z, menu_config_attr_span
-    dec a
-    jr menu_config_attr_span
-menu_config_option_not_focused:
-    ld a, d
-    or a
-    ld a, NETCHESSZX_ATTR_SETUP_SELECTED
-    jr nz, menu_config_attr_span
-    ld a, NETCHESSZX_ATTR_TEXT
-menu_config_attr_span:
-    ld (hl), a
-    inc hl
-    djnz menu_config_attr_span
-    ret
-
-; HL = first option attribute cell. E != 0 only for the focused option.
-menu_config_option_marker:
-    push bc
-    push de
-    push hl
-    ld b, 0
-    ld a, e
-    or a
-    jr z, menu_config_marker_focus_ready
-    inc b
-menu_config_marker_focus_ready:
-    ld a, h
-    sub 0x58
-    add a, a
-    add a, a
-    add a, a
-    ld d, a
-    ld a, l
-    and 0xe0
-    rlca
-    rlca
-    rlca
-    or d
-    ld d, a
-    ld a, l
-    and 0x1f
-    add a, a
-    ld e, a
-    ld a, d
-    cp NETCHESSZX_SETUP_SHIFT_FIRST_ROW
-    jr c, menu_config_marker_col
-    cp NETCHESSZX_SETUP_SHIFT_LIMIT_ROW
-    jr nc, menu_config_marker_col
-    dec e
-menu_config_marker_col:
-    ld a, b
-    or a
-    ld c, NETCHESSZX_ATTR_SETUP_HEADER
-    jr z, menu_config_marker_attr_ready
-    ld c, NETCHESSZX_ATTR_SETUP_FOCUS
-menu_config_marker_attr_ready:
-    ld a, d
-    cp NETCHESSZX_SETUP_SHIFT_FIRST_ROW
-    jr c, menu_config_marker_attr_store
-    cp NETCHESSZX_SETUP_SHIFT_LIMIT_ROW
-    jr nc, menu_config_marker_attr_store
-    dec hl
-menu_config_marker_attr_store:
-    ld (hl), c
-
-    ld a, e
-    srl a
-    ld c, a
-    ld a, d
-    and 0x18
-    add a, 0x40
-    ld h, a
-    ld a, d
-    and 0x07
-    rrca
-    rrca
-    rrca
-    add a, c
-    ld l, a
-    bit 0, e
-    ld de, menu_config_marker_left
-    jr z, menu_config_marker_pixels
-    ld de, menu_config_marker_right
-menu_config_marker_pixels:
-    inc h
-    ld c, NETCHESSZX_SETUP_MARKER_SCANLINES
-menu_config_marker_scan:
-    ld a, (de)
-    cpl
-    and (hl)
-    ld (hl), a
-    ld a, b
-    or a
-    jr z, menu_config_marker_next
-    ld a, (de)
-    or (hl)
-    ld (hl), a
-menu_config_marker_next:
-    inc de
-    inc h
-    dec c
-    jr nz, menu_config_marker_scan
-    pop hl
-    pop de
-    pop bc
-    ret
-
-; 4x8 glyph; the cell supplies blank top and bottom scanlines.
-menu_config_marker_left:
-    DEFB 0x00, 0x40, 0x20, 0x20, 0x40, 0x00
-menu_config_marker_right:
-    DEFB 0x00, 0x04, 0x02, 0x02, 0x04, 0x00
-
-_menu_config_validate_ip_ovl_entry:
-    ld l, 0
-    ret
-
-_menu_config_piece_set_options_asm:
-    ld c, l
-    ld b, 0
-    ld hl, NETCHESSZX_SETUP_SET_OPTION0_ATTR
-    ld d, NETCHESSZX_SETUP_SET_OPTION_WIDTH
-    call menu_config_piece_set_option_span
-    ld b, 1
-    ld hl, NETCHESSZX_SETUP_SET_OPTION1_ATTR
-    ld d, NETCHESSZX_SETUP_SET_OPTION_WIDTH
-    call menu_config_piece_set_option_span
-    ld b, 2
-    ld hl, NETCHESSZX_SETUP_SET_OPTION2_ATTR
-    ld d, NETCHESSZX_SETUP_SET_OPTION_WIDTH
-menu_config_piece_set_option_span:
-    ld e, 0
-    ld a, c
-    cp b
-    jr nz, menu_config_piece_set_marker
-    inc e
-menu_config_piece_set_marker:
-    call menu_config_option_marker
-    call menu_config_piece_set_option_attr
-menu_config_piece_set_option_store:
-    ld (hl), a
-    inc hl
-    dec d
-    jr nz, menu_config_piece_set_option_store
-    ret
-
-menu_config_piece_set_option_attr:
-    ld a, c
-    cp b
-    ld a, (menu_config_piece_selected)
-    jr z, menu_config_piece_set_option_focus
-    cp b
-    jr z, menu_config_piece_set_option_selected
-    ld a, NETCHESSZX_ATTR_TEXT
-    ret
-menu_config_piece_set_option_focus:
-    cp b
-    ld a, NETCHESSZX_ATTR_SETUP_FOCUS
-    ret nz
-    dec a
-    ret
-menu_config_piece_set_option_selected:
-    ld a, NETCHESSZX_ATTR_SETUP_SELECTED
-    ret
-
 ; Swatches read the per-platform theme attrs straight from the resident DAT.
 ; Next replaces only wood with its dedicated ULA+ group-3 colour pair.
 IFDEF NETCHESSZX_NEXT_BANKING
-menu_config_dat_light_attrs EQU 0x3500 + 786
+menu_config_dat_light_attrs EQU 0x3500 + 771
 ELSE
-menu_config_dat_light_attrs EQU 0x6001 + 786
+menu_config_dat_light_attrs EQU 0x6001 + 737
 ENDIF
 
 menu_config_board_swatches:
@@ -1403,87 +832,938 @@ menu_config_board_swatch_bar:
     ld (de), a
     ret
 
-menu_config_line_game:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_GAME, "GAME  CREATE    JOIN", 0
-menu_config_line_link:
-IFDEF NETCHESSZX_SPECTRANEXT
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_LINK, "LINK  MQTT  DIRECT  MATCH", 0
-menu_config_line_link2:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_LINK, "LINK  MQTT  DIRECT", 0
-ELSE
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_LINK, "LINK  MQTT      DIRECT", 0
+
+menu_config_option_span:
+    call menu_config_option_marker
+menu_config_option_ink:
+    ld a, e
+    or a
+    jr z, menu_config_option_not_focused
+    ; Ink-only focus: ULA cells are 8 pixels and the font is 4, so a paper
+    ; box always spills into the neighbouring glyph. Bright ink on black
+    ; paper leaves padding spaces invisible.
+    ld a, d
+    or a
+    ld a, NETCHESSZX_ATTR_SETUP_FOCUS
+    jr z, menu_config_attr_span
+    dec a
+    jr menu_config_attr_span
+menu_config_option_not_focused:
+    ld a, d
+    or a
+    ld a, NETCHESSZX_ATTR_SETUP_SELECTED
+    jr nz, menu_config_attr_span
+    ld a, NETCHESSZX_ATTR_TEXT
+menu_config_attr_span:
+    ld (hl), a
+    inc hl
+    djnz menu_config_attr_span
+    ret
+
+; HL = first option attribute cell. E != 0 only for the focused option.
+; Rows SHIFT_FIRST..SHIFT_LIMIT-1 print 4 pixels left: there the marker is
+; the previous cell's right nibble, and that cell takes its colour. Keeps
+; BC, DE, HL.
+menu_config_option_marker:
+    push bc
+    push de
+    push hl
+    ; C = 0xff for the focused option, else 0.
+    ld a, e
+    neg
+    sbc a, a
+    ld c, a
+    push hl
+    ld de, -(0x5800 + NETCHESSZX_SETUP_SHIFT_FIRST_ROW * 32)
+    add hl, de
+    ld de, (NETCHESSZX_SETUP_SHIFT_LIMIT_ROW - NETCHESSZX_SETUP_SHIFT_FIRST_ROW) * 32
+    or a
+    sbc hl, de
+    pop hl
+    ld de, menu_config_marker_left
+    jr nc, menu_config_marker_cell
+    dec hl
+    ld de, menu_config_marker_right
+menu_config_marker_cell:
+    ld a, c
+    and NETCHESSZX_ATTR_SETUP_HEADER ^ NETCHESSZX_ATTR_SETUP_FOCUS
+    xor NETCHESSZX_ATTR_SETUP_HEADER
+    ld (hl), a
+    ; The cell's pixels share its attribute's L; H = 0x40 | (row & 0x18).
+    ; The glyph starts on scanline 2.
+    ld a, h
+    and 3
+    rlca
+    rlca
+    rlca
+    or 0x42
+    ld h, a
+    ex de, hl
+    ld b, menu_config_marker_right - menu_config_marker_left
+menu_config_marker_scan:
+    ; Focused: screen | glyph. Otherwise: screen & ~glyph.
+    ld a, (de)
+    xor c
+    and (hl)
+    ex de, hl
+    xor (hl)
+    ld (hl), a
+    ex de, hl
+    inc hl
+    inc d
+    djnz menu_config_marker_scan
+    pop hl
+    pop de
+    pop bc
+    ret
+
+; Classic keeps the data RENDER and PAINT read (to mc_cold_end) in the
+; MOVE_LOG/CHAT_LOG arena: Setup never shows the logs, and the arena is
+; zeroed on every Setup entry and after every study (spectrum_gui_reset_logs).
+; The block is linked at the arena and shipped in the DAT and the 128K cache.
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION mc_cold
+ORG classic_menu_cold_arena
+mc_cold_start:
 ENDIF
-menu_config_line_color:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_COLOR, "COLOR  WHITE     BLACK", 0
-menu_config_line_notation:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_NOTATION, "NOTAT  COORD     SAN", 0
+; A 4x4 glyph on scanlines 2-5: the cell's other scanlines stay blank.
+menu_config_marker_left:
+    DEFB 0x40, 0x20, 0x20, 0x40
+menu_config_marker_right:
+    DEFB 0x04, 0x02, 0x02, 0x04
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION code_user
+ENDIF
+
+; RUN, VALIDATE_IP and EDIT_LINE have no caller; their slots stay.
+_menu_config_run_ovl_entry:
+_menu_config_validate_ip_ovl_entry:
+_menu_config_edit_line_ovl_entry:
+    ld l, 0
+    ret
+
+; EVERY's label and value under REVIEW, in the endpoint backup (free while
+; REVIEW hides the endpoints): "EVERY", then "n SEC" (1-99), or both
+; empty while AUTO is off. Its digits are the field while typed.
+mc_review_every:
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    ret z
+    ld a, (_setup_room_editing)
+    or a
+    ret nz
+    ld de, _setup_edit_backup
+    ld a, (_netchesszx_review_flags)
+    and REVIEW_AUTO
+    jr z, mc_every_off
+    ld hl, mc_every_label
+    ld bc, 6
+    ldir
+    ld a, (_netchesszx_review_every_x)
+    xor REVIEW_EVERY_BIAS
+    ld l, a
+    ld h, b
+    push hl
+    push de
+    call _spectrum_append_u16
+    ex de, hl
+    ld hl, mc_every_unit
+    ld bc, 5
+    ldir
+    ret
+mc_every_off:
+    ld (de), a
+    inc de
+    ld (de), a
+    ret
+mc_every_label:
+    DEFB "EVERY", 0
+mc_every_unit:
+    DEFB " SEC", 0
+
+IFDEF NETCHESSZX_CLASSIC_BOOT
+; RENDER and PAINT call this first. A wipe zeroes the block's last byte,
+; which a short read never writes: then copy the block from the 128K cache
+; (the capsule read it with the piece sets) or read it from the DAT. A
+; failed read returns L = 0 from the entry itself: no rows to walk.
+mc_cold_load:
+    ld a, (mc_cold_end - 1)
+    inc a
+    ret z
+    ld de, mc_cold_start
+    ld bc, mc_cold_end - mc_cold_start
+    ld a, (ovl_piece_cache_ready)
+    or a
+    ld hl, classic_menu_cold_dat
+    jr z, mc_cold_sd
+    ld hl, classic_menu_cold_addr
+    ld a, classic_menu_cold_bank
+    ei                      ; overlay entries run under DI; flag 2 HALTs
+    jp ovl_bank_copy
+mc_cold_sd:
+    call ovl_dat_read
+    ret nc
+    pop hl
+    jr _menu_config_run_ovl_entry
+ENDIF
+
+; GAME entered or left REVIEW: only the rows that come and go change. A
+; hidden row's line is cleared unless a shown row shares it: GAME's line
+; reprints without LINK, SET's without HINT. A line that is already blank
+; stays blank; the rows that stay are neither cleared nor reprinted.
+menu_config_render_review:
+    ld de, (_setup_visible_mask)
+    ld hl, (_spectrum_overlay_context)
+    ; GAME's line swaps LINK and LIST; TIME's row its REVIEW options.
+    ld a, l
+    or (1 << ROW_GAME) | (1 << ROW_TIME)
+    ld l, a
+    set 0, h                ; SET's shared line replaces HINT on REVIEW.
+    ld (_spectrum_overlay_context), hl
+    ; The caller includes visibility changes in force. Only removed rows
+    ; clear: the new option/editor line overwrites every replacement.
+    ld a, (_setup_defined_mask + 1)
+    rrca
+    rrca
+    or e
+    cpl
+    and 4
+    ld b, a                 ; Endpoint blank in the new layout.
+    ld a, e
+    cpl
+    and l
+    and 0xfb
+    or b
+    ld e, a
+    ld a, d
+    cpl
+    and h
+    ld d, a
+    ld hl, mc_review_lines
+    ld b, 12
+mcrr_loop:
+    ld a, (hl)
+    inc hl
+    srl d
+    rr e
+    jr nc, mcrr_next
+    or a
+    call nz, mcrr_clear
+mcrr_next:
+    djnz mcrr_loop
+    ; GAME SETUP's header goes with its last row (COLOR..HINTS).
+    ld hl, (_setup_visible_mask)
+    ld a, h
+    and 3
+    ld h, a
+    ld a, l
+    and 0xe0
+    or h
+    jp nz, menu_config_render_force
+    ld a, NETCHESSZX_INFO_SETUP_GAME_HEADER_ROW
+    call mcrr_clear
+    ld a, NETCHESSZX_INFO_SETUP_GAME_HLINE_ROW
+    call mcrr_clear
+    jp menu_config_render_force
+mcrr_clear:
+    push bc
+    push de
+    push hl
+    call menu_config_clear_row
+    pop hl
+    pop de
+    pop bc
+    ret
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION mc_cold
+ENDIF
+; Screen line of each logical row 0-11. 0: the line stays, as GAME's (LINK
+; goes with its reprint), or another row clears it (PORT with IP; HINT with
+; SET, or with SET's reprint). COLOR's line is NOTAT's too: a NOTAT that
+; stays reprints it. NOTAT's bit clears VIEW's and SOUND's line; NOTAT never
+; goes without COLOR, which clears NOTAT's.
+mc_review_lines:
+    DEFB 0, 0, NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, 0
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_TIME, NETCHESSZX_SETUP_SCREEN_ROW_COLOR
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_VIEW, NETCHESSZX_SETUP_SCREEN_ROW_BOARD
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_SET, 0
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ACTION, NETCHESSZX_SETUP_SCREEN_ROW_NAME
+
 menu_config_line_board:
     DEFB NETCHESSZX_SETUP_SCREEN_ROW_BOARD, "BOARD  ", 127, "   ", 127, "   ", 127, "   ", 127, "   ", 127, 0
-menu_config_line_set:
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION code_user
+ENDIF
+
+; ---- Option rows: the label and ONE value, revealed like the taboption.
+; An answered row shows its committed value, an unanswered one the value
+; ENTER/SPACE would commit. ENTER/SPACE on an answered row roll its next
+; value in place. Entries (9 bytes):
+; logical row, screen row, _setup_choice index (0xff: VIEW), label char,
+; value char, value cells, value count, list (label, then the values). An
+; entry with a label char continues the previous entry's line.
+MC_LINE_OLD     EQU OVL_SCRATCH
+MC_LINE_NEW     EQU OVL_SCRATCH + 32
+; mc_field adds column offsets to E only.
+ASSERT (MC_LINE_OLD & 0xff) + 64 < 0x100
+
+menu_config_paint_options:
+    ; ENTER/SPACE: only the cursor's value changes, and it rolls.
+    ld a, (mc_key)
+    or a
+    jr z, mc_po_text
+    ld hl, 0
+    ld (mc_text_mask), hl
+mc_po_text:
+    ; GAME and LINK share a line, as SET and HINT and NOTAT and COLOR do:
+    ; either one repaints both.
+    ld hl, mc_text_mask + 1
+    call mc_pair
+    ld hl, menu_config_paint_mask + 1
+    call mc_pair
+    ; Pass 1: lines. Printing blanks the focus markers pass 2 redraws.
+    xor a
+    ld (MC_LINE_NEW), a
+    ld hl, mc_text_entry
+    call mc_each
+    call mc_flush
+    ld hl, mc_attr_entry
+; HL = routine, called with each visible entry loaded.
+mc_each:
+    ld (mc_each_call), hl
+    ld hl, menu_config_option_rows
+mc_each_loop:
+    ld a, (hl)
+    inc a
+    ret z
+    call mc_load
+    push hl
+    ; LINK (choice bit 6) only outside REVIEW; LIST and the REVIEW options
+    ; (bit 5) only in it.
+    ld a, (_setup_defined_mask + 1)
+    and 1 << REVIEW_CHOSEN
+    add a, 1 << REVIEW_CHOSEN
+    add a, a
+ASSERT (2 << REVIEW_CHOSEN) == MC_REVIEW_ONLY
+ASSERT MC_NOT_REVIEW == MC_REVIEW_ONLY << 1
+    ld hl, mc_choice
+    and (hl)
+    jr nz, mc_each_skip
+    ld hl, (_setup_visible_mask)
+    call mc_in_mask
+mc_each_call EQU $ + 1
+    call nz, 0
+mc_each_skip:
+    pop hl
+    jr mc_each_loop
+
+mc_text_entry:
+    ld hl, (mc_text_mask)
+    call mc_in_mask
+    ret z
+    ld a, (mc_label_col)
+    or a
+    jr nz, mc_text_field
+    call mc_flush
+    ld de, MC_LINE_NEW
+    call mc_blank
+mc_text_field:
+    call mc_shown
+    ld de, MC_LINE_NEW + 1
+; DE = line + 1 (char 0), A = value index. Writes the label, a marker
+; placeholder before the value (blank when printed, the screen when rolled)
+; and the value.
+mc_field:
+    push af
+    push de
+    ld a, (mc_label_col)
+    add a, e
+    ld e, a
+    ld hl, (mc_list)
+    call mc_copy
+    pop de
+    ld a, (mc_mark_col)
+    add a, e
+    ld e, a
+    ld a, 1
+    ld (de), a
+    inc de
+    pop af
+    ld hl, (mc_list)
+    call mc_text_hl
+; Copies HL's text to DE without its NUL; HL ends past the NUL.
+mc_copy:
+    ld a, (hl)
+    inc hl
+    or a
+    ret z
+    ld (de), a
+    inc de
+    jr mc_copy
+
+; HL = list, A = value index. Returns HL = that value's text.
+mc_text_hl:
+    inc a
+    ld b, a
+mc_text_skip:
+    ld a, (hl)
+    inc hl
+    or a
+    jr nz, mc_text_skip
+    djnz mc_text_skip
+    ret
+
+
+; HL = a mask's high byte: SET's bit 0 or HINT's bit 1 sets both; then the
+; low byte's GAME bit 0 or LINK bit 1 alike (GAME's line also holds LINK),
+; and NOTAT's or COLOR's (NOTAT's line holds COLOR; VIEW and SOUND, below,
+; go with NOTAT's bit).
+MC_PAIR_BITS EQU (1 << (ROW_SET - 8)) | (1 << (ROW_HINTS - 8))
+ASSERT MC_PAIR_BITS == ((1 << ROW_GAME) | (1 << ROW_LINK1))
+mc_pair:
+    call mc_pair_byte
+    dec hl
+    ld c, (1 << ROW_COLOR) | (1 << ROW_NOTATION)
+    call mc_pair_c
+mc_pair_byte:
+    ld c, MC_PAIR_BITS
+mc_pair_c:
+    ld a, (hl)
+    and c
+    ret z
+    ld a, (hl)
+    or c
+    ld (hl), a
+    ret
+
+; DE = line: screen row, 27 blanks, NUL. Returns DE = line + 1.
+mc_blank:
+    ld a, (mc_screen_row)
+    ld (de), a
+    inc de
+    push de
+    ld b, 27
+    ld a, ' '
+mc_blank_loop:
+    ld (de), a
+    inc de
+    djnz mc_blank_loop
+    xor a
+    ld (de), a
+    pop de
+    ret
+
+; Prints the pending line, if any.
+mc_flush:
+    ld hl, MC_LINE_NEW
+    ld a, (hl)
+    or a
+    ret z
+    jp _spectrum_info_line
+
+mc_attr_entry:
+    ld hl, (menu_config_paint_mask)
+    call mc_in_mask
+    ret z
+    call mc_attrs
+    call mc_focused
+    ret nz
+    call mc_values
+    ld a, (mc_key)
+    dec a
+    ret nz
+    ; The old value is one step back, wrapping; it rolls up (CF clear).
+    ld a, d
+    or a
+    jr nz, mc_attr_prev
+    ld a, (mc_count)
+mc_attr_prev:
+    dec a
+    ld e, a
+    or a
+; E = old value, D = new value, CF set = roll down. Rolls the value span
+; from old to new over six frames, one scanline per frame.
+mc_roll:
+    push af
+    push de
+    ld de, MC_LINE_NEW
+    call mc_blank
+    ld de, MC_LINE_OLD
+    call mc_blank
+    pop hl
+    push hl
+    ld a, l
+    call mc_field
+    pop af
+    ld de, MC_LINE_NEW + 1
+    call mc_field
+    ; The span starts at the value's first cell: its byte column in VRAM.
+    call mc_attr_cell
+    ld a, h
+    sub 0x58
+    add a, a
+    add a, a
+    add a, a
+    or 0x41
+    ld h, a
+    ld (mcr_dest), hl
+    ld a, (mc_cells)
+    ld (mcr_width), a
+    ; Its text starts at the char on that cell's left nibble.
+    ld a, (mc_mark_col)
+    or 1
+    add a, (MC_LINE_OLD + 1) & 0xff
+    ld l, a
+    ld h, MC_LINE_OLD / 256
+    ld d, h
+    add a, MC_LINE_NEW - MC_LINE_OLD
+    ld e, a
+    pop af
+    ld bc, 0x0101
+    jr nc, mc_roll_go
+    ex de, hl
+    ld bc, 0x05ff
+mc_roll_go:
+    ld (mcr_top), hl
+    ld (mcr_bottom), de
+    ld a, c
+    ld (mcr_step), a
+    ld a, b
+mc_roll_phase:
+    push af
+    call _spectrum_frame_wait
+    pop af
+    push af
+    call mcr_paint
+    call _spectrum_uart_background_pump
+    pop af
+mcr_step EQU $ + 1
+    add a, 0
+    cp 7
+    jr c, mc_roll_phase
+    ret
+
+; A = window start: scanline 1+k shows virtual row A+k of top (0..5) then
+; bottom (6..11).
+mcr_paint:
+    ld c, a
+mcr_dest EQU $ + 1
+    ld de, 0
+mcr_paint_line:
+    ld a, c
+mcr_top EQU $ + 1
+    ld hl, 0
+    cp 6
+    jr c, mcr_paint_row
+    sub 6
+mcr_bottom EQU $ + 1
+    ld hl, 0
+mcr_paint_row:
+IFDEF NETCHESSZX_NEXT_BANKING
+    ld (mcr_glyph_row), a
+ELSE
+    ld (tmp_scan), a
+ENDIF
+    push bc
+    push de
+mcr_width EQU $ + 1
+    ld b, 0
+mcr_paint_byte:
+    call mcr_glyph
+    and 0xf0
+    ld c, a
+    call mcr_glyph
+    and 0x0f
+    or c
+    ld (de), a
+    inc e
+    djnz mcr_paint_byte
+    pop de
+    pop bc
+    inc c
+    inc d
+    ld a, d
+    inc a
+    and 7
+    jr nz, mcr_paint_line
+    ret
+
+; HL = text. Returns A = the font row of (HL) in both nibbles, HL + 1. A
+; character below 32 keeps the screen byte (the focus marker). Keeps BC, DE.
+mcr_glyph:
+    ld a, (hl)
+    inc hl
+IFDEF NETCHESSZX_NEXT_BANKING
+    ; Next: the resident decoder sits in the extension page; decode here.
+    sub 32
+    ret z
+    jr c, mcr_glyph_keep
+    push hl
+    push de
+    ld l, a
+    ld h, 0
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, de
+mcr_glyph_row EQU $ + 1
+    ld a, 0
+    rra
+    ld e, a
+    sbc a, a
+    add hl, de
+    ld de, font_packed
+    add hl, de
+    or a
+    ld a, (hl)
+    jr nz, mcr_glyph_low
+    rrca
+    rrca
+    rrca
+    rrca
+mcr_glyph_low:
+    and 15
+    add a, font_lut & 0xff
+    ld l, a
+    adc a, font_lut / 256
+    sub l
+    ld h, a
+    ld a, (hl)
+ELSE
+    cp 32
+    jr c, mcr_glyph_keep
+    push hl
+    push de
+    call font_scanline
+ENDIF
+    pop de
+    pop hl
+    ret
+mcr_glyph_keep:
+    ld a, (de)
+    ret
+
+; HL = mask. NZ when it holds the loaded row's bit.
+mc_in_mask:
+    ld a, (mc_row)
+    call setup_row_bit_bc
+    jp setup_row_mask_has_bc
+
+; Z when the cursor is on the loaded row; on TIME's row (REVIEW's options
+; only) when _setup_action_focus also picks the entry.
+mc_focused:
+    ld a, (_setup_cursor)
+    ld hl, mc_row
+    cp (hl)
+    ret nz
+    cp ROW_TIME
+    jr z, mc_focused_option
+    cp a
+    ret
+mc_focused_option:
+    ld a, (mc_choice)
+    rrca
+    rrca
+    rrca
+    and 3
+    ld hl, _setup_action_focus
+    cp (hl)
+    ret
+
+; HL = entry. Copies it to mc_row.. and returns HL past it.
+mc_load:
+    ld de, mc_row
+    ld bc, 9
+    ldir
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; MATCH only with matchmaking firmware.
+    ld a, (mc_choice)
+    cp MC_LINK_CHOICE
+    jr nz, mc_load_link_done
+    ld a, (LINK_MATCH_OK)
+    add a, 2
+    ld (mc_count), a
+mc_load_link_done:
+ENDIF
+IFDEF NETCHESSZX_ULA_3D
+    ; SET names follow the confirmed VIEW.
+    ld a, (mc_row)
+    cp ROW_SET
+    ret nz
+    ld a, (_spectrum_next_3d_start_view)
+    or a
+    ret z
+    ld de, mc_list_set_3d
+    ld (mc_list), de
+ENDIF
+    ret
+
+; Returns D = candidate, E = committed, B = 0 if the row is undefined.
+mc_values:
+    ld a, (mc_choice)
+IFDEF NETCHESSZX_SETUP_AUDIO
+    ld hl, _netchesszx_audio_mute
+    cp MC_AUDIO_CHOICE
+    jr z, mc_values_audio
+ENDIF
+IFDEF NETCHESSZX_BOARD_3D
+    ld hl, _spectrum_next_3d_start_view
+    add a, a
+    jr c, mc_values_byte
+    rrca
+ENDIF
+    bit 5, a
+    jr nz, mc_values_review
+    and 7
+    ld c, a
+    ld b, 0
+    ld hl, _setup_focus_choice
+    add hl, bc
+    ld d, (hl)
+    ld hl, _setup_choice
+    add hl, bc
+    ld e, (hl)
+    ld hl, (_setup_defined_mask)
+    call mc_in_mask
+    ld b, a
+    ld a, (mc_row)
+    or a
+    jr nz, mc_values_link
+    ; GAME: REVIEW is value 2 (defined-mask bit 12 chosen, 13 focused).
+    ld a, (_setup_defined_mask + 1)
+    bit 5, a
+    jr z, mc_values_game_chosen
+    ld d, 2
+mc_values_game_chosen:
+    bit 4, a
+    ret z
+    ld e, 2
+    ld b, a
+    ret
+mc_values_link:
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; LINK in screen order MQTT, DIRECT, MATCH; MATCH is DIRECT plus a flag.
+    dec a
+    ret nz
+    ld a, (LINK_FOCUS)
+    ld d, a
+    ld a, e
+    or a
+    ld e, LINK_FOCUS_MQTT
+    ret nz
+    ld a, (LINK_MATCH)
+    add a, LINK_FOCUS_DIRECT
+    ld e, a
+ENDIF
+    ret
+; REVIEW's options (choice MC_REVIEW_ONLY | focus << 3 | shift): the review
+; flags shifted right, two bits for LIST (shift 0), else one; EVERY (shift
+; 7) shows its single text. Always answered.
+mc_values_review:
+    and 7
+    ld b, a
+    ld a, (_netchesszx_review_flags)
+    ld c, 3
+    jr z, mc_values_flags
+    ld c, 1
+mc_values_shift:
+    rrca
+    djnz mc_values_shift
+mc_values_flags:
+    and c
+    ld d, a
+IFDEF MC_VALUE_BYTE
+    jr mc_values_answered
+IFDEF NETCHESSZX_SETUP_AUDIO
+mc_values_audio:
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    ld d, 1
+    jr nz, mc_values_answered
+ENDIF
+mc_values_byte:
+    ld d, (hl)
+mc_values_answered:
+ENDIF
+    ld e, d
+    ld b, 1
+    ret
+
+; A = the value the row shows: focused, the candidate; otherwise the
+; committed value, or the candidate while undefined.
+mc_shown:
+    call mc_values
+    call mc_focused
+    ld a, d
+    ret z
+    inc b
+    dec b
+    ret z
+    ld a, e
+    ret
+
+; Label header, then the value span: marker and ink by option_span.
+mc_attrs:
+    call mc_attr_cell
+    push hl
+    ; HINT's third header cell is its marker cell, painted next.
+    ld a, (mc_label_col)
+    ld b, 3
+    inc a
+    srl a
+    ld hl, (mc_row_attr)
+    add a, l
+    ld l, a
+    call menu_config_header_span
+    call mc_values
+    call mc_focused
+    ld c, 0
+    jr nz, mc_attrs_unfocused
+    inc c
+    ld a, d
+    cp e
+    jr z, mc_attrs_unfocused
+    ld b, 0
+mc_attrs_unfocused:
+    ld d, b
+    ld e, c
+    pop hl
+    ld a, (mc_cells)
+    ld b, a
+    jp menu_config_option_span
+
+; HL = attribute address of the value's first cell; mc_row_attr = the row's.
+mc_attr_cell:
+    ld a, (mc_screen_row)
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld de, NETCHESSZX_SETUP_ATTR_BASE
+    add hl, de
+    ld (mc_row_attr), hl
+    ld a, (mc_mark_col)
+    srl a
+    inc a
+    add a, l
+    ld l, a
+    ret
+
+
+; LINK continues GAME's line (its value ends at the panel's last cell);
+; HINT: the right column, its value under BOARD's last swatch. COLOR and
+; SOUND repeat NOTAT's and VIEW's columns 14 chars over, under LINK's label:
+; GAME SETUP's markers sit on even chars, so COLOR's five letters end in the
+; panel's last cell.
+; LIST takes LINK's slot under REVIEW, whose AUTO/EVERY and NOTES/INFO
+; lines are the endpoint's and TIME's: label chars 0 and 14, values 6 and 20.
+MC_LINK_LABEL_CHAR EQU 14
+MC_RIGHT_LABEL_CHAR EQU 17
+MC_SOUND_LABEL_CHAR EQU MC_LINK_LABEL_CHAR
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION mc_cold
+ENDIF
+menu_config_option_rows:
+    DEFB ROW_GAME, NETCHESSZX_SETUP_SCREEN_ROW_GAME, 0, 0, 5, 4, 3
+    DEFW mc_list_game
+    DEFB ROW_LINK1, NETCHESSZX_SETUP_SCREEN_ROW_GAME, MC_LINK_CHOICE, MC_LINK_LABEL_CHAR, MC_LINK_LABEL_CHAR + 5, 4, 2
+    DEFW mc_list_link
+    DEFB ROW_LINK1, NETCHESSZX_SETUP_SCREEN_ROW_GAME, MC_REVIEW_ONLY, MC_LINK_LABEL_CHAR, MC_LINK_LABEL_CHAR + 5, 3, 3
+    DEFW mc_list_list
+    DEFB ROW_TIME, NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, MC_REVIEW_ONLY | (0 << 3) | 2, 0, 5, 2, 2
+    DEFW mc_list_auto
+    DEFB ROW_TIME, NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, MC_REVIEW_ONLY | (1 << 3) | 7, MC_LINK_LABEL_CHAR, MC_LINK_LABEL_CHAR + 5, 4, 1
+    DEFW _setup_edit_backup
+    DEFB ROW_TIME, NETCHESSZX_SETUP_SCREEN_ROW_TIME, MC_REVIEW_ONLY | (2 << 3) | 4, 0, 5, 2, 2
+    DEFW mc_list_notes
+    DEFB ROW_TIME, NETCHESSZX_SETUP_SCREEN_ROW_TIME, MC_REVIEW_ONLY | (3 << 3) | 5, MC_LINK_LABEL_CHAR, MC_LINK_LABEL_CHAR + 5, 2, 2
+    DEFW mc_list_info
+    ; NOTAT opens COLOR's line, so JOIN, which hides COLOR, leaves it whole.
+    DEFB ROW_NOTATION, NETCHESSZX_SETUP_SCREEN_ROW_COLOR, 3, 0, 6, 3, 2
+    DEFW mc_list_notation
+    DEFB ROW_COLOR, NETCHESSZX_SETUP_SCREEN_ROW_COLOR, 2, MC_SOUND_LABEL_CHAR, MC_SOUND_LABEL_CHAR + 6, 3, 2
+    DEFW mc_list_color
+IFDEF NETCHESSZX_BOARD_3D
+    DEFB ROW_VIEW, NETCHESSZX_SETUP_SCREEN_ROW_VIEW, MC_VIEW_CHOICE, 0, 6, 1, 2
+    DEFW mc_list_view
+ENDIF
+IFDEF NETCHESSZX_SETUP_AUDIO
+    DEFB ROW_AUDIO, NETCHESSZX_SETUP_SCREEN_ROW_VIEW, MC_AUDIO_CHOICE, MC_SOUND_LABEL_CHAR, MC_SOUND_LABEL_CHAR + 6, 2, 2
+    DEFW mc_list_audio
+ENDIF
+    ; Set names take up to 7 characters, ending before HINT's label.
+    DEFB ROW_SET, NETCHESSZX_SETUP_SCREEN_ROW_SET, 5, 0, 6, 4, 3
+    DEFW mc_list_set
+    DEFB ROW_HINTS, NETCHESSZX_SETUP_SCREEN_ROW_SET, 4, MC_RIGHT_LABEL_CHAR, MC_RIGHT_LABEL_CHAR + 5, 2, 2
+    DEFW mc_list_hints
+    DEFB 0xff
+mc_list_game:
+    DEFB "GAME", 0, "CREATE", 0, "JOIN", 0, "REVIEW", 0
+mc_list_link:
+IFDEF NETCHESSZX_SPECTRANEXT
+    DEFB "LINK", 0, "MQTT", 0, "DIRECT", 0, "MATCH", 0
+ELSE
+    ; _setup_choice[1]: 0 DIRECT, 1 MQTT.
+    DEFB "LINK", 0, "DIRECT", 0, "MQTT", 0
+ENDIF
+mc_list_color:
+    DEFB "COLOR", 0, "WHITE", 0, "BLACK", 0
+IFDEF NETCHESSZX_SETUP_AUDIO
+mc_list_audio:                  ; value index = netchesszx_audio_mute
+    DEFB "SOUND", 0, "ON", 0, "OFF", 0
+ENDIF
+mc_list_notation:
+    DEFB "NOTAT", 0, "COORD", 0, "SAN", 0
+mc_list_set:
 IFDEF NETCHESSZX_NEXT
 INCLUDE "assets/next/piece_set_menu.asm"
 ELSE
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_SET, "SET    BRRY  SPCY  PIXL", 0
+    DEFB "SET", 0, "BERRY", 0, "SPICY", 0, "PIXEL", 0
 ENDIF
-menu_config_line_hints:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_HINTS, "HINTS  OFF       ON", 0
-menu_config_binary_attrs:
-    DEFB 1, 0x00, NETCHESSZX_SETUP_GAME_LABEL_WIDTH, NETCHESSZX_SETUP_GAME_LEFT_WIDTH, NETCHESSZX_SETUP_GAME_RIGHT_WIDTH
-IFDEF NETCHESSZX_SPECTRANEXT
-    ; Three LINK options are painted by menu_config_paint_link3. Visible-mask
-    ; bit 15 is never set, so this entry only keeps the choice-bit numbering.
-    DEFB 0x80, 0x81, 0, 0, 0
-ELSE
-    DEFB 2, 0x41, NETCHESSZX_SETUP_LINK_LABEL_WIDTH, NETCHESSZX_SETUP_LINK_LEFT_WIDTH, NETCHESSZX_SETUP_LINK_RIGHT_WIDTH
+IFDEF NETCHESSZX_ULA_3D
+mc_list_set_3d:
+    DEFB "SET", 0, "CLASSIC", 0, "ISOMET", 0, "SCULPT", 0
 ENDIF
-    DEFB 32, 0x05, NETCHESSZX_SETUP_COLOR_LABEL_WIDTH, NETCHESSZX_SETUP_COLOR_LEFT_WIDTH, NETCHESSZX_SETUP_COLOR_RIGHT_WIDTH
-    DEFB 64, 0x06, NETCHESSZX_SETUP_NOTATION_LABEL_WIDTH, NETCHESSZX_SETUP_NOTATION_LEFT_WIDTH, NETCHESSZX_SETUP_NOTATION_RIGHT_WIDTH
-    DEFB 2, 0x89, NETCHESSZX_SETUP_HINTS_LABEL_WIDTH, NETCHESSZX_SETUP_HINTS_LEFT_WIDTH, NETCHESSZX_SETUP_HINTS_RIGHT_WIDTH
-    DEFB 0
-menu_config_values:
-    DEFB 0
-menu_config_visible_l:
-    DEFB 0
-menu_config_visible_h:
-    DEFB 0
-menu_config_defined_l:
-    DEFB 0
-menu_config_defined_h:
-    DEFB 0
-menu_config_cursor:
-    DEFB 0
-menu_config_focus_bits:
-    DEFB 0
-menu_config_board_theme:
-    DEFB 0
-menu_config_piece_set:
-    DEFB 0
-menu_config_piece_selected:
-    DEFB 0
-menu_config_binary_mask:
-    DEFB 0
-menu_config_binary_row:
-    DEFB 0
-menu_config_binary_bit:
-    DEFB 0
-menu_config_binary_invert:
-    DEFB 0
-menu_config_defined_flag:
-    DEFB 0
-menu_config_value_flag:
-    DEFB 0
-menu_config_focus_value:
-    DEFB 0
-menu_config_row_focus:
-    DEFB 0
-menu_config_option_width:
-    DEFB 0
-menu_config_render_dirty:
-    DEFW 0
-menu_config_nav_scratch:
-    DEFB 0
-menu_config_paint_mask:
-    DEFW 0
+mc_list_hints:
+    DEFB "HINT", 0, "OFF", 0, "ON", 0
+mc_list_list:
+    DEFB "LIST", 0, "ALL", 0, "PGN", 0, "SAVED", 0
+mc_list_auto:
+    DEFB "AUTO", 0, "OFF", 0, "ON", 0
+mc_list_notes:
+    DEFB "NOTES", 0, "OFF", 0, "ON", 0
+mc_list_info:
+    DEFB "INFO", 0, "OFF", 0, "ON", 0
+IFDEF NETCHESSZX_BOARD_3D
+mc_list_view:
+    DEFB "VIEW", 0, "2D", 0, "3D", 0
+ENDIF
+IFDEF NETCHESSZX_CLASSIC_BOOT
+    DEFB 0xff               ; mc_cold_load's sentinel: the last byte read
+mc_cold_end:
+ASSERT mc_cold_end - mc_cold_start <= classic_menu_cold_slot
+SECTION code_user
+ENDIF
+
+; Mutable render/option scratch follows MC_LINE_NEW (OVL_SCRATCH + 0..60).
+menu_config_render_dirty EQU OVL_SCRATCH + 64
+menu_config_paint_mask   EQU OVL_SCRATCH + 66
+mc_row          EQU OVL_SCRATCH + 68
+mc_screen_row   EQU OVL_SCRATCH + 69
+mc_choice       EQU OVL_SCRATCH + 70
+mc_label_col    EQU OVL_SCRATCH + 71
+mc_mark_col     EQU OVL_SCRATCH + 72
+mc_cells        EQU OVL_SCRATCH + 73
+mc_count        EQU OVL_SCRATCH + 74
+mc_list         EQU OVL_SCRATCH + 75
+ASSERT mc_list == mc_row + 7
+mc_row_attr     EQU OVL_SCRATCH + 77
+mc_text_mask    EQU OVL_SCRATCH + 79
+mc_key          EQU OVL_SCRATCH + 81
+ASSERT mc_key < OVL_SCRATCH + 160
 
 IFDEF NETCHESSZX_CLASSIC_BOOT
 INCLUDE "asm/overlay/menu_config/setup_headers.inc"

@@ -12,6 +12,10 @@ builds. Commit both baselines before size-reduction work. The individual
 `abi-next-manifest`, `abi-next-baseline`, and `abi-next-check` targets are
 available when only the Next contract is being changed.
 
+For the cartridge, `make spectranext-abi-baseline SPXN_DIR=...` records
+the linked XFS build in `docs/abi_manifest.spectranext.baseline.json`.
+`spectranext-size-check` also checks that manifest using the same build.
+
 `make abi-check` rebuilds both manifests and compares each with its own
 baseline. By default it is a presence/API/constants guard: it fails if overlay
 declarations, required resident symbol presence, overlay ID/entry constants,

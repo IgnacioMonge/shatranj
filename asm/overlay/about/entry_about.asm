@@ -54,11 +54,14 @@ about_payload_offset EQU 1273
 about_input EQU 0x662B
 about_input_size EQU 448
 ELSE
-; Classic puts the two alternate piece sets before the packed About payload,
-; making their seek offsets independent of the compression ratio. Each ZX0
-; stream expands in-place at about_input; the directory lives above the
-; largest output and the compressor-proven overlap margin.
-about_payload_offset EQU 2041
+; Classic puts the two alternate piece sets and MENU_CONFIG's cold block
+; before the packed About payload, making their seek offsets independent of
+; the compression ratio. Each ZX0 stream expands in-place at about_input; the
+; directory lives above the largest output and the compressor-proven overlap
+; margin.
+INCLUDE "asm/esxdos/classic_bank_layout.inc"
+about_payload_offset EQU 2425
+ASSERT about_payload_offset = classic_menu_cold_dat + classic_menu_cold_slot
 about_directory_bytes EQU 26
 about_zx0_delta EQU 3
 about_input EQU 0x6616

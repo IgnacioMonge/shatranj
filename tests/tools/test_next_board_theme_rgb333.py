@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from asm_source import read_asm
+from gen_overlay_defs import parse_map
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,10 +118,14 @@ class NextBoardThemeRgb333Tests(unittest.TestCase):
             "_spectrum_render_board:",
             "_spectrum_render_board_area:",
         )
+        # The initial paint syncs the palette, then jumps to the shared tail
+        # that paints the coordinates.
         self.assertLess(
             initial.index("call next_board_coord_palette_sync"),
-            initial.index("call draw_board_coords"),
+            initial.index("jr render_board_area_tail"),
         )
+        tail = block(self.screen, "render_board_area_tail:", "jp draw_board_frame")
+        self.assertIn("call draw_board_coords", tail)
         apply_theme = block(
             self.screen,
             "_netchesszx_board_theme_apply:",
@@ -142,8 +150,12 @@ class NextBoardThemeRgb333Tests(unittest.TestCase):
         )
         clean = block(self.classic, "draw_board_clean:", "draw_board:")
 
-        self.assertIn("call draw_board_clean", initial)
-        self.assertIn("call draw_board_clean", restore)
+        # The initial paint shares the restore path's clean tail.
+        self.assertIn("jr render_board_clean_tail", initial)
+        self.assertLess(
+            restore.index("render_board_clean_tail:"),
+            restore.index("call draw_board_clean"),
+        )
         self.assertIn("inc (hl)", clean)
         self.assertIn("call draw_board", clean)
         self.assertIn("dec (hl)", clean)
@@ -323,7 +335,8 @@ class NextBoardThemeRgb333Tests(unittest.TestCase):
         )
 
     def test_board_focus_previews_without_reapplying_selection(self) -> None:
-        focus = block(self.setup, "su_focus_board:", "su_focus_set:")
+        # LEFT/RIGHT move between BOARD's swatches, previewing each theme.
+        focus = block(self.setup, "su_focus_board:", "su_focus_paint:")
         self.assertIn("call su_cycle_choice", focus)
         self.assertIn("set 3, (hl)", focus)
         self.assertNotIn("IFDEF NETCHESSZX_NEXT", focus)
@@ -354,6 +367,576 @@ class NextBoardThemeRgb333Tests(unittest.TestCase):
         self.assertIn("netchesszx_board_theme_apply(theme);", policy)
         self.assertIn("spectrum_gui_restore_board_area();", policy)
         self.assertNotIn("spectrum_gui_redraw_board_squares();", apply_action)
+
+    def test_next3d_suspend_and_move_flash_and_hint_isolation(self) -> None:
+        resident = (ROOT / "asm" / "next" / "board3d_resident.asm").read_text(
+            encoding="utf-8"
+        )
+        suspend = block(resident, "next3d_suspend:", "next3d_refresh:")
+        self.assertIn("0xed, 0x91, 0x6b, 0xe1", suspend)
+
+        render_attr = block(
+            self.screen,
+            "_spectrum_render_square_attr:",
+            "PUBLIC board_theme_hint_inks",
+        )
+        self.assertIn("next3d_mode", render_attr)
+        self.assertIn("jp nz, _spectrum_render_square_mark", render_attr)
+
+        render_hint = block(
+            self.screen,
+            "rsh_next_marker_done:",
+            "render_square_hint_loaded:",
+        )
+        self.assertIn("next3d_mode", render_hint)
+        self.assertIn("ret nz", render_hint)
+
+    def test_notation_and_view_options_render_focus_chevrons_in_z80(self) -> None:
+        assembler = shutil.which("z88dk-z80asm")
+        ticks = shutil.which("z88dk-ticks")
+        if not assembler or not ticks:
+            self.skipTest("z88dk-z80asm and z88dk-ticks are required")
+
+        with tempfile.TemporaryDirectory(prefix="menu_notation_view_") as tmp:
+            work = Path(tmp)
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/gen_ui_layout.py"),
+                    str(ROOT / "src/spectrum/ui/layout_next.h"),
+                    str(work / "ui_layout.inc"),
+                ],
+                check=True,
+            )
+            harness = work / "harness.asm"
+            harness.write_text(
+                """SECTION code_user
+    ORG 0x8000
+    jp test_start
+PUBLIC _spectrum_info_line, _spectrum_info_show_game_setup, _spectrum_info_show_setup
+PUBLIC _spectrum_overlay_context, _setup_choice, _setup_focus_choice
+PUBLIC _setup_focus_board_theme, _setup_game_focus, _setup_visible_mask
+PUBLIC _setup_defined_mask, _setup_cursor, _setup_config_dirty
+PUBLIC _setup_action_focus, _setup_room_editing, _setup_edit_row
+PUBLIC _netchesszx_review_flags, _setup_edit_backup
+PUBLIC _netchesszx_direct_host, _last_ip
+PUBLIC _spectrum_next_3d_start_view, _netchesszx_audio_mute
+PUBLIC _input_edit_setup_line_ovl, _spectrum_gui_edit_show
+PUBLIC _setup_port_text, _setup_timezone_text, _setup_time_focus, _netchesszx_mqtt_code
+PUBLIC _edit_max
+PUBLIC _spectrum_frame_wait, _spectrum_uart_background_pump
+PUBLIC _spectrum_append_u16, _netchesszx_review_every_x
+PUBLIC font_packed, font_lut
+EXTERN _menu_config_paint_attrs_ovl_entry
+
+_spectrum_info_line:
+_spectrum_info_show_game_setup:
+_spectrum_info_show_setup:
+_input_edit_setup_line_ovl:
+_spectrum_gui_edit_show:
+_spectrum_frame_wait:
+_spectrum_uart_background_pump:
+_spectrum_append_u16:
+    ret
+_netchesszx_review_every_x: DEFB 0
+font_lut: DEFS 16
+font_packed: DEFS 288
+_spectrum_overlay_context: DEFS 8
+_setup_choice: DEFS 12
+_setup_focus_choice: DEFS 12
+_setup_focus_board_theme: DEFB 0
+_setup_game_focus: DEFB 0
+_setup_visible_mask: DEFW 0x0040
+_setup_defined_mask: DEFW 0x0040
+_setup_cursor: DEFB 0
+_setup_config_dirty: DEFB 0
+_netchesszx_review_flags: DEFB 0
+_setup_edit_backup: DEFS 17
+_setup_action_focus: DEFB 0
+_setup_room_editing: DEFB 0
+_setup_edit_row: DEFB 0
+_setup_time_focus: DEFB 0
+_setup_port_text: DEFS 8
+_setup_timezone_text: DEFS 8
+_netchesszx_mqtt_code: DEFS 8
+_netchesszx_direct_host: DEFB 0
+_last_ip: DEFB 0
+_spectrum_next_3d_start_view: DEFB 0
+_netchesszx_audio_mute: DEFB 0
+_edit_max: DEFB 0
+
+PUBLIC test_start, test_done
+test_start:
+    di
+    ld sp, 0xff00
+    ; NOTAT (screen row 13) sits above VIEW (screen row 14) in the same
+    ; columns: both chevrons are char 6 on scanline 2 (0x4ab5 and 0x4ad5,
+    ; low nibble), and both values start in cell 4 (0x59b6 and 0x59d6).
+    ; 1) NOTAT focused on its committed COORD (cursor=6, focus[3]=0)
+    ld a, 6
+    ld (_setup_cursor), a
+    xor a
+    ld (_setup_focus_choice + 3), a
+    call _menu_config_paint_attrs_ovl_entry
+    ld a, (0x4ab5)
+    ld (0xf000), a
+    ld a, (0x4ad5)
+    ld (0xf001), a
+    ld a, (0x59b6)
+    ld (0xf002), a
+    ld a, (0x59b7)
+    ld (0xf003), a
+    ld a, (0x59b8)
+    ld (0xf00d), a
+    ; 2) Candidate SAN (focus[3]=1): same chevron, candidate ink
+    ld a, 1
+    ld (_setup_focus_choice + 3), a
+    call _menu_config_paint_attrs_ovl_entry
+    ld a, (0x4ab5)
+    ld (0xf004), a
+    ld a, (0x59b6)
+    ld (0xf005), a
+    ld a, (0x59b7)
+    ld (0xf006), a
+    ld a, (0x59b8)
+    ld (0xf00e), a
+    ; 3) VIEW focused on its committed 2D (cursor=14, start_view=0)
+    ld a, 14
+    ld (_setup_cursor), a
+    xor a
+    ld (_spectrum_next_3d_start_view), a
+    call _menu_config_paint_attrs_ovl_entry
+    ld a, (0x4ab5)
+    ld (0xf007), a
+    ld a, (0x4ad5)
+    ld (0xf008), a
+    ld a, (0x59d6)
+    ld (0xf009), a
+    ld a, (0x59b6)
+    ld (0xf00a), a
+    ; 4) VIEW has no candidate: ENTER switches the view, so 3D shows
+    ;    committed (start_view=1)
+    ld a, 1
+    ld (_spectrum_next_3d_start_view), a
+    call _menu_config_paint_attrs_ovl_entry
+    ld a, (0x4ad5)
+    ld (0xf00b), a
+    ld a, (0x59d6)
+    ld (0xf00c), a
+test_done:
+    jr test_done
+""",
+                encoding="utf-8",
+            )
+            binary = work / "menu.bin"
+            res = subprocess.run(
+                [
+                    assembler,
+                    "-b",
+                    "-m",
+                    "-DNETCHESSZX_NEXT",
+                    "-DNETCHESSZX_NEXT_BANKING",
+                    "-r=0x8000",
+                    "-O=.",
+                    f"-I={work}",
+                    f"-I={ROOT}",
+                    "-o=menu.bin",
+                    str(harness),
+                    str(MENU_CONFIG),
+                ],
+                cwd=work,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            syms = parse_map(binary.with_suffix(".map"))
+            code_bin = binary.with_name("menu_code_user.bin")
+            if not code_bin.exists() or code_bin.stat().st_size == 0:
+                code_bin = binary
+            out = work / "menu.ram"
+            run = subprocess.run(
+                [
+                    ticks,
+                    "-mz80n",
+                    "-b",
+                    "zxn",
+                    "-l",
+                    "0x8000",
+                    "-pc",
+                    f"{syms['test_start']:04x}",
+                    "-end",
+                    f"{syms['test_done']:04x}",
+                    "-counter",
+                    "2000000",
+                    "-output",
+                    str(out),
+                    str(code_bin),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            ram = out.read_bytes()[0xF000 : 0xF00F]
+            focus, selected = 0x47, 0x05
+            self.assertEqual(ram[0], 0x04)  # NOTAT chevron on
+            self.assertEqual(ram[1], 0x00)  # VIEW chevron off
+            # COORD's three value cells, then SAN's in the same span.
+            self.assertEqual(ram[2:4] + ram[13:14], bytes([focus - 1] * 3))
+            self.assertEqual(ram[4], 0x04)  # the chevron stays on the candidate
+            self.assertEqual(ram[5:7] + ram[14:15], bytes([focus] * 3))
+            self.assertEqual(ram[7], 0x00)  # NOTAT chevron cleared
+            self.assertEqual(ram[8], 0x04)  # VIEW chevron on
+            self.assertEqual(ram[9], focus - 1)  # committed 2D
+            self.assertEqual(ram[10], selected)  # NOTAT shows its committed value
+            self.assertEqual(ram[11], 0x04)  # VIEW chevron stays
+            self.assertEqual(ram[12], focus - 1)  # committed 3D
+
+    def test_apply_setup_view_calls_restore_after_hl_clobber_and_inits_once(self) -> None:
+        assembler = shutil.which("z88dk-z80asm")
+        ticks = shutil.which("z88dk-ticks")
+        if not assembler or not ticks:
+            self.skipTest("z88dk-z80asm and z88dk-ticks are required")
+
+        with tempfile.TemporaryDirectory(prefix="apply_setup_view_") as tmp:
+            work = Path(tmp)
+            harness = work / "harness.asm"
+            harness.write_text(
+                """SECTION code_user
+    ORG 0xa000
+    jp test_start
+SECTION bss_user
+    ORG 0xf100
+SECTION code_user
+PUBLIC nextreg_read, next_extension_restore, _spectrum_uart_background_pump
+PUBLIC _spectrum_gui_board_flipped, _netchesszx_board_theme_index
+PUBLIC _netchesszx_piece_set_index, _spectrum_next_sprites_hide_all
+PUBLIC _spectrum_gui_notify_persistent, _spectrum_gui_restore_board_area
+EXTERN _spectrum_next_3d_apply_setup_view, _spectrum_next_3d_start_view
+EXTERN next3d_mode, next3d_cache, next3d_cache_dirty, next3d_present
+EXTERN next3d_suspend, next3d_refresh
+
+; Like the product routine: BC ends on the data port and CF survives.
+nextreg_read:
+    ld bc, 0x253b
+    push hl
+    push af
+    call nr_value
+    pop af
+    ld a, l
+    pop hl
+    ret
+nr_value:
+    cp 1
+    ld l, 0x30
+    ret z
+    cp 0x0e
+    ld hl, (stub_core_sub)
+    ret z
+    cp 0x1e
+    jr z, nr_line_high
+    cp 0x1f
+    jr z, nr_line_low
+    cp 0x50
+    ld l, 90
+    ret z
+    cp 0x51
+    ld l, 32
+    ret z
+    cp 0x52
+    ld l, 10
+    ret z
+    cp 0x54
+    ld l, 4
+    ret z
+    ld l, 0
+    ret
+; raster_auto lines pass before each sample.
+nr_line_high:
+    ld hl, (raster)
+    ld a, (raster_auto)
+    add a, l
+    ld l, a
+    jr nc, nr_line_store
+    inc h
+nr_line_store:
+    ld (raster), hl
+    ld l, h
+    ret
+; With raster_carry set, line 255 turns into 256 between the two reads.
+nr_line_low:
+    ld hl, (raster)
+    ld a, (raster_carry)
+    or a
+    ret z
+    ld a, l
+    inc a
+    ret nz
+    inc hl
+    ld (raster), hl
+    ret
+next_extension_restore:
+    ret
+; The raster leaves 28..175 once raster_hold pumps have run.
+_spectrum_uart_background_pump:
+    ld hl, raster_hold
+    ld a, (hl)
+    or a
+    ret z
+    dec (hl)
+    ret nz
+    ld hl, 200
+    ld (raster), hl
+    ret
+_spectrum_next_sprites_hide_all:
+    ; Clobber HL deliberately to prove _spectrum_next_3d_apply_setup_view
+    ; does not dereference HL after _spectrum_next_3d_toggle.
+    ld hl, 0x5555
+    ret
+_spectrum_gui_restore_board_area:
+    ld hl, restore_calls
+    inc (hl)
+    ret
+_spectrum_gui_notify_persistent:
+    ld hl, notify_calls
+    inc (hl)
+    ret
+_spectrum_gui_board_flipped: DEFB 0
+_netchesszx_board_theme_index: DEFB 0
+_netchesszx_piece_set_index: DEFB 0
+stub_core_sub: DEFB 6
+raster: DEFW 300                ; active video line
+raster_auto: DEFB 0
+raster_carry: DEFB 0
+raster_hold: DEFB 0
+busy_steps: DEFB 0
+busy_lines: DEFW 50             ; raster lines one busy step takes
+restore_calls: DEFB 0
+notify_calls: DEFB 0
+
+mock_kernel:
+    or a
+    jr z, mk_reset
+    cp 5
+    jr z, mk_sync
+    cp 3
+    jr z, mk_present
+    cp 4
+    jr z, mk_commit
+    xor a
+    ret
+mk_commit:
+    ld a, (raster)
+    ld (0x5e02), a
+    xor a
+    ret
+mk_reset:
+    ld hl, 0x5e00
+    inc (hl)
+    xor a
+    ret
+mk_sync:
+    ld hl, 0x5e01
+    inc (hl)
+    xor a
+    ret
+; Each busy step takes busy_lines of a 312-line frame.
+mk_present:
+    ld hl, busy_steps
+    ld a, (hl)
+    or a
+    ld a, 2
+    ret z
+    dec (hl)
+    ld hl, (raster)
+    ld de, (busy_lines)
+    add hl, de
+    ld de, 312
+    or a
+    sbc hl, de
+    jr nc, mk_line
+    add hl, de
+mk_line:
+    ld (raster), hl
+    ld a, 1
+    ret
+mock_kernel_end:
+
+PUBLIC test_start, test_done
+test_start:
+    di
+    ld sp, 0xff00
+    DEFB 0xed, 0x91, 0x50, 90
+    ld hl, 0xc9fb
+    ld (0x0038), hl
+    DEFB 0xed, 0x91, 0x51, 32
+    DEFB 0xed, 0x91, 0x52, 80
+    ld hl, mock_kernel
+    ld de, 0x4000
+    ld bc, mock_kernel_end - mock_kernel
+    ldir
+    xor a
+    ld (0x5e00), a
+    ld (0x5e01), a
+    DEFB 0xed, 0x91, 0x52, 10
+
+    ; 1) 2D -> 3D in Setup must invoke restore_board_area despite clobbered HL
+    xor a
+    ld (next3d_mode), a
+    inc a
+    ld (_spectrum_next_3d_start_view), a
+    call _spectrum_next_3d_apply_setup_view
+    ld a, (restore_calls)
+    ld (0xf000), a
+    ld a, (next3d_mode)
+    ld (0xf001), a
+
+    ; 2) First next3d_present sends B3_RESET once, then suspend+refresh preserves B3F_INITED
+    ld a, 1
+    ld (next3d_cache_dirty), a
+    call next3d_present
+    call next3d_suspend
+    call next3d_refresh
+    ld a, 1
+    ld (next3d_cache_dirty), a
+    call next3d_present
+    DEFB 0xed, 0x91, 0x52, 80
+    ld a, (0x5e00)
+    ld (0xf002), a
+    ld a, (0x5e01)
+    ld (0xf003), a
+    DEFB 0xed, 0x91, 0x52, 10
+
+    ; 3) Old core declining 3D leaves mode=0 and must NOT call restore_board_area
+    xor a
+    ld (stub_core_sub), a
+    ld (next3d_mode), a
+    inc a
+    ld (_spectrum_next_3d_start_view), a
+    call _spectrum_next_3d_apply_setup_view
+    ld a, (restore_calls)
+    ld (0xf004), a
+    ld a, (notify_calls)
+    ld (0xf005), a
+
+    ; 4) COMMIT waits until the raster leaves 28..175 although nextreg_read reloads BC
+    xor a
+    ld (0x5c78), a
+    ld hl, 100
+    ld (raster), hl
+    ld a, 5
+    ld (raster_hold), a
+    ld a, 1
+    ld (next3d_mode), a
+    call next3d_refresh
+    call next3d_present
+    DEFB 0xed, 0x91, 0x52, 80
+    ld a, (0x5e02)
+    ld (0xf006), a
+    DEFB 0xed, 0x91, 0x52, 10
+
+    ; 5) A redraw four frames long adds the ticks the masked IM1 could not
+    ld hl, 250
+    ld (raster), hl
+    ld hl, 0x00fe
+    ld (0x5c78), hl
+    ld a, 25
+    ld (busy_steps), a
+    call next3d_refresh
+    call next3d_present
+    ld hl, (0x5c78)
+    ld (0xf007), hl
+
+    ; 6) A redraw ending 8 lines before the frame edge waits for it and counts it
+    ld hl, 250
+    ld (raster), hl
+    ld hl, 149
+    ld (busy_lines), hl
+    ld a, 2
+    ld (raster_auto), a
+    ld (busy_steps), a
+    ld a, 0x10
+    ld (0x5c78), a
+    call next3d_refresh
+    call next3d_present
+    ld a, (0x5c78)
+    ld (0xf009), a
+
+    ; 7) Bit 8 read on line 255 and the low byte on line 256 are not a new frame
+    ld hl, 251
+    ld (raster), hl
+    ld hl, 2
+    ld (busy_lines), hl
+    ld a, 1
+    ld (raster_auto), a
+    ld (raster_carry), a
+    ld (busy_steps), a
+    ld a, 0x20
+    ld (0x5c78), a
+    call next3d_refresh
+    call next3d_present
+    ld a, (0x5c78)
+    ld (0xf00a), a
+    DEFB 0xed, 0x91, 0x50, 255
+test_done:
+    jr test_done
+""",
+                encoding="utf-8",
+            )
+            binary = work / "resident.bin"
+            res = subprocess.run(
+                [
+                    assembler,
+                    "-b",
+                    "-m",
+                    "-O=.",
+                    f"-I={ROOT}",
+                    "-o=resident.bin",
+                    str(harness),
+                    str(ROOT / "asm/next/board3d_resident.asm"),
+                ],
+                cwd=work,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            syms = parse_map(binary.with_suffix(".map"))
+            code_bin = binary.with_name("resident_code_user.bin")
+            if not code_bin.exists() or code_bin.stat().st_size == 0:
+                code_bin = binary
+            out = work / "resident.ram"
+            run = subprocess.run(
+                [
+                    ticks,
+                    "-mz80n",
+                    "-b",
+                    "zxn",
+                    "-l",
+                    "0xa000",
+                    "-pc",
+                    f"{syms['test_start']:04x}",
+                    "-end",
+                    f"{syms['test_done']:04x}",
+                    "-counter",
+                    "2000000",
+                    "-output",
+                    str(out),
+                    str(code_bin),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            raw = out.read_bytes()
+            final_pc = int.from_bytes(raw[0x10006:0x10008], "little")
+            self.assertEqual(
+                final_pc,
+                syms["test_done"],
+                f"stopped at 0x{final_pc:04x} (expected 0x{syms['test_done']:04x}), stdout={run.stdout!r}",
+            )
+            ram = raw[0xF000 : 0xF00B]
+            self.assertEqual(
+                ram, bytes((1, 1, 1, 2, 1, 1, 200, 0x02, 0x01, 0x11, 0x20))
+            )
 
 
 if __name__ == "__main__":

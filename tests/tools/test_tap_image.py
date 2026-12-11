@@ -17,6 +17,7 @@ from tools.package_classic_boot import package_tap  # noqa: E402
 from tools.gen_overlay_atlas import (  # noqa: E402
     FINGERPRINT_LEN,
     FINGERPRINT_OFFSET,
+    HEADER_LEN,
     atlas_fingerprint,
     binding_digest,
     build_header,
@@ -149,7 +150,7 @@ def main() -> int:
         "non-zero BSS was accepted",
     )
 
-    entries = [(100, 20), (120, 30)]
+    entries = [(HEADER_LEN, 20), (HEADER_LEN + 20, 30)]
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
         source = tmp / "source.c"
@@ -181,7 +182,7 @@ def main() -> int:
             [source], ["NET_BACKEND=spectranext"]
         )
         assert atlas_fingerprint(entries, changed_binding) != fingerprint
-        assert atlas_fingerprint([(100, 21), (121, 29)], binding) != fingerprint
+        assert atlas_fingerprint([(HEADER_LEN, 21), (HEADER_LEN + 21, 29)], binding) != fingerprint
 
     print("TAP image guard tests ok")
     return 0

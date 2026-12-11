@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+#ifndef NETCHESSZX_CALLEE
+#ifdef NETCHESSZX_SDCC_IY
+#define NETCHESSZX_CALLEE __z88dk_callee
+#else
+#define NETCHESSZX_CALLEE
+#endif
+#endif
+
 #define NETCHESS_MQTT_SESSION_COLOR_WHITE 0u
 #define NETCHESS_MQTT_SESSION_COLOR_BLACK 1u
 #define NETCHESS_MQTT_SESSION_VERB_HOST 'H'
@@ -23,8 +31,10 @@ extern "C" {
 char netchess_mqtt_session_color_char(uint8_t color);
 uint8_t netchess_mqtt_session_color_value(char color, uint8_t *out);
 const char *netchess_mqtt_session_parse_u16_token(const char *p,
-                                                  uint16_t *out);
+                                                  uint16_t *out)
+    NETCHESSZX_CALLEE;
 
+uint8_t netchess_mqtt_session_parse_sid_end(const char *p, uint16_t *session_id);
 uint8_t netchess_mqtt_session_parse_host(const char *payload,
                                          uint8_t *host_color,
                                          uint16_t *session_id);

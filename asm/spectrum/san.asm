@@ -68,16 +68,8 @@ san_len_ok:
     ld bc, $fffc
     add hl, bc
     push hl
-    push de
-    call _spectrum_board_cells
-    pop de
     ld a, (san_from)
-    add a, l
-    ld l, a
-    ld a, 0
-    adc a, h
-    ld h, a
-    ld a, (hl)
+    call san_cell_at
     cp '.'
     jp z, san_fail_move
     ld (san_piece), a
@@ -112,16 +104,8 @@ san_oo:
 san_not_castle:
     xor a
     ld (san_cap), a
-    push de
-    call _spectrum_board_cells
-    pop de
     ld a, (san_to)
-    add a, l
-    ld l, a
-    ld a, 0
-    adc a, h
-    ld h, a
-    ld a, (hl)
+    call san_cell_at
     cp '.'
     jr nz, san_mark_cap
     ld a, (san_piece)
@@ -143,10 +127,7 @@ san_cap_ready:
     ld a, (san_cap)
     or a
     jr z, san_dest
-    ld a, (san_from_c)
-    add a, 'a'
-    ld (de), a
-    inc de
+    call san_emit_from_file
     jr san_dest
 san_piece_move:
     ld a, (san_piece)
@@ -172,15 +153,7 @@ san_dest_sq:
     ld (de), a
     inc de
     ld a, (san_to)
-    rrca
-    rrca
-    rrca
-    and 7
-    ld b, a
-    ld a, '8'
-    sub b
-    ld (de), a
-    inc de
+    call san_emit_rank
     pop hl
     push hl
     ld bc, 4
@@ -212,6 +185,21 @@ san_ret0:
     ld l, 0
     ret
 
+; A = square; A = its cell, HL = the cell's address. Keeps DE.
+san_cell_at:
+    push de
+    push af
+    call _spectrum_board_cells
+    pop af
+    pop de
+    add a, l
+    ld l, a
+    adc a, h
+    sub l
+    ld h, a
+    ld a, (hl)
+    ret
+
 san_piece_letter:
     and $df
     cp 'N'
@@ -229,9 +217,8 @@ san_piece_letter:
 
 ; Keep the stable board view in HL; only legality calls borrow its registers.
 san_disambig:
-    push de
-    call _spectrum_board_cells
-    pop de
+    xor a
+    call san_cell_at
     ld bc, 0
 san_d_loop:
     ld a, (san_from)
@@ -277,6 +264,7 @@ san_d_next:
     ret z
     bit 1, c
     jr nz, san_d_file_conflict
+san_emit_from_file:
     ld a, (san_from_c)
     add a, 'a'
     ld (de), a
@@ -285,12 +273,10 @@ san_d_next:
 san_d_file_conflict:
     bit 2, c
     jr z, san_d_rank_only
-    ld a, (san_from_c)
-    add a, 'a'
-    ld (de), a
-    inc de
+    call san_emit_from_file
 san_d_rank_only:
     ld a, (san_from)
+san_emit_rank:
     rrca
     rrca
     rrca

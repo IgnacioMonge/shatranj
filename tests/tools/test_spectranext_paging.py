@@ -3,11 +3,63 @@
 
 import re
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from test_spectrum_asm_vectors import required_tool, z88dk_sources
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from gen_overlay_atlas import (FINGERPRINT_OFFSET, HEADER_LEN, PAGE_SIZE, build_paged_header,
+                               pack_pages, with_tail, write_spxn_table)
+from gen_overlay_defs import parse_map
+from gen_size_report import spectranext_pages
+
+COLOCATED_BASE = 0x2FA0
+
+
+def check_page_budget():
+    assert spectranext_pages({"ovl_atlas_page_count": 14}) is None
+    assembler = required_tool("z88dk-z80asm")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        table = work / "atlas.asm"
+        for count, extra, headroom in ((14, 0, 4), (18, 0, 0), (14, 4, 0)):
+            lengths = [PAGE_SIZE] * count
+            write_spxn_table(table, pack_pages(lengths), lengths, extra_pages=extra)
+            subprocess.run([assembler, "-b", "-m", table.name], cwd=work, check=True)
+            assert (work / "atlas.bin").read_bytes() == b"\x00\x20" * count + bytes(range(count))
+            assert spectranext_pages(parse_map(work / "atlas.map")) == {
+                "overlay_pages": count,
+                "page_budget": 18,
+                "extra_pages": extra,
+                "unreserved_headroom_pages": headroom,
+            }
+
+        # The VIEW 3D kernel's two tail pages: same fingerprint in the
+        # bootstrap table and in the packed header, found at the last pages.
+        sizes = [3000] * 15
+        placement = pack_pages(sizes)
+        lengths = with_tail([3000] * 15, 2)
+        write_spxn_table(table, placement, lengths, tail_pages=2)
+        subprocess.run([assembler, "-b", "-m", table.name], cwd=work, check=True)
+        equ = dict(re.findall(r"(?m)^(ovl_atlas_\w+) EQU (\d+)$", table.read_text()))
+        assert (equ["ovl_atlas_page_count"], equ["ovl_atlas_tail_page"],
+                equ["ovl_atlas_tail_pages"]) == ("17", "15", "2")
+        header = build_paged_header(placement, lengths)
+        assert header[9 + 2 * 15:9 + 2 * 17] == b"\x00\x10" * 2
+        assert bytes(int(equ[f"ovl_atlas_fingerprint_{i}"]) for i in range(4)) == \
+            header[FINGERPRINT_OFFSET:HEADER_LEN]
+
+        for count, extra in ((19, 0), (15, 4)):
+            lengths = [PAGE_SIZE] * count
+            try:
+                write_spxn_table(table, pack_pages(lengths), lengths, extra_pages=extra)
+            except SystemExit as exc:
+                assert f"{count} cartridge pages plus {extra} extra (max 18)" in str(exc)
+            else:
+                raise AssertionError("Spectranext atlas exceeded the cartridge page budget")
 
 
 def build_and_run(real_seam):
@@ -29,11 +81,27 @@ def build_and_run(real_seam):
     (work / "loader.asm").write_text(source)
     xfs = (ROOT / "asm/esxdos/xfs_loader_spectranext.asm").read_text()
     (work / "xfs.asm").write_text(re.sub(r"(?m)^(?:SECTION|EXTERN|PUBLIC)\b[^\n]*", "", xfs))
-    offsets = [100, 4196] + [4196 + 8 * i for i in range(1, 18)]
+    # Page 0 holds overlay 0 and, at a nonzero offset, the last overlay;
+    # overlays 1..16 each fill an 8-byte page.
+    page_of = [0] + list(range(1, 17)) + [0]
+    lengths = [4096] + [8] * 16
+    bases = [0x2000] * 17 + [COLOCATED_BASE]
+    header = bytearray(HEADER_LEN)
+    header[0:9] = b"NZOA" + bytes((2, len(page_of))) + HEADER_LEN.to_bytes(2, "little") + bytes((len(lengths),))
+    lens_at = 9
+    header[lens_at:lens_at + 2 * len(lengths)] = b"".join(n.to_bytes(2, "little") for n in lengths)
+    header[FINGERPRINT_OFFSET:] = bytes((11, 22, 33, 44))
     (work / "overlay_atlas_table.asm").write_text(
-        "ovl_atlas_count EQU 18\n"
+        f"ovl_atlas_count EQU {len(page_of)}\n"
+        f"ovl_atlas_page_count EQU {len(lengths)}\n"
+        f"ovl_atlas_page_len_offset EQU {lens_at}\n"
+        f"ovl_atlas_tail_page EQU {len(lengths) - 2}\n"
+        "ovl_atlas_tail_pages EQU 2\n"
+        f"test_colocated_base EQU {COLOCATED_BASE}\n"
         + "\n".join(f"ovl_atlas_fingerprint_{i} EQU {v}" for i, v in enumerate((11, 22, 33, 44)))
-        + "\novl_atlas_table:\n" + "\n".join(f"DW {v}" for v in offsets) + "\n"
+        + "\novl_atlas_table:\n" + "\n".join(f"DW {v}" for v in bases)
+        + "\novl_atlas_page_of:\n" + "\n".join(f"DB {v}" for v in page_of)
+        + "\ntest_header:\n" + "\n".join(f"DEFB {v}" for v in header) + "\n"
     )
     (work / "config_private.inc").write_text(
         "defc __CPU_RABBIT__=0\ndefc __CPU_8085__=0\ndefc __Z80=1\ndefc __Z80_NMOS=1\n"
@@ -51,7 +119,7 @@ def build_and_run(real_seam):
     if real_seam:
         defines += ["-DREAL_SEAM", "-DSPXN_XFS_STATE_BASE=0x5B50", "-DSPXN_XFS_DIR_SCRATCH=0x662B"]
     for cmd in (
-        [assembler, "-b", "-m", "-r0x8000", *defines, "-I.", "-O=.",
+        [assembler, "-b", "-m", "-r0x8000", *defines, "-I.", f"-I={ROOT}", "-O=.",
          "-o=vector.bin", "vector.asm", *(str(path) for path in helpers)],
         [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc", "8000",
          "-end", "0", "-int", "10000", "-counter", "6000000",
@@ -71,8 +139,11 @@ def build_and_run(real_seam):
 
 
 def main():
+    check_page_budget()
+    print("[OK] SpectraNext atlas page budget: 14/18, 18/18, 14+4 extra, 15+2 tail; "
+          "19 and 15+4 rejected; EQUs add no bytes")
     build_and_run(False)
-    print("[OK] SpectraNext preload/rollback, Page B, entry bounds, nested/frame dispatch, IY/IFF, close retry")
+    print("[OK] SpectraNext page preload/rollback, bad page length, co-located Page B dispatch, entry bounds, nested/frame, VIEW 3D present, IY/IFF, close retry")
     build_and_run(True)
     print("[OK] SpectraNext retained DAT: firmware 1.0 probe, launch mount, slot-0 fallback, borrow/detach, release, fd $FF")
 

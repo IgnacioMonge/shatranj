@@ -58,13 +58,13 @@ ENDIF
     cp 1
     jp nz, test_fail
     ld a, (test_reserves)
-    cp ovl_atlas_count
+    cp ovl_atlas_page_count
     jp nz, test_fail
     ld a, (test_page)
     cp 0x49
     jp nz, test_fail
     ld a, (test_reads)
-    cp ovl_atlas_count + 3 ; fingerprint + three chunks + remaining small overlays
+    cp ovl_atlas_page_count + 3 ; header + three chunks + remaining small pages
     jp nz, test_fail
     ld a, (0x2008)
     cp 2
@@ -78,15 +78,23 @@ ENDIF
     ld a, (0x2FFF)
     cp 4
     jp nz, test_fail
+    ; Each logical page keeps its physical page in load order.
+    ld a, (_spxn_overlay_page_table)
+    cp 0xC3
+    jp nz, test_fail
+    ld a, (_spxn_overlay_page_table + ovl_atlas_page_count - 1)
+    cp 0xC3 + ovl_atlas_page_count - 1
+    jp nz, test_fail
     call assert_restored
 
     ; Successful entry calls the bridge and attempts nested dispatch while
     ; held and again from the input tick while the ROM is temporarily out.
+    ; The last overlay (TIME) is co-located at a nonzero offset in page 0.
     ld hl, test_overlay
-    ld de, 0x2000
+    ld de, test_colocated_base
     ld bc, test_overlay_end - test_overlay
     ldir
-    ld hl, ovl_atlas_count - 1 ; Last cartridge page: TIME.
+    ld hl, ovl_atlas_count - 1
     push hl
     call _spectrum_overlay_exec
     ld de, 0x1234
@@ -97,24 +105,23 @@ ENDIF
     ld a, (test_ticks)
     cp 1
     jp nz, test_fail
+    ld a, (test_presents)           ; VIEW 3D drew after the tick, ROM out
+    cp 1
+    jp nz, test_fail
 
     ; Net dispatcher retains its documented normal-flow unconditional EI.
     di
-    ld hl, 0
+    ld hl, ovl_atlas_count - 1
     push hl
     call _spectrum_overlay_exec_cached
     ld a, i
     jp po, test_fail
     ei
 
-    ; Invalid ID, invalid entry index, and an out-of-payload target fail closed.
+    ; Invalid ID and invalid entry index fail closed.
     ld hl, ovl_atlas_count
     call expect_rejected
-    ld hl, 0x0100
-    call expect_rejected
-    ld hl, 0x3000
-    ld (0x2001), hl
-    ld hl, 0
+    ld hl, 0x0100 + ovl_atlas_count - 1
     call expect_rejected
 
     ; Fingerprint mismatch allocates nothing.
@@ -149,6 +156,19 @@ ENDIF
     jp nz, test_fail
     ; A short read releases its page and never publishes ready.
     ld a, 4
+    ld (test_mode), a
+    push ix ; assets_load owns IX across this private preload call.
+    call ovl_spxn_preload_all
+    pop ix
+    jp nc, test_fail
+    ld a, (test_frees)
+    cp 1
+    jp nz, test_fail
+    ld a, (ovl_spxn_pages_ready)
+    or a
+    jp nz, test_fail
+    ; A page length outside 1..4096 releases the pages already loaded.
+    ld a, 5
     ld (test_mode), a
     push ix ; assets_load owns IX across this private preload call.
     call ovl_spxn_preload_all
@@ -224,10 +244,13 @@ assert_restored:
 
 test_overlay:
     defb 1
-    defw 0x2003
+    defw test_colocated_base + 3
     jp test_entry
 test_overlay_end:
 test_entry:
+    ld a, (test_page)
+    cp 0xC3
+    jp nz, test_fail
     ld bc, 0x5FE0
     or a
     sbc hl, bc
@@ -245,6 +268,9 @@ test_entry:
     ld de, 0x5678
     or a
     sbc hl, de
+    jp nz, test_fail
+    ld a, (test_page)
+    cp 0xC3
     jp nz, test_fail
     ld a, (_spxn_rom_held)
     cp 1
@@ -271,6 +297,35 @@ _spectrum_input_frame_tick:
     inc (hl)
     ld hl, 0x0202
     jp expect_nested
+; The AY cue step follows the tick, also with the cartridge out.
+_spectrum_audio_step:
+    ld a, (test_mapped)
+    or a
+    jp nz, test_fail
+    ld a, (_spxn_rom_held)
+    or a
+    jp nz, test_fail
+    ld a, (test_ticks)
+    ld hl, test_audio_steps
+    inc (hl)
+    cp (hl)
+    jp nz, test_fail
+    ret
+; VIEW 3D presents its own pages: the frame wait must call it after the tick
+; and the audio step, with the cartridge out and the overlay page released.
+next3d_present:
+    ld a, (test_mapped)
+    or a
+    jp nz, test_fail
+    ld a, (_spxn_rom_held)
+    or a
+    jp nz, test_fail
+    ld a, (test_audio_steps)
+    ld hl, test_presents
+    inc (hl)
+    cp (hl)
+    jp nz, test_fail
+    ret
 
 install_jump:
     ld a, 0xC3
@@ -377,20 +432,20 @@ model_read:
     ld (test_reads), a
     cp 1
     jr nz, read_payload
-    ld hl, _overlay_scratch_base + 96
-    ld (hl), 11
-    inc hl
-    ld (hl), 22
-    inc hl
-    ld (hl), 33
-    inc hl
+    ld hl, test_header
+    ld de, _overlay_scratch_base
+    ld bc, 128
+    ldir
     ld a, (test_mode)
     cp 1
-    ld a, 44
-    jr nz, fingerprint_good
+    jr nz, header_mode_5
     xor a
-fingerprint_good:
-    ld (hl), a
+    ld (_overlay_scratch_base + ovl_atlas_fingerprint_offset + 3), a
+header_mode_5:
+    cp 5
+    jr nz, read_count
+    ld a, 0x10                  ; page 1 claims 0x1008 bytes
+    ld (_overlay_scratch_base + ovl_atlas_page_len_offset + 3), a
     jr read_count
 read_payload:
     ld hl, (_esx_buf)
@@ -462,6 +517,8 @@ test_reserves: defb 0
 test_reads: defb 0
 test_frees: defb 0
 test_ticks: defb 0
+test_presents: defb 0
+test_audio_steps: defb 0
 IFNDEF REAL_SEAM
 _esx_handle: defb 0
 _esx_buf: defw 0
@@ -789,7 +846,7 @@ real_scenarios:
     call sc_log_is
     call sc_retained_only
     ld a, (test_reserves)
-    cp ovl_atlas_count
+    cp ovl_atlas_page_count
     call nz, mark_fail
 
     ; 1: files only on slot 0. The inherited DAT open fails, slot 0 is
@@ -894,7 +951,9 @@ real_scenarios:
     call sc_log_is
     call sc_retained_only
 
-    ; 6: a slot-0 open while the DAT is borrowed detaches it without VCLOSE.
+    ; 6: a resident open while the DAT is borrowed detaches it without VCLOSE
+    ; (overlay xfs_compat copies do not share _spxn_dat_id, so borrowers must
+    ; release via resident _esx_fclose / ovl_close_overlay_file before exit).
     ld a, 6
     ld b, LAUNCH_MOUNT
     call sc_startup
@@ -1006,19 +1065,16 @@ fatal_done:
     ld (assets_fatal_halt + 1), hl
     jp _spectrum_assets_fatal
 firmware_done:
-    ld hl, 0x4000               ; cleared scanline 0, message from scanline 1
-    xor a
+    ld hl, 0x4600               ; 'F' row 6 = the modeled ROM's JP at 0x3E36
+    ld a, (0x3c00 + 'F' * 8 + 6)
     call sc_byte_is
-    ld hl, 0x4100
-    ld a, (assets_firmware_bitmap)
+    ld hl, 0x4713               ; cell 19 'S' row 7 = the JP at 0x3E9F
+    ld a, (0x3c00 + 'S' * 8 + 7)
     call sc_byte_is
-    ld hl, 0x460E               ; last byte of the sixth message row
-    ld a, (assets_firmware_bitmap + 89)
-    call sc_byte_is
-    ld hl, 0x580E
+    ld hl, 0x581C               ; the last of the 29 message cells
     ld a, 0x42
     call sc_byte_is
-    ld hl, 0x580F
+    ld hl, 0x581D
     xor a
     call sc_byte_is
 

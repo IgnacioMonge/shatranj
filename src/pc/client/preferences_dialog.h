@@ -21,7 +21,7 @@ class QTabWidget;
 // Modal Preferences: Board, Player and Engine tabs. Changes apply on OK.
 class PreferencesDialog final : public QDialog {
 public:
-    enum Tab { BoardTab, PlayerTab, EngineTab };
+    enum Tab : int { BoardTab, PlayerTab, EngineTab };
 
     // sessionLocked: Player and Engine are read-only during a session.
     PreferencesDialog(const ClientPreferences &prefs, bool sessionLocked,
@@ -29,6 +29,9 @@ public:
 
     ClientPreferences preferences() const;
     void showTab(Tab tab);
+    // OK, Cancel, Esc and the window close all land here. Only busy_ (an
+    // Install/Update release check or download) makes it ask before closing.
+    void done(int result) override;
 
     // Opens the manual at a section ("How does it work?", F1).
     std::function<void(ManualSection)> onHelp;
@@ -51,11 +54,13 @@ private:
     QComboBox *board_ = nullptr;
     QComboBox *pieces_ = nullptr;
     QCheckBox *hints_ = nullptr;
+    QCheckBox *view3d_ = nullptr;
     QLineEdit *name_ = nullptr;
     QLabel *engineStatus_ = nullptr;
     QPushButton *install_ = nullptr;
     QPushButton *uninstall_ = nullptr;
     QPushButton *locate_ = nullptr;
+    QPushButton *ok_ = nullptr;
     QProgressBar *progress_ = nullptr;
     QCheckBox *shown_ = nullptr;
     QSpinBox *level_ = nullptr;
@@ -66,6 +71,8 @@ private:
     bool sessionLocked_ = false;
     bool enginePlays_ = false;
     bool busy_ = false;
+    bool probing_ = false; // asking the engine its name; like busy_, no progress bar
+    bool adopting_ = false; // a new engine must be checked before accepting
 };
 
 #endif // SHATRANJ_PREFERENCES_DIALOG_H

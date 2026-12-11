@@ -1,16 +1,22 @@
 #pragma once
 
 #include <QPoint>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
 
+#include "board3d.h"
+
 #include <functional>
 
 class QLabel;
+class QGridLayout;
 class QPushButton;
 class QTimer;
+class QToolButton;
+class QTransform;
 
 class BoardWidget final : public QWidget {
     Q_OBJECT
@@ -39,14 +45,25 @@ public:
 
     void setPosition(const char board[8][8]);
     void setShowHints(bool showHints);
+    // Perspective board (the Spectrum VIEW 3D) instead of the button grid.
+    void setView3d(bool on);
+    bool view3d() const;
+    // Full-screen layout: the board, 2D or 3D, grows with the window instead
+    // of keeping its fixed size.
+    void setExpanding(bool on);
+    Board3d::Camera camera() const;
+    void setCamera(const Board3d::Camera &camera);
+    // Area a board square covers in this widget, in either view.
+    QRect squareGeometry(int row, int col) const;
     SelectionState selection() const;
     void setSelection(int row, int col, const QStringList &legalTargets);
     void setTarget(int row, int col);
     void clearSelection();
+    void beginPromotion(int row, int col);
+    bool isPromoting() const;
     bool isLegalTarget(int row, int col) const;
     void refresh();
     void refreshChangedSquares(const char previous[8][8]);
-    void refreshSelectionFootprint(const SelectionState &previous);
 
     bool whiteAtBottom() const;
     bool setWhiteAtBottom(bool whiteAtBottom);
@@ -71,20 +88,59 @@ public:
 signals:
     void squareActivated(int row, int col);
     void flipRequested();
+    void fullScreenRequested();
+    void view3dToggleRequested();
     void gameStatsVisibilityChanged(bool visible);
+    void promotionSelected(const QString &move);
+    void promotionCancelled();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
 
 private:
+    enum class SquareUpdate { Full, ShowPiece, HidePiece };
+    struct SquareFlags {
+        bool selected;
+        bool target;
+        bool legalHint;
+        bool feedback;
+        char piece;
+    };
+
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    SquareFlags squareFlags(int row, int col) const;
+    Board3d::View view3dCamera() const;
+    QTransform floorTransform() const;
+    void placeOverlays();
+    void fitSquares();
+    void paintBackground3d(const Board3d::View &view);
+    const Board3d::Layer &pieceLayer() const;
+    bool squareAt3d(const QPoint &pos, int &row, int &col) const;
+    void activateSquare(int row, int col);
+    void buildGameStatsPanel();
+    void buildPromotionPicker();
+    void positionPromotionPicker();
+    void selectPromotion(int choice);
+    void submitPromotion(int choice);
+    void cancelPromotion();
+    char displayedPiece(int row, int col) const;
     void invalidatePieceReveal();
     int boardRowForDisplay(int displayRow) const;
     int boardColForDisplay(int displayCol) const;
     int displayRowForBoard(int boardRow) const;
     int displayColForBoard(int boardCol) const;
-    void refreshCoordinates(bool force = false);
+    void refreshCoordinates();
+    void refreshSelectionFootprint(const SelectionState &previous);
     void setSquareStyle(int displayRow, int displayCol, const QString &style);
-    void refreshSquareStyle(int row, int col);
-    void refreshSquareVisual(int row, int col);
-    void refreshSquareIcon(int row, int col, bool visible);
-    void refreshSquareStyleByName(const QString &square);
+    void refreshSquareVisual(int row, int col, SquareUpdate update = SquareUpdate::Full);
     bool isFeedbackSquare(int row, int col) const;
     void revealSquarePair(int rowA, int colA, int rowB, int colB);
     void advancePieceReveal();
@@ -98,12 +154,35 @@ private:
     QLabel *rankLabelsRight_[8] = {};
     QPushButton *squares_[8][8] = {};
     QPushButton *flipButton_ = nullptr;
+    QPushButton *homeButton_ = nullptr;        // 3D: back to the home camera
+    QPushButton *cameraButton_ = nullptr;      // 3D: dragging and the wheel move the camera
+    QPushButton *fullScreenButton_ = nullptr;  // 3D: full-screen layout
+    QPushButton *viewButton_ = nullptr;        // 2D <-> 3D, in either view
     QWidget *statsPanel_ = nullptr;
+    QLabel *statsResult_ = nullptr;
+    QLabel *statsPartial_ = nullptr;
+    QLabel *statsNames_[2] = {};
+    QLabel *statsMetrics_[2][6] = {};
+    QLabel *statsShare_[2] = {};
+    QLabel *statsMaterial_[2] = {};
+    QGridLayout *statsCapturesLayout_[2] = {};
+    QVector<QLabel *> statsCaptures_[2];
     QTimer *revealTimer_ = nullptr;
     QTimer *flashTimer_ = nullptr;
     QTimer *feedbackTimer_ = nullptr;
+    QWidget *promotionPicker_ = nullptr;
+    QToolButton *promotionButtons_[4] = {};
+    QToolButton *promotionCancel_ = nullptr;
+    int promotionChoice_ = -1;
     QString squareStyleCache_[8][8];
     char board_[8][8] = {};
+    bool pieceShown_[8][8] = {};
+    mutable Board3d::Layer layer_;
+    mutable QByteArray layerKey_;
+    QImage background_;  // 3D room and frame, drawn again when the camera or theme changes
+    QByteArray backgroundKey_;
+    QImage floor_;
+    QByteArray floorKey_;
     SelectionState selection_;
     QVector<QPoint> morphSquares_;
     std::function<void(bool)> flashDone_;
@@ -121,8 +200,17 @@ private:
     bool botMode_ = false;
     bool feedbackOn_ = false;
     bool revealIsMorph_ = false;
-    bool coordinatesInitialized_ = false;
-    bool lastCoordinateWhiteAtBottom_ = false;
+    bool coordinatesDirty_ = true;
     bool whiteAtBottom_ = false;
     bool piecesVisible_ = false;
+    bool view3d_ = false;
+    int square_ = 52;        // 2D square side; grows with the full-screen board
+    int cursorRow_ = 7;     // keyboard cursor of the 3D view, display coordinates
+    int cursorCol_ = 4;
+    bool cursorShown_ = false;  // only after the arrow keys, not after a click
+    Board3d::Camera camera_;
+    Board3d::Camera pressCamera_;  // camera when the drag started
+    QPoint pressPos_;
+    bool pressed_ = false;   // a press that may still become a click
+    bool dragging_ = false;  // the pointer is orbiting the camera
 };

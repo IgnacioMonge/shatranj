@@ -5,6 +5,7 @@
 SECTION code_user
 
 PUBLIC _saveload_journal_append_ovl
+PUBLIC ja_tmp                   ; erase_classic reuses its directory prefix
 IFDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _stj_spxn_adopt_new
 ENDIF
@@ -16,7 +17,9 @@ EXTERN _esx_fwrite
 EXTERN _esx_fclose
 EXTERN _esx_fsync
 EXTERN _esx_funlink
+IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_mkdir
+ENDIF
 EXTERN _esx_handle
 EXTERN _esx_buf
 EXTERN _esx_count
@@ -31,7 +34,8 @@ EXTERN _spectrum_journal_count
 EXTERN _spectrum_journal_crc
 ENDIF
 
-NETCHESSZX_OVERLAY_CONTEXT EQU 0x5fe0
+INCLUDE "asm/app/overlay_layout.inc"
+NETCHESSZX_OVERLAY_CONTEXT EQU OVL_CONTEXT
 ; Must equal the linked _overlay_scratch_base; check_lowmem_layout.py proves it.
 ; Next: esxDOS runs every RST 8 with MMU1 = ROM and DivMMC over 0x0000..0x3FFF,
 ; so the 0x3C78 scratch cannot be a file buffer. SAVELOAD keeps one 160-byte
@@ -40,12 +44,15 @@ IFDEF NETCHESSZX_NEXT_BANKING
 PUBLIC ja_io_buf
 journal_append_buf EQU ja_io_buf
 ELSE
-journal_append_buf EQU 0x672B
+journal_append_buf EQU OVL_SCRATCH
 ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
 JA_CHUNK EQU 32
+; XFS pages its ROM over the overlay: a move record is written from scratch.
+JA_MOVE_SRC EQU journal_append_buf
 ELSE
 JA_CHUNK EQU 160
+JA_MOVE_SRC EQU ja_rec
 ENDIF
 ASSERT JA_CHUNK > 0
 ASSERT JA_CHUNK <= 160
@@ -66,7 +73,18 @@ ENDIF
 ; record is on the card, 0 otherwise. HL = 1/3 is the apply-time call: Classic
 ; and Next first paint SHATJRNL.NEW into the move list; then an armed switch
 ; is consumed without appending a record (see asm/spectrum/journal.asm).
+; ctx[0..1] may also point at a whole STJ2 note record outside the overlay
+; window (app.c note_store): its first byte is the length 0..32, below any
+; move text ('a'..'h'); it takes no timing sample.
 _saveload_journal_append_ovl:
+    ld hl, (NETCHESSZX_OVERLAY_CONTEXT)
+    ld a, h
+    or a
+    jr z, ja_sample             ; TAKEBACK or apply
+    ld a, (hl)
+    cp 0x21
+    jr c, ja_note
+ja_sample:
     call _game_stats_append
     ld hl, (NETCHESSZX_OVERLAY_CONTEXT)
     ld a, h
@@ -81,6 +99,9 @@ ja_replay_enter:
 IFDEF NETCHESSZX_SPECTRANEXT
     jp ja_apply_consume         ; RECOVERY has already painted the history
 ELSE
+    ld a, (_spectrum_journal_pend)
+    or a
+    call m, ja_close_live
     jp ja_replay_visible
 ENDIF
 ja_not_replay:
@@ -126,6 +147,18 @@ ja_promo_hit:                   ; B = 1 queen, 2 rook, 3 bishop, 4 knight, 0
     ld h, a                     ; (to >> 2) | promo << 4
 ja_have_rec:
     ld (ja_rec), hl
+    ld hl, JA_MOVE_SRC
+    ld bc, 2
+    jr ja_have_len
+ja_note:                        ; 0x81LL + ceil(LL / 2) text words
+    inc a
+    and 0xfe
+    add a, 2
+    ld c, a
+    ld b, 0
+ja_have_len:
+    ld (ja_ptr), hl
+    ld (ja_len), bc
     xor a                       ; a record follows the switch
     jr ja_run
 ja_apply_consume:
@@ -150,49 +183,56 @@ ELSE
     ld (_spectrum_journal_fd), a
     bit 0, c
     jp z, ja_create
-    ld hl, ja_new
-    call _esx_fopen
-    ld a, (_esx_handle)
-    or a
+    call ja_open_src
     jr z, ja_body_lost
-    ld (ja_src), a
+    call ja_read_chunk          ; buffer first chunk before opening TMP
+    jr c, ja_adopt_src_failed
+    ld a, c
+    push bc
+    cp JA_CHUNK
+    jr z, ja_adopt_open_dst     ; full chunk: keep NEW open for next read
+    or a
+    jr z, ja_adopt_eof_first
+    call ja_read_chunk          ; confirm EOF on NEW before closing
+    jr c, ja_adopt_src_pop_failed
+    ld a, b
+    or c
+    jr nz, ja_adopt_src_pop_failed
+ja_adopt_eof_first:
+    call ja_close_src           ; close NEW so TMP is created/synced alone
+ja_adopt_open_dst:
     call ja_create_tmp
+    pop bc
     jr z, ja_adopt_nocreate
     ld (ja_dst), a
-ja_adopt_lp:
-    call ja_read_chunk
-    jr c, ja_adopt_failed
-    ld a, c                    ; ja_read_chunk returns BC = bytes read
+    ld a, c
     or a
     jr z, ja_adopt_done
-    ld c, a
+ja_adopt_write:
     ld b, 0
     ld a, (ja_dst)
     ld (_esx_handle), a
     ld hl, journal_append_buf
     call ja_io_write
-IFDEF NETCHESSZX_RECOVERY
     jr nz, ja_adopt_failed
+IFDEF NETCHESSZX_RECOVERY
     call ja_link_chunk          ; C = bytes now in TMP
-    jr ja_adopt_lp
-ELSE
-    jr z, ja_adopt_lp
 ENDIF
-ja_adopt_failed:
-    ld a, (ja_dst)
-    ld (_esx_handle), a
-    call _esx_fclose            ; what reached TMP is the valid prefix
-    call ja_close_src
-    jr ja_disable
-ja_adopt_nocreate:
-    call ja_close_src
-    jr ja_create_failed
+    ld a, (ja_src)
+    or a
+    jr z, ja_adopt_done
+ja_adopt_lp:
+    call ja_read_chunk
+    jr c, ja_adopt_failed
+    ld a, c                    ; ja_read_chunk returns BC = bytes read
+    or a
+    jr nz, ja_adopt_write
 ja_adopt_done:
+    call ja_close_src
     ld a, (ja_dst)
     ld (_esx_handle), a
     call _esx_fsync             ; TMP durable before NEW goes: an apply-time
     jr c, ja_adopt_failed       ; adoption may wait minutes for a record
-    call ja_close_src
     ld hl, ja_new
     call _esx_funlink
     ld a, (ja_dst)
@@ -201,7 +241,23 @@ ja_body_lost:
 IFDEF NETCHESSZX_RECOVERY
     call ja_link_reset          ; the old TMP no longer names this history
 ENDIF
+ja_adopt_nocreate:
+    call ja_close_src
     jr ja_create_failed          ; old TMP is ineligible; NEW stays available
+ja_adopt_src_pop_failed:
+    pop bc
+ja_adopt_src_failed:
+IFDEF NETCHESSZX_RECOVERY
+    call ja_link_reset
+ENDIF
+    jr ja_adopt_close_src       ; TMP is not open yet: ja_dst is stale
+ja_adopt_failed:
+    ld a, (ja_dst)
+    ld (_esx_handle), a
+    call _esx_fclose            ; what reached TMP is the valid prefix
+ja_adopt_close_src:
+    call ja_close_src
+    jr ja_disable
 ja_live:
     ld a, (ja_norec)
     or a
@@ -226,16 +282,14 @@ ja_write:
     ld a, (_spectrum_journal_fd)
     and 0x3f
     ld (_esx_handle), a
-    ld hl, ja_rec
-    ld bc, 2
+    ld hl, (ja_ptr)
+    ld bc, (ja_len)
     call ja_io_write
     jr nz, ja_write_failed
     call _esx_fsync
     jr c, ja_write_failed
 IFDEF NETCHESSZX_RECOVERY
-    ld c, 2
-    ld de, ja_rec
-    call ja_link_add
+    call ja_link_record
 ENDIF
 ja_ok:
     ld hl, 1
@@ -268,6 +322,13 @@ ja_link_reset:
     dec hl
     ld (_spectrum_journal_crc), hl
     ret
+
+; The record just made durable: ja_len bytes at ja_ptr.
+ja_link_record:
+    ld a, (ja_len)
+    ld c, a
+    ld de, (ja_ptr)
+    jr ja_link_add
 
 ; C = even byte count at journal_append_buf (adoption chunk).
 ja_link_chunk:
@@ -386,8 +447,8 @@ ja_spxn_io:
     jr nz, ja_spxn_write_failed
     ld hl, (ja_rec)
     ld (journal_append_buf), hl ; XFS ROM pages over overlay-local ja_rec
-    ld hl, journal_append_buf
-    ld bc, 2
+    ld hl, (ja_ptr)             ; JA_MOVE_SRC, or a low-RAM note record
+    ld bc, (ja_len)
     call ja_io_write
     jr nz, ja_spxn_write_failed
     call _esx_fclose
@@ -395,9 +456,7 @@ ja_spxn_io:
     or a
     jr nz, ja_spxn_write_closed_failed
 IFDEF NETCHESSZX_RECOVERY
-    ld c, 2
-    ld de, journal_append_buf
-    call ja_link_add            ; the record is durable once CLOSE succeeds
+    call ja_link_record         ; the record is durable once CLOSE succeeds
 ENDIF
 ja_spxn_ok:
     ld hl, 1
@@ -538,17 +597,31 @@ ja_square:
     ret
 
 ja_close_live:
-    ld a, (_spectrum_journal_fd)
+    ld hl, _spectrum_journal_fd
+    ld a, (hl)
     and 0x3f
     ret z
     cp 0x3f
     ret z
+    ld (hl), 0
     ld (_esx_handle), a
     jp _esx_fclose
 
+ja_open_src:
+    ld hl, ja_new
+    call _esx_fopen
+    ld a, (_esx_handle)
+    ld (ja_src), a
+    or a
+    ret
+
 ja_close_src:
     ld a, (ja_src)
+    or a
+    ret z
     ld (_esx_handle), a
+    xor a
+    ld (ja_src), a
     jp _esx_fclose
 
 ; esxDOS: returns A = handle+1 and NZ, or Z on failure.
@@ -557,7 +630,7 @@ ja_close_src:
 ; the journal in flash, so it survives power-off like the checkpoints. An
 ; existing TMP is truncated in place with O_WRONLY|O_TRUNC (never O_CREAT on
 ; a flash path); a missing one is created after MKDIR. COMMIT follows either
-; way: on a file already in flash it returns EIO, which SpectraNext's
+; way: on a file already in flash it fails, which SpectraNext's
 ; open-update hardware proof records as expected and harmless.
 ja_create_tmp:
 IFDEF NETCHESSZX_RECOVERY
@@ -570,12 +643,10 @@ IFDEF NETCHESSZX_SPECTRANEXT
     ld a, (_esx_handle)
     or a
     jr nz, ja_create_opened     ; existing TMP: truncated in place
-ENDIF                           ; absent (or unreadable): create as before
-    ld hl, ja_dir
-IFDEF NETCHESSZX_SPECTRANEXT
+    ld hl, ja_dir               ; absent (or unreadable): create as before
     call ja_spxn_stage_path
-ENDIF
     call _esx_mkdir             ; also materializes a committed /CFG
+ENDIF
     ld hl, ja_tmp
 IFDEF NETCHESSZX_SPECTRANEXT
     call ja_spxn_stage_path
@@ -592,7 +663,7 @@ ja_create_opened:
     jr nz, ja_create_fail
     ld hl, ja_tmp
     call ja_spxn_stage_path
-    call _esx_commit            ; result ignored: flash paths answer EIO
+    call _esx_commit            ; result ignored: flash paths fail
     or 1                        ; NZ: TMP exists, committed or not
     ret
 ja_create_fail:
@@ -640,9 +711,6 @@ ja_off:
 ja_chunk_n:
     defw 0
 ELSE
-ja_dir:
-    defm "/SYS/CONFIG"
-    defb 0
 ja_tmp:
     defm "/SYS/CONFIG/SHATJRNL.TMP"
     defb 0
@@ -651,6 +719,10 @@ ja_new:
     defb 0
 ENDIF
 ja_rec:
+    defw 0
+ja_ptr:                         ; the record to append and its byte count
+    defw 0
+ja_len:
     defw 0
 ja_norec:
     defb 0

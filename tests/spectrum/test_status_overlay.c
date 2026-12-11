@@ -21,6 +21,8 @@ char netchesszx_direct_host[NETCHESSZX_DIRECT_HOST_MAX + 1u];
 uint16_t netchesszx_direct_port;
 #ifdef NETCHESSZX_SPECTRANEXT
 uint8_t netchesszx_link_match;
+char netchesszx_match_code[NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE];
+uint8_t netchesszx_match_code_on;
 #endif
 
 uint8_t netchesszx_local_color;
@@ -28,6 +30,7 @@ char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE] =
     NETCHESS_PROTO_NAME_PREFIX;
 char netchesszx_peer_name[NETCHESS_PLAYER_NAME_SIZE];
 static uint8_t test_panels_visible = 1u;
+static uint8_t test_ctx[8];
 static char test_labels[2][24];
 static uint8_t test_label_count;
 
@@ -126,7 +129,7 @@ static void expect_header_update(const char *white, const char *black,
     uint8_t count = 0u;
 
     test_label_count = 0u;
-    (void)status_moves_header_ovl(0);
+    (void)status_moves_header_ovl(test_ctx);
     if (white != NULL) {
         snprintf(expected[count++], sizeof(expected[0]), "%u,%u,%02x,%-10s",
              (unsigned)NETCHESSZX_INFO_HEADER_ROW,
@@ -220,14 +223,14 @@ static void test_moves_header(void)
 
         memcpy(before, netchesszx_host_ula, sizeof(before));
         test_label_count = 0u;
-        (void)status_moves_header_ovl(0);
+        (void)status_moves_header_ovl(test_ctx);
         ok &= (uint8_t)(memcmp(before, netchesszx_host_ula,
                                sizeof(before)) == 0);
         /* Unchanged labels are not even redrawn. */
         ok &= (uint8_t)(test_label_count == 0u);
         /* The peer name arrives: only that label is repainted. */
         strcpy(netchesszx_peer_name, "PEPE");
-        (void)status_moves_header_ovl(0);
+        (void)status_moves_header_ovl(test_ctx);
         ok &= (uint8_t)(test_label_count == 1u &&
                         strstr(test_labels[0], "PEPE") != NULL);
         netchesszx_peer_name[0] = '\0';
@@ -253,11 +256,29 @@ static void test_moves_header(void)
     test_panels_visible = 0u;
     test_label_count = 0u;
     netchesszx_host_ula[0] = 0x5au;
-    (void)status_moves_header_ovl(0);
+    (void)status_moves_header_ovl(test_ctx);
     if (test_label_count != 0u || netchesszx_host_ula[0] != 0x5au) {
         fprintf(stderr, "FAIL hidden panels must not be painted\n");
         ++failures;
     }
+    /* A review paints colour words over a blanked row, panels hidden and
+       names known. */
+    spectrum_moves_header_shown[0][0] = '\0';
+    spectrum_moves_header_shown[1][0] = '\0';
+    strcpy(netchesszx_player_name_line + NETCHESS_PROTO_NAME_PREFIX_LEN,
+           "IGNACIO");
+    strcpy(netchesszx_peer_name, "CONSTANTIN");
+    test_ctx[SPECTRUM_OVL_CTX_STATUS_REVIEW] = 1u;
+    test_label_count = 0u;
+    (void)status_moves_header_ovl(test_ctx);
+    if (test_label_count != 2u || strstr(test_labels[0], "WHITE") == NULL ||
+        strstr(test_labels[1], "BLACK") == NULL) {
+        fprintf(stderr, "FAIL review header keeps the colour words\n");
+        ++failures;
+    }
+    test_ctx[SPECTRUM_OVL_CTX_STATUS_REVIEW] = 0u;
+    netchesszx_player_name_line[NETCHESS_PROTO_NAME_PREFIX_LEN] = '\0';
+    netchesszx_peer_name[0] = '\0';
     test_panels_visible = 1u;
 }
 
@@ -372,6 +393,14 @@ int main(void)
                   NETCHESS_PLAT_UNKNOWN,
                   "MATCH (HOST) - CONNECTING",
                   "match host connects instead of listening");
+    /* The joining code takes the address slot once the controller sent it
+       (host) or Setup typed it (guest). */
+    strcpy(netchesszx_match_code, "7Q2X");
+    expect_status(STATUS_PHASE_CONNECTING,
+                  NETCHESS_PLAT_UNKNOWN,
+                  "MATCH 7Q2X (HOST) - CONNECTING",
+                  "match host shows its joining code in the address slot");
+    netchesszx_match_code[0] = '\0';
     expect_status(STATUS_PHASE_GAME,
                   NETCHESS_PLAT_SPCX,
                   "MATCH (HOST) VS SPCX",

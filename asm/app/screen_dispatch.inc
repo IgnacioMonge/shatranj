@@ -46,6 +46,10 @@ _netchesszx_setup_dispatch_overlay:
     jr z, setup_dispatch_time
     jr _netchesszx_setup_step_overlay
 setup_dispatch_not_editing:
+    ; QAOP and 5-8 move, except on an empty text field, which takes them
+    ; as its first character.
+    call setup_dispatch_typing
+    call nz, _netchesszx_setup_nav_key_alias
     ld a, l
     cp 0x81
     jr z, setup_dispatch_menu_nav
@@ -92,7 +96,18 @@ _netchesszx_config_load_overlay:
     jr setup_config_overlay
 _netchesszx_config_save_overlay:
     ld e, SPECTRUM_OVL_CONFIG_SAVE
+IFDEF NETCHESSZX_SPECTRANEXT
+    ld a, SPECTRUM_OVL_CONFIG
+    call call_overlay_cached_ae
+    ld a, l
+    or a
+    ret z
+    ld a, 19                        ; SPECTRUM_OVL_RECOVERY (SpectraNext)
+    ld e, 4                         ; SPECTRUM_OVL_RECOVERY_CONFIG_COMMIT
+    jp call_overlay_cached_ae
+ELSE
     jr setup_config_overlay
+ENDIF
 _netchesszx_config_defaults_overlay:
     ld e, SPECTRUM_OVL_CONFIG_DEFAULTS
 setup_config_overlay:
@@ -130,8 +145,8 @@ confirm_key_aliases:
     DEFB 13, 'y', 32, 'y', 0x8a, 'n'
 
 _netchesszx_setup_render_edit_line:
-    ld a, l
-    ld (NETCHESSZX_OVERLAY_CONTEXT), a
+    ; L = row (0xff all), H = Spectranext wait dots for CODE ON.
+    ld (NETCHESSZX_OVERLAY_CONTEXT), hl
     ld a, SPECTRUM_OVL_INPUT_EDIT
     ld e, SPECTRUM_OVL_INPUT_EDIT_SETUP_LINE_PRIVATE
     jp call_overlay_cached_ae
@@ -160,6 +175,44 @@ _netchesszx_setup_paint_attrs:
     ld a, SPECTRUM_OVL_MENU_CONFIG
     ld e, SPECTRUM_OVL_MENU_CONFIG_PAINT_ATTRS
     jp call_overlay_cached_ae
+
+; PLAYER_NAME: the screen module includes asm/ula/panel_draw.inc, except
+; the Next resident one.
+IFDEF NETCHESSZX_NEXT_RESIDENT
+INCLUDE "asm/app/player_name_layout.inc"
+ENDIF
+IFDEF NETCHESSZX_SPECTRANEXT
+INCLUDE "asm/app/link_match_layout.inc"
+ENDIF
+EXTERN _netchesszx_mqtt_code, _netchesszx_direct_host
+
+; Z when the cursor is on an empty text field: NAME, or JOIN's endpoint
+; (ROOM, IP or the MATCH code). Keeps L.
+setup_dispatch_typing:
+    ld a, (_setup_cursor)
+    ld de, PLAYER_NAME
+    cp 11                   ; ROW_NAME
+    jr z, setup_dispatch_empty
+    cp 2                    ; ROW_LINK2
+    ret nz
+    ld a, (_setup_choice)
+    dec a
+    ret nz
+    ld a, (_setup_choice + 1)
+    or a
+    ld de, _netchesszx_mqtt_code + 2
+    jr nz, setup_dispatch_empty
+    ld de, _netchesszx_direct_host
+IFDEF NETCHESSZX_SPECTRANEXT
+    ld a, (LINK_MATCH)
+    or a
+    jr z, setup_dispatch_empty
+    ld de, LINK_MATCH_CODE
+ENDIF
+setup_dispatch_empty:
+    ld a, (de)
+    or a
+    ret
 
 INCLUDE "asm/app/board_hints_clear.inc"
 

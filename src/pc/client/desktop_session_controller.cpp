@@ -63,6 +63,9 @@ bool DesktopSessionController::linkDown(uint8_t linkId)
         invalidateDeferredMqttActions();
     }
     session_.enqueueLinkDown(linkId);
+    if (pumping_) {
+        return true;
+    }
     return pump();
 }
 
@@ -258,8 +261,16 @@ bool DesktopSessionController::dispatchMqttBatch(
         if (blocked) {
             return false;
         }
+        const bool wasLinkClose = owned.action.type == SESSION_ACT_LINK_CLOSE;
         dispatch(owned.action, owned.payload, followups);
         if (generation != mqttDispatchGeneration_) {
+            if (wasLinkClose) {
+                for (uint8_t k = static_cast<uint8_t>(*next + 1u); k < batch.count; ++k) {
+                    if (batch.actions[k].action.type == SESSION_ACT_SESSION_CHANGED) {
+                        dispatch(batch.actions[k].action, batch.actions[k].payload, followups);
+                    }
+                }
+            }
             return false;
         }
         ++*next;

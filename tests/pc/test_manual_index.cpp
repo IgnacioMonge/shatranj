@@ -44,20 +44,25 @@ int main()
           "sections are addressed by position");
 
     const QString english = readManual("en");
-    const QString spanish = readManual("es");
-    check(!english.isEmpty() && !spanish.isEmpty(), "both manuals are bundled");
     const QList<ManualHeading> en = ManualIndex::headings(english);
-    const QList<ManualHeading> es = ManualIndex::headings(spanish);
-    check(levels(en) == levels(es), "both languages share the heading structure");
-    for (int section = 0; section < static_cast<int>(ManualSection::Count); ++section) {
-        check(!ManualIndex::sectionTitle(english, static_cast<ManualSection>(section)).isEmpty(),
-              "every ManualSection exists");
+    for (const char *language : {"en", "es", "fr", "de", "zh-CN", "ja"}) {
+        const QString manual = readManual(language);
+        if (manual.isEmpty()) {
+            std::printf("FAIL: %s manual is missing or empty\n", language);
+            ++failures;
+        }
+        check(levels(en) == levels(ManualIndex::headings(manual)),
+              "all languages share the heading structure");
+        for (int section = 0; section < static_cast<int>(ManualSection::Count); ++section) {
+            check(!ManualIndex::sectionTitle(manual, static_cast<ManualSection>(section)).isEmpty(),
+                  "every ManualSection exists in every language");
+        }
+        check(ManualIndex::sectionTitle(manual, ManualSection::Count).isEmpty(),
+              "no extra top-level sections");
     }
-    check(ManualIndex::sectionTitle(english, ManualSection::Count).isEmpty(),
-          "no extra top-level sections");
     check(ManualIndex::sectionTitle(english, ManualSection::Stockfish) ==
               QStringLiteral("Playing with Stockfish") &&
-              ManualIndex::sectionTitle(spanish, ManualSection::Stockfish) ==
+              ManualIndex::sectionTitle(readManual("es"), ManualSection::Stockfish) ==
               QStringLiteral("Jugar con Stockfish"),
           "engine section is where the Preferences link expects it");
 

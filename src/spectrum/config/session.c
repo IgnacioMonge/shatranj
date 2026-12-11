@@ -7,6 +7,9 @@ uint8_t netchesszx_board_theme_index = 0u;
 uint8_t netchesszx_piece_set_index = NETCHESSZX_PIECE_SET_STD;
 uint8_t netchesszx_board_light_attr = 0x38u;
 uint8_t netchesszx_board_dark_attr = 0x07u;
+uint8_t netchesszx_review_flags;
+uint8_t netchesszx_review_every_x;
+uint8_t netchesszx_audio_mute;
 #if defined(NETCHESSZX_FIXED_LOW_RAM)
 __at(NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR) uint8_t netchesszx_hinted_rows[8];
 #else

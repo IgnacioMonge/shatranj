@@ -38,42 +38,45 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Widgets Network Svg)
+find_package(QT NAMES Qt6 REQUIRED COMPONENTS Core Widgets Network Svg)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Widgets Network Svg)
 
-# All shared C sources are globbed: every refactor phase adds files under
-# src/common and a hand-maintained list drifts (recurring unresolved-symbol
-# link failures). CONFIGURE_DEPENDS re-runs the glob at build time.
+# Keep protocol/session reusable without linking chess rules or save codecs.
+# CONFIGURE_DEPENDS also picks up new files within each owned directory.
+file(GLOB SHATRANJ_COMMON_CORE_SOURCES CONFIGURE_DEPENDS
+    ../src/common/mqtt/*.c
+    ../src/common/protocol/*.c
+    ../src/common/session/*.c
+    ../src/common/space/*.c
+    ../src/common/stats/*.c
+)
 file(GLOB SHATRANJ_COMMON_SOURCES CONFIGURE_DEPENDS
-    ../src/common/*/*.c
+    ../src/common/chess/*.c
+    ../src/common/savegame/*.c
 )
 
+add_library(shatranj-common-core STATIC ${SHATRANJ_COMMON_CORE_SOURCES})
 add_library(shatranj-common STATIC ${SHATRANJ_COMMON_SOURCES})
-target_include_directories(shatranj-common PUBLIC ../src)
-set_target_properties(shatranj-common PROPERTIES
-    C_STANDARD 99
-    C_STANDARD_REQUIRED ON
-    AUTOMOC OFF
-    AUTOUIC OFF
-    AUTORCC OFF
-)
+target_link_libraries(shatranj-common PUBLIC shatranj-common-core)
+foreach(target IN ITEMS shatranj-common-core shatranj-common)
+    target_include_directories(${target} PUBLIC ../src)
+    set_target_properties(${target} PROPERTIES
+        C_STANDARD 99
+        C_STANDARD_REQUIRED ON
+        AUTOMOC OFF
+        AUTOUIC OFF
+        AUTORCC OFF
+    )
+endforeach()
 
 set(SHATRANJ_DESKTOP_CORE_SOURCES
-    ../src/pc/client/chess_helpers.cpp
     ../src/pc/client/desktop_session_adapter.cpp
     ../src/pc/client/desktop_session_controller.cpp
     ../src/pc/client/desktop_transport_codec.cpp
-    ../src/pc/client/save_game_store.cpp
-    ../src/pc/client/stockfish_release.cpp
-    ../src/pc/client/preferences.cpp
     ../src/pc/client/manual_index.cpp
-    ../src/pc/client/chess_helpers.h
     ../src/pc/client/desktop_session_adapter.h
     ../src/pc/client/desktop_session_controller.h
     ../src/pc/client/desktop_transport_codec.h
-    ../src/pc/client/save_game_store.h
-    ../src/pc/client/stockfish_release.h
-    ../src/pc/client/preferences.h
     ../src/pc/client/manual_index.h
 )
 
@@ -81,7 +84,7 @@ add_library(shatranj-desktop-core STATIC ${SHATRANJ_DESKTOP_CORE_SOURCES})
 target_include_directories(shatranj-desktop-core PUBLIC ../src)
 target_link_libraries(shatranj-desktop-core
     PUBLIC
-        shatranj-common
+        shatranj-common-core
         Qt${QT_VERSION_MAJOR}::Core
     PRIVATE
         Qt${QT_VERSION_MAJOR}::Network
@@ -92,28 +95,55 @@ set_target_properties(shatranj-desktop-core PROPERTIES
     AUTORCC OFF
 )
 
+add_library(shatranj-desktop-game STATIC
+    ../src/pc/client/chess_helpers.cpp
+    ../src/pc/client/chess_helpers.h
+    ../src/pc/client/game_review.cpp
+    ../src/pc/client/game_review.h
+    ../src/pc/client/save_game_store.cpp
+    ../src/pc/client/save_game_store.h
+    ../src/pc/client/stockfish_release.cpp
+    ../src/pc/client/stockfish_release.h
+    ../src/pc/client/preferences.cpp
+    ../src/pc/client/preferences.h
+)
+target_link_libraries(shatranj-desktop-game
+    PUBLIC shatranj-desktop-core shatranj-common
+)
+set_target_properties(shatranj-desktop-game PROPERTIES
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+)
+
+set(SHATRANJ_DESKTOP_WIDGETS_SOURCES
+    ../src/pc/client/command_input_widget.cpp
+    ../src/pc/client/command_input_widget.h
+    ../src/pc/client/window_chrome.cpp
+    ../src/pc/client/window_chrome.h
+    ../src/pc/client/ui_theme.h
+)
 set(SHATRANJ_CLIENT_UI_SOURCES
+    ../src/pc/client/game_review_dialog.cpp
+    ../src/pc/client/game_review_dialog.h
     ../src/pc/client/main_window.cpp
     ../src/pc/client/app_banner.cpp
     ../src/pc/client/board_widget.cpp
-    ../src/pc/client/command_input_widget.cpp
     ../src/pc/client/engine_installer.cpp
     ../src/pc/client/help_window.cpp
     ../src/pc/client/preferences_dialog.cpp
     ../src/pc/client/engine_player.cpp
     ../src/pc/client/piece_renderer.cpp
+    ../src/pc/client/board3d.cpp
     ../src/pc/client/main_window.h
     ../src/pc/client/app_banner.h
     ../src/pc/client/board_widget.h
-    ../src/pc/client/command_input_widget.h
     ../src/pc/client/engine_installer.h
     ../src/pc/client/help_window.h
     ../src/pc/client/preferences_dialog.h
     ../src/pc/client/engine_player.h
     ../src/pc/client/piece_renderer.h
-    ../src/pc/client/ui_theme.h
-    ../src/pc/client/window_chrome.cpp
-    ../src/pc/client/window_chrome.h
+    ../src/pc/client/board3d.h
 )
 set(SHATRANJ_CLIENT_APP_SOURCES
     ../src/pc/client/main.cpp
@@ -123,13 +153,21 @@ if(WIN32)
     list(APPEND SHATRANJ_CLIENT_APP_SOURCES "${SHATRANJ_WINDOWS_RESOURCE}")
 elseif(APPLE)
     enable_language(OBJCXX)
-    list(APPEND SHATRANJ_CLIENT_UI_SOURCES
+    list(APPEND SHATRANJ_DESKTOP_WIDGETS_SOURCES
         ../src/pc/client/mac_window_chrome.mm
     )
     list(APPEND SHATRANJ_CLIENT_APP_SOURCES shatranj.icns)
     set_source_files_properties(shatranj.icns PROPERTIES
         MACOSX_PACKAGE_LOCATION Resources
     )
+endif()
+
+add_library(shatranj-desktop-widgets STATIC ${SHATRANJ_DESKTOP_WIDGETS_SOURCES})
+target_include_directories(shatranj-desktop-widgets PUBLIC ../src)
+target_link_libraries(shatranj-desktop-widgets PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
+set_target_properties(shatranj-desktop-widgets PROPERTIES AUTOUIC OFF AUTORCC OFF)
+if(WIN32)
+    target_link_libraries(shatranj-desktop-widgets PRIVATE dwmapi)
 endif()
 
 # Keep the integration seam in this shared concrete target: main_window.cpp is
@@ -143,23 +181,17 @@ target_compile_definitions(shatranj-client-ui
 )
 target_link_libraries(shatranj-client-ui
     PUBLIC
-        shatranj-desktop-core
+        shatranj-desktop-game
+        shatranj-desktop-widgets
         Qt${QT_VERSION_MAJOR}::Widgets
         Qt${QT_VERSION_MAJOR}::Network
     PRIVATE
         Qt${QT_VERSION_MAJOR}::Svg
 )
-if(WIN32)
-    target_link_libraries(shatranj-client-ui PRIVATE dwmapi)
-endif()
 set_target_properties(shatranj-client-ui PROPERTIES AUTOUIC OFF)
 
-if(QT_VERSION_MAJOR EQUAL 6)
-    qt_standard_project_setup()
-    qt_add_executable(shatranj-client ${SHATRANJ_CLIENT_APP_SOURCES})
-else()
-    add_executable(shatranj-client ${SHATRANJ_CLIENT_APP_SOURCES})
-endif()
+qt_standard_project_setup()
+qt_add_executable(shatranj-client ${SHATRANJ_CLIENT_APP_SOURCES})
 
 # No .ui files in this project; AUTOUIC would misread src/common/ui_messages.h
 # (ui_ prefix) as a uic-generated header and demand a missing messages.ui.
@@ -286,19 +318,38 @@ if(BUILD_TESTING)
         ../tests/pc/test_desktop_session_controller.cpp
     )
     shatranj_add_desktop_test(
+        shatranj-desktop-game-ports-test
+        pc-desktop-game-ports
+        ../tests/pc/test_desktop_game_ports.cpp
+    )
+    shatranj_add_desktop_test(
+        shatranj-game-review-test
+        pc-game-review
+        ../tests/pc/test_game_review.cpp
+        shatranj-desktop-game
+    )
+    add_executable(shatranj-game-review-ui-test ../tests/pc/test_game_review_ui.cpp)
+    target_include_directories(shatranj-game-review-ui-test PRIVATE ../src)
+    target_link_libraries(shatranj-game-review-ui-test PRIVATE shatranj-client-ui)
+    add_test(NAME pc-game-review-ui COMMAND shatranj-game-review-ui-test)
+
+    shatranj_add_desktop_test(
         shatranj-save-game-store-test
         pc-save-game-store
         ../tests/pc/test_save_game_store.cpp
+        shatranj-desktop-game
     )
     shatranj_add_desktop_test(
         shatranj-chess-helpers-test
         pc-chess-helpers
         ../tests/pc/test_chess_helpers.cpp
+        shatranj-desktop-game
     )
     shatranj_add_desktop_test(
         shatranj-preferences-test
         pc-preferences
         ../tests/pc/test_preferences.cpp
+        shatranj-desktop-game
     )
     shatranj_add_desktop_test(
         shatranj-manual-index-test
@@ -311,6 +362,7 @@ if(BUILD_TESTING)
         shatranj-stockfish-release-test
         pc-stockfish-release
         ../tests/pc/test_stockfish_release.cpp
+        shatranj-desktop-game
     )
     shatranj_add_desktop_test(
         shatranj-direct-adapter-test
@@ -381,6 +433,23 @@ if(BUILD_TESTING)
     )
     add_test(NAME pc-ux-widgets COMMAND shatranj-ux-widgets-test)
 
+    add_executable(shatranj-promotion-selection-test ../tests/pc/test_promotion_selection.cpp)
+    target_include_directories(shatranj-promotion-selection-test PRIVATE ../src)
+    target_link_libraries(shatranj-promotion-selection-test PRIVATE shatranj-client-ui)
+    set_target_properties(shatranj-promotion-selection-test PROPERTIES
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    add_test(NAME pc-promotion-selection COMMAND shatranj-promotion-selection-test)
+    set_tests_properties(pc-promotion-selection PROPERTIES TIMEOUT 60)
+
+    # Headless desktop peer for tools/e2e_bench.py; ctest only checks it boots.
+    add_executable(shatranj-e2e-driver ../tests/pc/e2e_driver.cpp)
+    target_include_directories(shatranj-e2e-driver PRIVATE ../src)
+    target_link_libraries(shatranj-e2e-driver PRIVATE shatranj-client-ui)
+    set_target_properties(shatranj-e2e-driver PROPERTIES
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    add_test(NAME pc-e2e-driver COMMAND shatranj-e2e-driver --self-test)
+    set_tests_properties(pc-e2e-driver PROPERTIES TIMEOUT 60)
+
     add_test(NAME pc-client-assets
         COMMAND ${CMAKE_COMMAND} -E compare_files
                 "${SHATRANJ_DESKTOP_ASSET_SOURCE}/piece_sets/merida/wK.svg"
@@ -401,7 +470,7 @@ if(BUILD_TESTING)
                 "${SHATRANJ_DESKTOP_ASSET_SOURCE}/about/banner-board.png"
                 "${SHATRANJ_DESKTOP_ASSET_DEST}/about/banner-board.png"
     )
-    foreach(manual_language IN ITEMS en es)
+    foreach(manual_language IN ITEMS en es fr de zh-CN ja)
         add_test(NAME pc-client-manual-${manual_language}-asset
             COMMAND ${CMAKE_COMMAND} -E compare_files
                     "${SHATRANJ_DESKTOP_ASSET_SOURCE}/manual/manual.${manual_language}.md"
@@ -414,6 +483,9 @@ if(BUILD_TESTING)
         # STATUS_DLL_NOT_FOUND (0xc0000135) unless the caller hand-edits PATH.
         set_tests_properties(pc-desktop-session-controller
                              pc-desktop-transport-codec
+                             pc-desktop-game-ports
+                             pc-game-review
+                             pc-game-review-ui
                              pc-save-game-store
                              pc-chess-helpers
                              pc-stockfish-release
@@ -424,7 +496,9 @@ if(BUILD_TESTING)
                              pc-mqtt-tx-failure
                              pc-engine-flow
                              pc-piece-renderer
-                             pc-ux-widgets PROPERTIES
+                             pc-ux-widgets
+                             pc-promotion-selection
+                             pc-e2e-driver PROPERTIES
             ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt${QT_VERSION_MAJOR}::Core>"
         )

@@ -45,15 +45,27 @@ INCLUDE "next_graphics_defs.asm"
     jp draw_square_mark
     jp next_draw_legal_hints
     jp clear_right_pixel_band_abs
-    jp draw_ikkle_text_abs_y
+    jp next_retired_timer_char   ; retired: only log_view used it
     jp compute_pixel_base
     jp pixel_down_hl
-    jp clear_text_row
+    jp next_retired_timer_char   ; retired: only log_view used it
     jp draw_text64_line_attr_fast
-    jp draw_char64_at_tmp
-    jp draw_input_cursor_at_tmp
+    jp next_retired_timer_char   ; retired: only log_view used it
+    jp next_retired_timer_char   ; retired: only log_view used it
+    jp next_graphics_bank_init
+    jp next_graphics_bank_set
+    jp next_graphics_bank_about
+    jp _spectrum_render_move_at
+    jp _spectrum_render_moves
+    jp _spectrum_render_chat
+    jp _spectrum_render_chat_at
+    jp _spectrum_render_input
+    jp _spectrum_render_input_cell
+    jp _spectrum_render_moves_scroll
+    jp _spectrum_render_chat_scroll
 
 next_retired_timer_char:
     ret
 
 INCLUDE "asm/next/screen.asm"
+INCLUDE "asm/next/graphics_bank_next.asm"

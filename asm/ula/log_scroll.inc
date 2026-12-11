@@ -1,4 +1,4 @@
-; Log panel scroll: resident on Next, GUI_LOG overlay code on ULA builds.
+; Log panel scroll: extension bank on Next, GUI_LOG overlay code on ULA builds.
 PUBLIC _spectrum_render_moves_scroll
 PUBLIC _spectrum_render_chat_scroll
 

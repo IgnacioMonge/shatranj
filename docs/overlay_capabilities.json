@@ -1,11 +1,12 @@
 {
-  "description": "Source-level overlay resident-symbol capability policy. Debt caps are allowed temporarily but must shrink during the modular refactor. board_view is the resident board presentation adapter exposed to rules/hints overlays; it is currently an explicit, checked alias boundary over GUI-owned redraw/flip state.",
+  "description": "Source-level overlay ownership and resident-symbol capability policy. Atlas entries declare their owner. Debt caps are allowed temporarily but must shrink during the modular refactor. board_view is the resident board presentation adapter exposed to rules/hints overlays; it is currently an explicit, checked alias boundary over GUI-owned redraw/flip state.",
   "board_view_aliases": {
     "_spectrum_board_view_flipped": "_spectrum_gui_board_flipped",
     "_spectrum_board_view_redraw_square": "_spectrum_gui_redraw_square"
   },
   "overlays": {
     "about": {
+      "owner": "mixed",
       "allowed_caps": [
         "render",
         "storage"
@@ -15,24 +16,29 @@
         "ovl_read_chunked",
         "spxn_dat_bind",
         "spectrum_game_stats",
+        "spectrum_gui_about_visible_state",
         "netchesszx_session_state",
         "spectrum_journal_pend",
         "netchesszx_local_color",
         "netchesszx_board_light_attr",
         "spectrum_frame_wait",
         "spectrum_append_u16",
-        "piece_sprites_16x16",
         "pixel_down_hl"
       ]
     },
     "board": {
+      "owner": "game",
       "allowed_caps": [
         "board",
+        "config",
         "libc",
-        "runtime"
+        "runtime",
+        "storage",
+        "text"
       ]
     },
     "config": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "libc",
@@ -42,12 +48,15 @@
         "text"
       ],
       "allowed_symbols": [
+        "netchess_mqtt_session_parse_u16_token",
         "spxn_rom_error",
         "spectrum_net_background_drain",
-        "setup_config_record"
+        "setup_config_record",
+        "spectrum_next_3d_start_view"
       ]
     },
     "control": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "runtime",
@@ -76,6 +85,7 @@
       ]
     },
     "direct": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "direct_state",
@@ -93,13 +103,25 @@
         "current_attr",
         "draw_ikkle_inline",
         "draw_text64_line_attr_fast",
+        "netchess_mqtt_session_parse_u16_token",
         "pixel_down_hl",
         "spectrum_render_ikkle_abs_at",
         "spectrum_gui_set_status",
-        "spectrum_gui_notify_persistent"
+        "spectrum_gui_notify_persistent",
+        "spectrum_gui_notify",
+        "netchess_after_prefix",
+        "netchess_direct_hello_guest",
+        "netchess_direct_host_hello_prefix",
+        "netchess_direct_start_prefix",
+        "netchess_text_is",
+        "netchesszx_session_role"
       ]
     },
+    "link": {
+      "owner": "core"
+    },
     "fileui": {
+      "owner": "core",
       "allowed_caps": [
         "libc",
         "render",
@@ -108,12 +130,33 @@
         "text"
       ],
       "allowed_symbols": [
+        "spxn_rom_error",
         "spectrum_fileui_count",
         "spectrum_fileui_used_mask",
+        "spectrum_fileui_review",
+        "spectrum_net_background_drain",
+        "netchesszx_review_flags"
+      ]
+    },
+    "review_files": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "render",
+        "runtime",
+        "storage",
+        "text"
+      ],
+      "allowed_symbols": [
+        "spxn_rom_error",
+        "spectrum_fileui_count",
+        "spectrum_fileui_used_mask",
+        "spectrum_fileui_review",
         "spectrum_net_background_drain"
       ]
     },
     "gui_log": {
+      "owner": "core",
       "allowed_caps": [
         "gui",
         "gui_state",
@@ -125,11 +168,21 @@
         "uart"
       ],
       "allowed_symbols": [
+        "active_coord_valid",
+        "board_coords_dirty",
+        "clear_right_pixel_band_abs",
         "compute_pixel_base",
+        "move_ptr",
         "netchesszx_asm_move_parse_coords",
+        "netchesszx_local_color",
         "netchesszx_move_parse_coords",
+        "next3d_mode",
+        "notify_internal",
         "piece_scan",
         "pixel_down_hl",
+        "render_current_log_line",
+        "render_skip_clear",
+        "spectrum_audio_cue",
         "tmp_scan"
       ]
     },
@@ -140,6 +193,7 @@
         "gui_state",
         "libc",
         "net",
+        "overlay",
         "render",
         "runtime",
         "session",
@@ -157,6 +211,7 @@
       ]
     },
     "input_edit": {
+      "owner": "mixed",
       "allowed_caps": [
         "gui",
         "gui_state",
@@ -172,11 +227,17 @@
         "local_input_len",
         "local_input_cursor",
         "local_input_mode",
+        "spectrum_board_view_flipped",
         "input_history_count",
-        "input_history_pos"
+        "input_history_pos",
+        "spectrum_editor_note_counter",
+        "spectrum_editor_max_len",
+        "spectrum_editor_floor",
+        "spectrum_streq"
       ]
     },
     "menu_config": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "gui",
@@ -191,6 +252,7 @@
       ],
       "allowed_symbols": [
         "clear_right_panel_rows",
+        "clear_right_text_row",
         "draw_ikkle_inline",
         "draw_right_hline",
         "edit_max",
@@ -199,20 +261,37 @@
         "setup_action_focus",
         "setup_config_dirty",
         "setup_time_focus",
-        "setup_timezone_text"
+        "setup_timezone_text",
+        "setup_row_step",
+        "setup_row_shown",
+        "setup_row_bit_bc",
+        "setup_row_mask_has_bc",
+        "spectrum_uart_background_pump",
+        "font_scanline",
+        "tmp_scan",
+        "ovl_dat_read",
+        "ovl_bank_copy",
+        "ovl_piece_cache_ready"
       ]
     },
     "menu_logic": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "gui_state",
         "libc",
         "render",
         "runtime",
+        "storage",
         "text"
+      ],
+      "allowed_symbols": [
+        "ovl_dat_read",
+        "spectrum_info_clear_tail"
       ]
     },
     "mqtt_connect": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "gui",
@@ -226,13 +305,24 @@
         "session",
         "spectranext_net",
         "text",
-        "time"
+        "time",
+        "uart"
       ],
       "allowed_symbols": [
-        "spectrum_uart_flush"
+        "spectrum_uart_flush",
+        "spectrum_input_pending_event",
+        "line_buf",
+        "netchess_mqtt_session_parse_host",
+        "netchess_mqtt_session_parse_sid_end",
+        "uart_ring_head",
+        "uart_ring_tail",
+        "net_uart_ready",
+        "net_uart_read",
+        "direct_reset_rx_state"
       ]
     },
     "mqtt_tx": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "libc",
@@ -247,10 +337,16 @@
         "netchess_after_prefix",
         "line_buf",
         "spectrum_uart_send_crlf",
-        "spectrum_uart_send_string"
+        "spectrum_uart_send_string",
+        "spectrum_gui_time_changed",
+        "spectrum_time_clock_frames",
+        "spectrum_time_day_delta",
+        "spectrum_time_runtime_fat_date",
+        "spectrum_time_state"
       ]
     },
     "rules": {
+      "owner": "game",
       "allowed_caps": [
         "board",
         "board_view",
@@ -260,10 +356,13 @@
         "runtime"
       ],
       "allowed_symbols": [
-        "board_theme_hint_inks"
+        "board_theme_hint_inks",
+        "next3d_mode",
+        "c3d_change"
       ]
     },
     "restore": {
+      "owner": "mixed",
       "allowed_caps": [
         "board",
         "libc",
@@ -271,6 +370,7 @@
       ]
     },
     "time_config": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "gui",
@@ -294,6 +394,7 @@
       ]
     },
     "time": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "net",
@@ -305,6 +406,7 @@
       ]
     },
     "journal": {
+      "owner": "mixed",
       "allowed_caps": [
         "net",
         "runtime",
@@ -315,10 +417,13 @@
         "spxn_regs",
         "spxn_xfs_fseek",
         "spectrum_journal_fd",
-        "spectrum_journal_pend"
+        "spectrum_journal_pend",
+        "spectrum_stj_info",
+        "spectrum_stj_info_load"
       ]
     },
     "recovery": {
+      "owner": "mixed",
       "allowed_caps": [
         "board_view",
         "config",
@@ -332,12 +437,17 @@
         "spectrum_journal_pend",
         "spectrum_journal_count",
         "spectrum_journal_crc",
+        "spectrum_stj_info",
+        "spectrum_net_runtime_fat_date",
+        "spectrum_net_runtime_fat_time",
+        "spectrum_net_runtime_fat_day_delta",
         "side_to_move",
         "castle_rights",
         "ep_square"
       ]
     },
     "saveload": {
+      "owner": "mixed",
       "allowed_caps": [
         "libc",
         "net",
@@ -364,6 +474,7 @@
       ]
     },
     "setup": {
+      "owner": "core",
       "allowed_caps": [
         "config",
         "gui_state",
@@ -373,12 +484,119 @@
         "text"
       ],
       "allowed_symbols": [
+        "c3d_ready",
         "edit_buf",
         "edit_max",
         "spectrum_gui_edit_bind",
         "spectrum_gui_edit_hide",
         "spectrum_gui_edit_key",
-        "netchess_mqtt_session_parse_u16_token"
+        "netchess_mqtt_session_parse_u16_token",
+        "setup_row_step",
+        "setup_row_order_step",
+        "setup_row_mask_has_bc",
+        "setup_row_bit_bc",
+        "setup_row_visible"
+      ]
+    },
+    "review_io": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "render",
+        "runtime",
+        "storage",
+        "text"
+      ],
+      "allowed_symbols": [
+        "ovl_bank_copy",
+        "ovl_review_ram_capacity",
+        "spectrum_classic_128k",
+        "spxn_regs",
+        "spxn_rom_error",
+        "spxn_rom_error_clear",
+        "spxn_rom_ixcall"
+      ]
+    },
+    "review": {
+      "owner": "game",
+      "allowed_caps": [
+        "config",
+        "input",
+        "libc",
+        "render",
+        "runtime",
+        "text",
+        "time"
+      ]
+    },
+    "review_info": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "render",
+        "runtime",
+        "text"
+      ]
+    },
+    "review_pgn": {
+      "owner": "game",
+      "allowed_caps": [
+        "config",
+        "input",
+        "libc",
+        "render",
+        "runtime",
+        "text",
+        "time"
+      ]
+    },
+    "study": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "runtime",
+        "render",
+        "text",
+        "time",
+        "input",
+        "gui"
+      ],
+      "allowed_symbols": [
+        "taboption_set_menu",
+        "taboption_menu",
+        "netchesszx_board_theme_apply",
+        "netchesszx_board_theme_index",
+        "net_uart_direct_idle_ticks",
+        "spectrum_next_3d_toggle",
+        "netchesszx_review_flags",
+        "netchesszx_review_every_x"
+      ]
+    },
+    "pgn_text": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "runtime"
+      ]
+    },
+    "pgn_tag": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "render",
+        "runtime"
+      ]
+    },
+    "pgn_san": {
+      "owner": "game",
+      "allowed_caps": [
+        "libc",
+        "render",
+        "runtime",
+        "text"
+      ],
+      "allowed_symbols": [
+        "clear_right_pixel_band_abs"
       ]
     }
   }

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "common/game_limits.h"
 
 
 #define NETCHESSZX_SAVE_HOST_WHITE 0u
@@ -29,11 +30,12 @@
 #define NETCHESSZX_SAVE_PIECE_COUNT 14u
 #define NETCHESSZX_SAVE_PIECE_RESERVED 7u
 
-#define NETCHESSZX_SAVE_WIRE_VERSION 1u
-#define NETCHESSZX_SAVE_WIRE_SIZE 45u
-#define NETCHESSZX_SAVE_WIRE_B64_SIZE 60u
-#define NETCHESSZX_SAVE_WIRE_CHUNK_SIZE 30u
-#define NETCHESSZX_SAVE_RESTORE_FRAME_MAX 35u
+/* Core RESTORE framing over the game's snapshot (common/game_limits.h). */
+#define NETCHESSZX_SAVE_WIRE_VERSION GAME_SNAPSHOT_WIRE_VERSION
+#define NETCHESSZX_SAVE_WIRE_SIZE GAME_SNAPSHOT_WIRE_SIZE
+#define NETCHESSZX_SAVE_WIRE_B64_SIZE (NETCHESSZX_SAVE_WIRE_SIZE / 3u * 4u)
+#define NETCHESSZX_SAVE_WIRE_CHUNK_SIZE (NETCHESSZX_SAVE_WIRE_B64_SIZE / 2u)
+#define NETCHESSZX_SAVE_RESTORE_FRAME_MAX (NETCHESSZX_SAVE_WIRE_CHUNK_SIZE + 5u)
 
 /* Internal fixed-size encoder: chunk is 0 or 1, wire has 60 bytes and out
    has 36 bytes. Arguments are side-effect-free storage expressions. */

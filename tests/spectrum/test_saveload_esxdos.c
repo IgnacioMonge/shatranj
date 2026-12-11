@@ -208,6 +208,21 @@ int main(void)
     CHECK(result == SPECTRUM_OVL_SAVELOAD_ERR_OPEN);
     CHECK(file_present);
 
+    /* The review browser erases by full 8.3 name: saved games and PGN files
+       alike. A bare slot name still gets the .STJ extension. */
+    CHECK(netchesszx_saveload_test_erase("G14.PGN", &result) == 1u);
+    CHECK(result == SPECTRUM_OVL_SAVELOAD_OK);
+    CHECK(strcmp(last_path, "/SYS/CONFIG/G14.PGN") == 0);
+    CHECK(netchesszx_saveload_test_erase("0168jf26.stj", &result) == 1u);
+    CHECK(strcmp(last_path, "/SYS/CONFIG/0168JF26.STJ") == 0);
+    CHECK(netchesszx_saveload_test_erase("SAVE01", &result) == 1u);
+    CHECK(strcmp(last_path, "/SYS/CONFIG/SAVE01.STJ") == 0);
+    CHECK(netchesszx_saveload_test_erase("A.B.C", &result) == 0u);
+    CHECK(result == SPECTRUM_OVL_SAVELOAD_ERR_NAME);
+    CHECK(netchesszx_saveload_test_erase(".PGN", &result) == 0u);
+    CHECK(netchesszx_saveload_test_erase("LONGNAME9.PGN", &result) == 0u);
+    CHECK(netchesszx_saveload_test_erase("G14.PGNX", &result) == 0u);
+
     file_present = 0u;
     short_write = 1u;
     CHECK(netchesszx_saveload_test_save("02", payload, &result) == 0u);

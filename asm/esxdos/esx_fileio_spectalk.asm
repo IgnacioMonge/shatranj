@@ -14,11 +14,17 @@ ELSE
 PUBLIC _esx_fopen
 PUBLIC _esx_fread
 PUBLIC _esx_fclose
+IFNDEF ESX_NO_CREATE
 PUBLIC _esx_fcreate
+ENDIF
+IFNDEF ESX_NO_CREATE_NEW
 PUBLIC _esx_fcreate_new
+ENDIF
 PUBLIC _esx_fwrite
 PUBLIC _esx_funlink
+IFNDEF ESX_NO_MKDIR
 PUBLIC _esx_mkdir
+ENDIF
 ENDIF
 
 PUBLIC _esx_handle
@@ -76,6 +82,12 @@ IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, next_extension_page
 ENDIF
     jr nc, esx_open_ok
+    cp 5                ; ENOENT: a missing save directory is empty
+    ld bc, 0
+    jr z, esx_dir_open_error
+    dec bc              ; all other errors are not an empty directory
+esx_dir_open_error:
+    ld (_esx_result), bc
     ld a, 0xff
 esx_open_ok:
     inc a
@@ -84,7 +96,7 @@ esx_open_ok:
 
 ; void esx_readdir(void)
 ; Input: _esx_handle (dir), _esx_buf = entry buffer (>= 24 bytes)
-; Output: _esx_result = 1 entry read, 0 on end/error. Preserves IY and IX.
+; Output: _esx_result = 1 entry, 0 end, 0xffff error. Preserves IY and IX.
 _esx_readdir:
     push iy
     push ix
@@ -104,7 +116,7 @@ ENDIF
     ld b, 0
     jr esx_io_ok
 esx_rd_none:
-    ld bc, 0
+    ld bc, 0xffff
 esx_io_ok:
     ld (_esx_result), bc
 esx_pop_ix_iy_ret:
@@ -122,16 +134,22 @@ _esx_fopen:
     ld b, 0x01          ; FA_READ
     jr esx_open_common
 
+IFNDEF ESX_NO_CREATE
 _esx_fcreate:
 IFDEF ESX_JOURNAL
     ld b, 0x0F          ; FA_READ | FA_WRITE | FA_CREATE_AL: SAVE rereads TMP
 ELSE
     ld b, 0x0E          ; FA_WRITE | FA_CREATE_AL (0x02 write + 0x0C create/trunc)
 ENDIF
+IFNDEF ESX_NO_CREATE_NEW
     jr esx_open_common
+ENDIF
+ENDIF
 
+IFNDEF ESX_NO_CREATE_NEW
 _esx_fcreate_new:
     ld b, 0x06          ; FA_WRITE | FA_CREATE_NEW: never truncate an old file
+ENDIF
 
 PUBLIC esx_open_common
 esx_open_common:
@@ -166,10 +184,7 @@ esx_open_ok:
 _esx_fread:
     push iy
     push ix
-    ld a, (_esx_handle)
-    dec a
-    ld ix, (_esx_buf)
-    ld bc, (_esx_count)
+    call esx_io_setup
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -208,10 +223,7 @@ ENDIF
 _esx_fwrite:
     push iy
     push ix
-    ld a, (_esx_handle)
-    dec a
-    ld ix, (_esx_buf)
-    ld bc, (_esx_count)
+    call esx_io_setup
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -231,6 +243,14 @@ esx_pop_ix_iy_ret:
     pop iy
     ret
 
+; The helper return is popped before mapping the ROM for RST 8.
+esx_io_setup:
+    ld a, (_esx_handle)
+    dec a
+    ld ix, (_esx_buf)
+    ld bc, (_esx_count)
+    ret
+
 ; void esx_funlink(const char *path) __z88dk_fastcall
 ; Output: _esx_result = 1 on success, 0 on error. Preserves IY and IX.
 _esx_funlink:
@@ -247,14 +267,16 @@ ENDIF
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, next_extension_page
 ENDIF
-    ld bc, 1
-    jr nc, esx_io_ok
-    ld bc, 0
+    sbc a, a
+    inc a
+    ld c, a
+    ld b, 0
     jr esx_io_ok
 
 ; void esx_mkdir(const char *path) __z88dk_fastcall
 ; Existing-directory errors are intentionally left to the following F_OPEN.
 ; Preserves IY and IX.
+IFNDEF ESX_NO_MKDIR
 _esx_mkdir:
     push iy
     push ix
@@ -270,5 +292,6 @@ IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, next_extension_page
 ENDIF
     jr esx_pop_ix_iy_ret
+ENDIF
 
 ENDIF

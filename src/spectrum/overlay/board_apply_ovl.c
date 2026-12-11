@@ -11,10 +11,7 @@ extern uint8_t side_to_move;
 extern uint8_t castle_rights;
 extern int8_t ep_square;
 
-uint8_t abs_delta(uint8_t a, uint8_t b);
-uint8_t piece_side(char piece);
 int8_t rules_piece_from_char(char piece);
-char promotion_piece(char pawn, char promo);
 
 #include "spectrum/board/board_apply_impl.h"
 

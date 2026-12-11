@@ -27,7 +27,8 @@ def main():
         library = tmp / "oracle.dll"
         subprocess.run([
             required_tool("gcc"), "-shared", "-fPIC", "-Isrc",
-            "src/common/chess/game_stats.c", "-o", str(library),
+            "src/common/chess/game_stats.c", "src/common/stats/turn_stats.c",
+            "-o", str(library),
         ], cwd=ROOT, check=True)
         oracle = ctypes.CDLL(str(library))
         cleanup.callback(_ctypes.FreeLibrary if os.name == "nt" else _ctypes.dlclose,

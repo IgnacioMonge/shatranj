@@ -160,12 +160,22 @@ static uint8_t saveload_ensure_dir(void)
 }
 #endif
 
-static uint8_t saveload_name_char_ok(char c)
+/* FAT 8.3 short-name characters: the names REVIEW GAMES can list. */
+static uint8_t saveload_name_char_ok(char c) __z88dk_fastcall
 {
-    return (uint8_t)((c >= 'A' && c <= 'Z') ||
-                     (c >= 'a' && c <= 'z') ||
-                     (c >= '0' && c <= '9') ||
-                     c == '_');
+    static const char bad[] = "\"*+,./:;<=>?[\\]|";
+    uint8_t u = (uint8_t)c;
+    uint8_t i;
+
+    if (u <= 0x20u || u == 0x7Fu) {
+        return 0u;
+    }
+    for (i = 0u; i < (uint8_t)(sizeof(bad) - 1u); ++i) {
+        if (u == (uint8_t)bad[i]) {
+            return 0u;
+        }
+    }
+    return 1u;
 }
 
 static char saveload_upper(char c) __z88dk_fastcall
@@ -283,6 +293,7 @@ static uint8_t saveload_build_path(const char *name, uint8_t stamp_slot)
 {
     uint8_t i;
     uint8_t out = 0u;
+    uint8_t ext_at = 0u;
 
     if (name == 0 || name[0] == '\0') {
         return 0u;
@@ -302,20 +313,28 @@ static uint8_t saveload_build_path(const char *name, uint8_t stamp_slot)
     } else
 #endif
     {
+        /* The review browser erases by full 8.3 name (.STJ or .PGN): one
+           dot after the base keeps up to three extension characters. */
         for (i = 0u; name[i] != '\0'; ++i) {
-            if (i >= SAVELOAD_NAME_MAX || !saveload_name_char_ok(name[i])) {
+            if (name[i] == '.' && i != 0u && ext_at == 0u) {
+                ext_at = i;
+            } else if (i >= (ext_at ? (uint8_t)(ext_at + 4u) : SAVELOAD_NAME_MAX) ||
+                       !saveload_name_char_ok(name[i])) {
                 return 0u;
             }
             saveload_path[out++] = saveload_upper(name[i]);
         }
+        if (ext_at && i != (uint8_t)(ext_at + 4u)) {
+            return 0u;
+        }
     }
-    for (i = 0u; saveload_ext[i] != '\0'; ++i) {
+    for (i = 0u; !ext_at && saveload_ext[i] != '\0'; ++i) {
         saveload_path[out++] = saveload_ext[i];
     }
     saveload_path[out] = '\0';
     return 1u;
 }
-static const char *saveload_ctx_name(uint8_t *ctx)
+static const char *saveload_ctx_name(uint8_t *ctx) __z88dk_fastcall
 {
     return (const char *)((uint16_t)ctx[SPECTRUM_OVL_CTX_SAVELOAD_NAME_LO] |
                           ((uint16_t)ctx[SPECTRUM_OVL_CTX_SAVELOAD_NAME_HI] << 8));
@@ -333,7 +352,7 @@ static uint8_t saveload_erase_file(const char *name, uint8_t *result)
 #endif
     *result = SPECTRUM_OVL_SAVELOAD_ERR_OPEN;
 #ifdef NETCHESSZX_SPECTRANEXT
-    /* Flash-backed XFS files reject UNLINK with EIO. Rename each save to its
+    /* Flash-backed XFS files reject UNLINK. Rename each save to its
        matching filtered .DEL path so the firmware does not have to replace a
        shared flash-backed tombstone. */
     esx_buf = (uint16_t)SAVELOAD_TRASH_PATH_ARG;
@@ -513,5 +532,14 @@ uint8_t saveload_journal_append_ovl(uint8_t *ctx) __z88dk_fastcall
     return 0u;
 }
 #endif
+#ifndef STJ_SAVELOAD_ASM
+uint8_t saveload_stage_ovl(uint8_t *ctx) __z88dk_fastcall
+{
+    ctx[SPECTRUM_OVL_CTX_SAVELOAD_RESULT] = SPECTRUM_OVL_SAVELOAD_ERR_OPEN;
+    return 0u;
+}
 #endif
+#endif
+#else
+typedef int saveload_native_asm_tu_guard;
 #endif /* SAVELOAD_NATIVE_ASM */

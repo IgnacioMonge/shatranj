@@ -20,6 +20,11 @@ EXTERN _moves_header_black_new
 PUBLIC _spectrum_moves_header_shown
 PUBLIC _status_phase_ovl
 PUBLIC _status_moves_header_ovl
+PUBLIC ovl_dat_read
+PUBLIC _spectrum_info_clear_tail
+PUBLIC _spectrum_render_ikkle_abs_at
+PUBLIC compute_screen_base
+PUBLIC compute_attr_base
 test_start:
     ld sp, 0xff00
     ld ix, 0x1234
@@ -52,6 +57,9 @@ test_done:
     jp test_done
 _status_phase_ovl:
 _status_moves_header_ovl:
+ovl_dat_read:
+_spectrum_info_clear_tail:
+_spectrum_render_ikkle_abs_at:
     ret
 test_result: defb 255
 return_value: defb 255

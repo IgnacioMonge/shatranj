@@ -5,6 +5,14 @@
 
 #include "spectrum/session/timing.h"
 
+#ifndef NETCHESSZX_FASTCALL
+#ifdef NETCHESSZX_SDCC_IY
+#define NETCHESSZX_FASTCALL __z88dk_fastcall
+#else
+#define NETCHESSZX_FASTCALL
+#endif
+#endif
+
 #define NETCHESSZX_SESSION_PING_NONE 0u
 #define NETCHESSZX_SESSION_PING_SEND 1u
 #define NETCHESSZX_SESSION_PING_LOST 2u
@@ -21,7 +29,8 @@ typedef struct netchesszx_session_ping {
     uint8_t direct_pending;
 } netchesszx_session_ping_t;
 
-void netchesszx_session_ping_reset(netchesszx_session_ping_t *ping);
+void netchesszx_session_ping_reset(netchesszx_session_ping_t *ping)
+    NETCHESSZX_FASTCALL;
 #define netchesszx_session_ping_rx_data netchesszx_session_ping_reset
 #define netchesszx_session_ping_rx_direct_peer_ping netchesszx_session_ping_reset
 uint8_t netchesszx_session_ping_timeout(netchesszx_session_ping_t *ping,

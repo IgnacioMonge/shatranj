@@ -14,6 +14,7 @@
 #define UX_MOVE_FAILED 0u
 #define UX_MOVE_REJECTED 1u
 #define UX_MOVE_ACCEPTED 2u
+#define UX_MOVE_EDITING 3u
 
 /* Resident interaction owner. No writable state crosses this boundary. */
 /* Row in low byte, column in high byte; caller supplies a valid 8x8 square. */

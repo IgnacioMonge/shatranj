@@ -1,9 +1,13 @@
 SECTION code_user
 
 INCLUDE "ui_layout.inc"
+INCLUDE "asm/app/board3d_caps.inc"
 
 IFDEF NETCHESSZX_NEXT_BANKING
 INCLUDE "asm/next/extension_bank_layout.asm"
+ENDIF
+IFDEF NETCHESSZX_BOARD_3D
+EXTERN _spectrum_next_3d_start_view
 ENDIF
 
 PUBLIC _time_config_ui_ovl_entry
@@ -47,8 +51,12 @@ EXTERN _netchesszx_rtc_available
 EXTERN _netchesszx_direct_port
 EXTERN _edit_buf
 EXTERN _edit_max
+EXTERN _setup_edit_backup
+EXTERN _netchesszx_review_flags
+EXTERN _netchesszx_review_every_x
 
-CTX             EQU 0x5FE0
+INCLUDE "asm/app/overlay_layout.inc"
+CTX             EQU OVL_CONTEXT
 CTX_KEY         EQU CTX + 0
 CTX_FORCE_LO    EQU CTX + 1
 CTX_FORCE_HI    EQU CTX + 2
@@ -70,6 +78,8 @@ FLAG_ACTION_UI  EQU 0x20
 ACTION_START    EQU 3
 ACTION_SAVE     EQU 4
 ACTION_TIMEZONE EQU 5
+ACTION_REVIEW   EQU 6
+ACTION_HELP     EQU 7
 NOTICE_SELECT   EQU 1
 NOTICE_BAD_TZ   EQU 6
 ROW_TIME        EQU 4
@@ -78,6 +88,17 @@ ROW_NOTATION    EQU 6
 ROW_ACTION      EQU 10
 ROW_NAME        EQU 11
 MASK_ALL        EQU 0x0fff
+; GAME: REVIEW is defined-mask bit 12 (bit 4 of its high byte). Its options
+; take TIME's cursor row: _setup_action_focus picks AUTO (0), EVERY (1),
+; NOTES (2) or INFO (3); netchesszx_review_flags (session.h) holds AUTO in
+; bit 2, NOTES in bit 4 and INFO in bit 5: bit (focus + 2). MENU_CONFIG
+; prints them as TIME's row; EVERY's text is in the endpoint backup, its
+; value after the 6-byte "EVERY" label.
+REVIEW_CHOSEN   EQU 4
+REVIEW_AUTO     EQU 0x04
+REVIEW_EVERY_BIAS EQU 3
+REVIEW_EVERY_VALUE EQU _setup_edit_backup + 6
+REVIEW_EVERY_COL EQU NETCHESSZX_INFO_TEXT_COL + 20
 INIT_CLEAN      EQU 0x01
 INIT_COMPLETE   EQU 0x02
 TIME_RTC        EQU 127
@@ -86,9 +107,8 @@ INCLUDE "asm/app/player_name_layout.inc"
 IFDEF NETCHESSZX_SPECTRANEXT
 INCLUDE "asm/app/link_match_layout.inc"
 EXTERN _spxn_xfs_firmware_probe
-; Firmware build version reply, in the overlay scratch
-; (NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR).
-TC_FW_VERSION   EQU 0x672b
+; Firmware build version reply, in the overlay scratch.
+TC_FW_VERSION   EQU OVL_SCRATCH
 ENDIF
 ZXUNOADDR       EQU 0xfc3b
 M_GETDATE       EQU 0x8e
@@ -109,8 +129,12 @@ SCL1SDA1        EQU 3
 
 _time_config_init_ovl_entry:
     ld a, (CTX_KEY)
+IFNDEF NETCHESSZX_NEXT_BANKING
+    ; Only Classic's clock_sync_run sends this key: Next reads its RTC in
+    ; MQTT_TX (next_rtc_sync_time).
     cp TC_PROBE_KEY
     jp z, tc_probe
+ENDIF
     ld (tc_init_flags), a
     ; Every Setup precedes a connection: rebuild the "MNAME " prefix of the
     ; advisory line (low RAM holds no image data) and start with no peer.
@@ -146,6 +170,16 @@ tc_name_bad:
     ld (PLAYER_NAME), a
 tc_name_checked:
     ld (PEER_NAME), a
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; Mark the name unread for CREATE unless Setup's live lobby already
+    ; owns the socket; retries and in-Setup saves preserve the captured name.
+    ld a, (LINK_MATCH_PHASE)
+    or a
+    jr nz, tc_name_kept
+    ld a, 0xfe
+    ld (LINK_MATCH_SAVED_NAME), a
+tc_name_kept:
+ENDIF
     ld hl, _setup_choice
     ld a, (_netchesszx_session_role)
     ld (hl), a
@@ -188,7 +222,9 @@ tc_init_source:
 IFDEF NETCHESSZX_SPECTRANEXT
     ; MATCH needs matchmaking firmware, build 1.2 or later: 1.0 and 1.1
     ; resolve no @match.spx name (FuseX 0.4 reports "1.2-6e04d77b"). The
-    ; reply buffer must lie outside the overlay page.
+    ; reply buffer must lie outside the overlay page. The floor stays at
+    ; 1.2 although the lobby uses mailbox channel 1, reviewed only on 1.4:
+    ; FuseX 0.8 serves that channel and reports "1.2-f844ddb7".
     ld hl, TC_FW_VERSION
     call _spxn_xfs_firmware_probe
     ld de, 0
@@ -238,10 +274,21 @@ ENDIF
     ld (_setup_game_focus), a
     ld hl, 0
     ld a, (tc_init_flags)
-    and INIT_COMPLETE
+    bit 1, a
     jr z, tc_init_defined
     ld hl, MASK_ALL
 tc_init_defined:
+    bit 2, a                    ; REVIEW SAVE keeps unfinished network answers.
+    jr z, tc_init_defined_review
+    ld hl, (CTX_FORCE_LO)
+tc_init_defined_review:
+    ld a, (_netchesszx_review_flags)
+    bit 6, a
+    jr z, tc_init_defined_store
+    ld a, h
+    or 0x30
+    ld h, a
+tc_init_defined_store:
     ld (_setup_defined_mask), hl
     ld hl, 0
     ld (_setup_visible_mask), hl
@@ -257,14 +304,14 @@ tc_init_cursor:
     ld (_setup_edit_row), a
     ld a, (tc_init_flags)
     and INIT_CLEAN
+    inc a
+    ld (_setup_action_focus), a
+    dec a
     xor INIT_CLEAN
     ld (_setup_config_dirty), a
     ld a, (_setup_choice + 6)
     xor 1
     ld (_setup_time_focus), a
-    ld a, (tc_init_flags)
-    and INIT_CLEAN
-    ld (_setup_action_focus), a
     ld hl, (_netchesszx_direct_port)
     push hl
     ld hl, _setup_port_text
@@ -299,8 +346,6 @@ tc_commit_timezone:
 
 _time_config_step_ovl_entry:
     call tc_clear_ctx
-    ld a, (CTX_KEY)
-    ld (tc_key), a
     ld a, (_setup_room_editing)
     or a
     jp nz, tc_edit_key
@@ -309,15 +354,16 @@ _time_config_step_ovl_entry:
     jp z, tc_action_key
     cp ROW_TIME
     jp nz, tc_ret1
+    ld hl, _setup_defined_mask + 1
+    bit REVIEW_CHOSEN, (hl)
+    jr nz, tc_review_key
     ld a, (tc_key)
-    cp KEY_LEFT
+    call tc_is_select
+    jr z, tc_time_select
+    sub KEY_LEFT
     jr z, tc_time_left
-    cp KEY_RIGHT
+    dec a
     jr z, tc_time_right
-    cp 13
-    jp z, tc_time_select
-    cp 32
-    jp z, tc_time_select
     jp tc_ret1
 
 tc_time_left:
@@ -347,18 +393,75 @@ tc_time_select:
 
 tc_begin_edit:
     call tc_begin_edit_bind
+tc_begin_edit_flags:
     ld a, FLAG_EDIT | FLAG_TIME_UI | FLAG_SUPPRESS
-    jp tc_or_flags
+    jp tc_or_review
 tc_begin_edit_bind:
+    ld hl, _setup_timezone_text + 1
+; HL = a field of up to two characters, typed on TIME's row.
+tc_bind_two:
     ld a, ROW_TIME
     ld (_setup_edit_row), a
     ld a, 1
     ld (_setup_room_editing), a
     ld a, 2
     ld (_edit_max), a
-    ld hl, _setup_timezone_text + 1
     jp _spectrum_gui_edit_bind
 
+; GAME: REVIEW. LEFT/RIGHT move along AUTO/EVERY or NOTES/INFO (EVERY only
+; while AUTO is on); ENTER/SPACE flip AUTO, NOTES or INFO, or type EVERY.
+tc_review_key:
+    ld hl, _setup_action_focus
+    ld a, (tc_key)
+    call tc_is_select
+    jr z, tc_review_select
+    sub KEY_LEFT
+    cp 2
+    jp nc, tc_ret1
+    ; The other option on the line: EVERY only while AUTO is on (else the
+    ; focus stays on AUTO).
+    ld a, (hl)
+    xor 1
+    cp 1
+    jr nz, tc_review_focus
+    ld a, (_netchesszx_review_flags)
+    and REVIEW_AUTO
+    rrca
+    rrca
+tc_review_focus:
+    ld (hl), a
+    ld a, FLAG_PAINT
+    jp tc_review_paint
+tc_review_select:
+    ld a, (hl)
+    ld b, a
+    dec a
+    jr z, tc_every_begin
+    inc b
+    ld a, REVIEW_AUTO
+    jr tc_review_bit_next
+tc_review_bit:
+    add a, a
+tc_review_bit_next:
+    djnz tc_review_bit
+    ld hl, _netchesszx_review_flags
+    xor (hl)
+    ld (hl), a
+    ld a, 1
+    ld (_setup_config_dirty), a
+    ; The value rolls; RENDER then reprints both lines, which AUTO changes
+    ; (EVERY comes or goes).
+    ld a, FLAG_RENDER | FLAG_PAINT | FLAG_ACTION_UI | FLAG_SUPPRESS
+    jp tc_review_paint
+tc_every_begin:
+    ; The field starts empty over the value.
+    ld hl, REVIEW_EVERY_VALUE
+    ld (hl), a
+    call tc_bind_two
+    jr tc_begin_edit_flags
+
+; Under REVIEW the field is EVERY's: a sign lands in TIME's hidden text,
+; which the edit's end rewrites.
 tc_edit_key:
     ld a, (tc_key)
     cp '+'
@@ -369,9 +472,7 @@ tc_edit_key:
     jp z, tc_edit_cancel
     cp 8
     jr z, tc_edit_apply
-    cp 13
-    jp z, tc_edit_confirm
-    cp 32
+    call tc_is_select
     jp z, tc_edit_confirm
     cp KEY_LEFT
     jr c, tc_edit_char
@@ -388,7 +489,7 @@ tc_edit_apply:
     or a
     jp z, tc_ret1
     ld a, FLAG_EDIT | FLAG_TIME_UI
-    jp tc_or_flags
+    jp tc_or_review
 
 tc_edit_sign:
     ld (_setup_timezone_text), a
@@ -404,6 +505,23 @@ tc_time_invalid:
     xor a
     ret
 
+tc_every_confirm:
+    ; 1-99 seconds; an empty field or 0 keeps the value.
+    ld hl, REVIEW_EVERY_VALUE
+    call tc_parse_u8
+    jr z, tc_edit_cancel
+    ld a, d
+    or a
+    jr z, tc_edit_cancel
+    xor REVIEW_EVERY_BIAS
+    ld hl, _netchesszx_review_every_x
+    cp (hl)
+    jr z, tc_edit_cancel
+    ld (hl), a
+    ld a, 1
+    ld (_setup_config_dirty), a
+    ld a, FLAG_ACTION_UI
+    ld (CTX_FLAGS), a
 tc_edit_cancel:
     call _spectrum_gui_edit_hide
     xor a
@@ -412,9 +530,12 @@ tc_edit_cancel:
     ld a, NOTICE_SELECT
     ld (CTX_NOTICE), a
     ld a, FLAG_EDIT | FLAG_TIME_UI | FLAG_SUPPRESS
-    jp tc_or_flags
+    jp tc_or_review
 
 tc_edit_confirm:
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    jr nz, tc_every_confirm
     call tc_parse_timezone
     jr nz, tc_edit_ok
     ld a, NOTICE_BAD_TZ
@@ -446,26 +567,35 @@ tc_define_time:
     ld (CTX_FLAGS), a
     jp _time_config_ui_ovl_entry
 
+; Screen order is HELP (0), SAVE/EDIT (1), START/LOAD (2).
 tc_action_key:
     ld a, (tc_key)
-    cp KEY_LEFT
-    jr z, tc_action_left
-    cp KEY_RIGHT
-    jr z, tc_action_right
-    cp 13
+    call tc_is_select
     jr z, tc_action_select
-    cp 32
-    jp nz, tc_ret1
+    sub KEY_LEFT
+    cp 2
+    jp nc, tc_ret1
+    add a, a
+    dec a
+    ld hl, _setup_action_focus
+    add a, (hl)
+    cp 3
+    jp nc, tc_ret1
+    jr tc_action_set_focus
 tc_action_select:
     ld a, (_setup_action_focus)
     or a
+    jr z, tc_action_help
+    dec a
     jr nz, tc_action_start
     ld a, (_setup_config_dirty)
     or a
     jr z, tc_action_edit
     ld a, ACTION_SAVE
-    ld (CTX_ACTION), a
-    jr tc_flag_suppress
+    jr tc_action_set
+tc_action_help:
+    ld a, ACTION_HELP
+    jr tc_action_set
 tc_action_edit:
     xor a
     ld (_setup_cursor), a
@@ -474,25 +604,30 @@ tc_action_edit:
     ld a, FLAG_PAINT | FLAG_ACTION_UI | FLAG_SUPPRESS
     jp tc_or_flags
 tc_action_start:
+    ld hl, _setup_defined_mask + 1
     ld a, ACTION_START
+    bit REVIEW_CHOSEN, (hl)
+    jr z, tc_action_set
+    ld a, ACTION_REVIEW
+tc_action_set:
     ld (CTX_ACTION), a
-tc_flag_suppress:
     ld a, FLAG_SUPPRESS
     jp tc_or_flags
-tc_action_left:
-    xor a
-    jr tc_action_set_focus
-tc_action_right:
-    ld a, 1
 tc_action_set_focus:
     ld (_setup_action_focus), a
     ld a, FLAG_ACTION_UI
     jp tc_or_flags
 
+; Z for ENTER and SPACE.
+tc_is_select:
+    cp 13
+    ret z
+    cp 32
+    ret
+
 tc_mark_dirty:
     ld a, 1
     ld (_setup_config_dirty), a
-    xor a
     ld (_setup_action_focus), a
     ret
 
@@ -510,17 +645,36 @@ tc_pt_plus:
     jr nz, tc_pt_digits
     inc hl
 tc_pt_digits:
-    ld b, 0
+    call tc_parse_u8
+    ret z
+    ld a, c
+    or a
+    ld a, d
+    jr z, tc_pt_positive
+    cp 12
+    jr nc, tc_pt_fail
+    neg
+    jr tc_pt_store
+tc_pt_positive:
+    cp 14
+    jr nc, tc_pt_fail
+tc_pt_store:
+    ld (_setup_timezone_value), a
+    or 1
+    ret
+
+; HL = one or two decimal digits, NUL-terminated. NZ with D = their value;
+; Z otherwise. Keeps C.
+tc_parse_u8:
     ld d, 0
+    ld b, d
 tc_pt_loop:
     ld a, (hl)
     or a
     jr z, tc_pt_done
-    cp '0'
-    jr c, tc_pt_fail
-    cp '9' + 1
-    jr nc, tc_pt_fail
     sub '0'
+    cp 10
+    jr nc, tc_pt_fail
     ld e, a
     ld a, d
     add a, a
@@ -536,62 +690,33 @@ tc_pt_loop:
 tc_pt_done:
     ld a, b
     or a
-    jr z, tc_pt_fail
+    ret z
     cp 3
-    jr nc, tc_pt_fail
-    ld a, c
-    or a
-    ld a, d
-    jr z, tc_pt_positive
-    cp 12
-    jr nc, tc_pt_fail
-    neg
-    ld (_setup_timezone_value), a
-    or 1
-    ret
-tc_pt_positive:
-    cp 14
-    jr nc, tc_pt_fail
-    ld (_setup_timezone_value), a
-    or 1
-    ret
+    ret c
 tc_pt_fail:
     xor a
     ret
 
-tc_write_timezone_text:
-    call tc_write_timezone_text_core
-    jp tc_ret1
 tc_write_timezone_text_core:
-    ld de, _setup_timezone_text
+    ld hl, _setup_timezone_text
+    ld (hl), '+'
     ld a, (_setup_timezone_value)
     or a
-    jp m, tc_wtz_negative
-    ld a, '+'
-    ld (de), a
-    ld a, (_setup_timezone_value)
-    jr tc_wtz_value
-tc_wtz_negative:
-    ld a, '-'
-    ld (de), a
-    ld a, (_setup_timezone_value)
+    jp p, tc_wtz_value
+    ld (hl), '-'
     neg
 tc_wtz_value:
-    inc de
+    inc hl
     cp 10
     jr c, tc_wtz_units
-    push af
-    ld a, '1'
-    ld (de), a
-    pop af
-    inc de
+    ld (hl), '1'
+    inc hl
     sub 10
 tc_wtz_units:
     add a, '0'
-    ld (de), a
-    inc de
-    xor a
-    ld (de), a
+    ld (hl), a
+    inc hl
+    ld (hl), 0
     ret
 
 tc_clear_ctx:
@@ -605,6 +730,17 @@ tc_clear_loop:
     dec a
     ld (CTX_CLEAR_FROM), a
     ret
+; A = flags. Under GAME: REVIEW the field is EVERY's, which MENU_CONFIG
+; prints: RENDER its lines (TIME's row) too.
+tc_or_review:
+    ld hl, _setup_defined_mask + 1
+    bit REVIEW_CHOSEN, (hl)
+    jr z, tc_or_flags
+    or FLAG_RENDER
+; A = flags; MENU_CONFIG repaints the review options (TIME's row).
+tc_review_paint:
+    ld hl, CTX_FORCE_LO
+    set ROW_TIME, (hl)
 tc_or_flags:
     ld hl, CTX_FLAGS
     or (hl)
@@ -617,6 +753,9 @@ _time_config_ui_ovl_entry:
     ld a, (CTX_FLAGS)
     bit 4, a
     jr z, tc_ui_check_action
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    jr nz, tc_ui_review_options
     ld a, (_setup_visible_mask)
     bit 4, a
     call nz, tc_ui_time
@@ -628,7 +767,33 @@ tc_ui_check_action:
     bit 2, a
     call nz, tc_ui_action
 tc_ui_done:
-    ld l, 1
+    jr tc_ret1
+tc_ui_review_options:
+    ; GAME: REVIEW: MENU_CONFIG prints AUTO..INFO; EVERY's typed cell blinks.
+    ld a, (_setup_room_editing)
+    or a
+    ld hl, NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT + REVIEW_EVERY_COL * 256
+    call nz, _spectrum_gui_edit_show
+    jr tc_ui_check_action
+
+tc_ui_time_flags:
+    ld d, 0
+    ld a, (_setup_choice + 6)
+    xor c
+    jr z, tc_ui_time_selected
+    ld a, (_setup_defined_mask)
+    bit 4, a
+    jr z, tc_ui_time_selected
+    inc d
+tc_ui_time_selected:
+    ld e, 0
+    ld a, (_setup_cursor)
+    cp ROW_TIME
+    ret nz
+    ld a, (_setup_time_focus)
+    xor c
+    ret nz
+    inc e
     ret
 
 tc_ui_time:
@@ -640,54 +805,18 @@ tc_ui_time:
     ld a, (_netchesszx_rtc_available)
     or a
     jr z, tc_ui_time_utc
-    ld d, 0
-    ld a, (_setup_choice + 6)
-    or a
-    jr z, tc_ui_time_rtc_selected
-    ld a, (_setup_defined_mask)
-    bit 4, a
-    jr z, tc_ui_time_rtc_selected
-    inc d
-tc_ui_time_rtc_selected:
-    ld e, 0
-    ld a, (_setup_cursor)
-    cp ROW_TIME
-    jr nz, tc_ui_time_rtc_focus_done
-    ld a, (_setup_time_focus)
-    or a
-    jr nz, tc_ui_time_rtc_focus_done
-    inc e
-tc_ui_time_rtc_focus_done:
+    ld c, 0
+    call tc_ui_time_flags
     ld hl, NETCHESSZX_SETUP_TIME_FIRST_OPTION_ATTR
     ld b, NETCHESSZX_SETUP_TIME_RTC_WIDTH
     call tc_ui_option_span
 tc_ui_time_utc:
-    ld d, 0
-    ld a, (_setup_choice + 6)
-    or a
-    jr nz, tc_ui_time_utc_selected
-    ld a, (_setup_defined_mask)
-    bit 4, a
-    jr z, tc_ui_time_utc_selected
-    inc d
-tc_ui_time_utc_selected:
-    ld e, 0
-    ld a, (_setup_cursor)
-    cp ROW_TIME
-    jr nz, tc_ui_time_utc_focus_done
-    ld a, (_setup_time_focus)
-    or a
-    jr z, tc_ui_time_utc_focus_done
-    inc e
-tc_ui_time_utc_focus_done:
-    ld a, (_setup_room_editing)
-    or a
+    ld c, 1
+    call tc_ui_time_flags
+    call tc_is_editing_time
     jr z, tc_ui_time_utc_paint
-    ld a, (_setup_edit_row)
-    cp ROW_TIME
-    jr nz, tc_ui_time_utc_paint
     ld d, 0
-    ld e, 1
+    ld e, a
 tc_ui_time_utc_paint:
     ld hl, NETCHESSZX_SETUP_TIME_FIRST_OPTION_ATTR
     ld a, (_netchesszx_rtc_available)
@@ -697,12 +826,8 @@ tc_ui_time_utc_paint:
 tc_ui_time_utc_positioned:
     ld b, NETCHESSZX_SETUP_TIME_UTC_WIDTH
     call tc_ui_option_span
-    ld a, (_setup_room_editing)
-    or a
+    call tc_is_editing_time
     ret z
-    ld a, (_setup_edit_row)
-    cp ROW_TIME
-    ret nz
     ld l, NETCHESSZX_SETUP_TIME_EDIT_ROW
     ld h, NETCHESSZX_SETUP_TIME_EDIT_UTC_COL
     ld a, (_netchesszx_rtc_available)
@@ -711,6 +836,18 @@ tc_ui_time_utc_positioned:
     ld h, NETCHESSZX_SETUP_TIME_EDIT_RTC_COL
 tc_ui_time_edit_positioned:
     jp _spectrum_gui_edit_show
+
+; Returns A=1, NZ if editing ROW_TIME; A=0, Z otherwise. Preserves BC/DE/HL.
+tc_is_editing_time:
+    ld a, (_setup_room_editing)
+    or a
+    ret z
+    ld a, (_setup_edit_row)
+    cp ROW_TIME
+    ld a, 0
+    ret nz
+    inc a
+    ret
 
 tc_ui_draw_time:
     ld a, (_netchesszx_rtc_available)
@@ -731,10 +868,8 @@ tc_ui_time_value:
     inc de
     or a
     jr nz, tc_ui_time_value
-    ld hl, tc_ui_line_buf + NETCHESSZX_SETUP_TIME_RTC_MARKER_INDEX
-    ld (hl), ' '
-    ld hl, tc_ui_line_buf + NETCHESSZX_SETUP_TIME_UTC_MARKER_INDEX
-    ld (hl), ' '
+    ; Both marker cells are spaces of the copied prefix (UTC's 16 lies past
+    ; the value's terminator).
     ld a, (_setup_cursor)
     cp ROW_TIME
     jr nz, tc_ui_time_draw
@@ -753,31 +888,54 @@ tc_ui_time_draw:
     jp _spectrum_info_line
 
 tc_ui_action:
+    ld hl, tc_ui_start_text
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    jr z, tc_ui_action_start
+    ld hl, tc_ui_load_text
+tc_ui_action_start:
+    ld de, tc_ui_start_label
+    ld bc, 5
+    ldir
     ld a, (_setup_config_dirty)
     or a
-    ld hl, tc_ui_line_edit
+    ld hl, tc_ui_edit_text
     jr z, tc_ui_action_draw
-    ld hl, tc_ui_line_save
+    ld hl, tc_ui_save_text
 tc_ui_action_draw:
+    ld de, tc_ui_action_label
+    ld bc, 4
+    ldir
+    ld hl, tc_ui_action_line
     call _spectrum_info_line
-    ld hl, NETCHESSZX_SETUP_ACTION_SAVE_ATTR
+    ld hl, NETCHESSZX_SETUP_ACTION_HELP_ATTR
+    ld a, NETCHESSZX_ATTR_SETUP_ACTION_HELP
+    ld c, 3
+    ; One attribute cell separates each of the three action spans.
+    ASSERT NETCHESSZX_SETUP_ACTION_HELP_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_SAVE_ATTR
+    ASSERT NETCHESSZX_SETUP_ACTION_SAVE_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_START_ATTR
+    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_HELP - 1 = NETCHESSZX_ATTR_SETUP_ACTION_SAVE
+    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_SAVE - 1 = NETCHESSZX_ATTR_SETUP_ACTION_START
+tc_ui_action_attr_loop:
     ld b, NETCHESSZX_SETUP_ACTION_WIDTH
-    ld a, NETCHESSZX_ATTR_SETUP_ACTION_SAVE
     call tc_ui_attr_span
-    ld hl, NETCHESSZX_SETUP_ACTION_START_ATTR
-    ld b, NETCHESSZX_SETUP_ACTION_WIDTH
-    ld a, NETCHESSZX_ATTR_SETUP_ACTION_START
-    call tc_ui_attr_span
+    inc hl
+    dec a
+    dec c
+    jr nz, tc_ui_action_attr_loop
     ld a, (_setup_cursor)
     cp ROW_ACTION
     ret nz
     ld a, (_setup_action_focus)
-    or a
-    ld hl, NETCHESSZX_SETUP_ACTION_SAVE_ATTR
+    add a, a
+    add a, a
+    add a, NETCHESSZX_SETUP_ACTION_HELP_ATTR & 0xff
+    ld l, a
+    ld h, NETCHESSZX_SETUP_ACTION_HELP_ATTR >> 8
+    ASSERT (NETCHESSZX_SETUP_ACTION_HELP_ATTR >> 8) = (NETCHESSZX_SETUP_ACTION_START_ATTR >> 8)
+tc_ui_focus_span:
     ld b, NETCHESSZX_SETUP_ACTION_WIDTH
     ld a, NETCHESSZX_ATTR_SETUP_ACTION_FOCUS
-    jr z, tc_ui_attr_span
-    ld hl, NETCHESSZX_SETUP_ACTION_START_ATTR
     jr tc_ui_attr_span
 
 tc_ui_option_span:
@@ -806,14 +964,27 @@ tc_ui_prefix_rtc:
     DEFB NETCHESSZX_SETUP_SCREEN_ROW_TIME, "TIME  RTC       UTC "
 tc_ui_prefix_utc:
     DEFB NETCHESSZX_SETUP_SCREEN_ROW_TIME, "TIME  UTC "
-tc_ui_line_save:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ACTION, "              SAVE    START", 0
-tc_ui_line_edit:
-    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ACTION, "              EDIT    START", 0
-tc_ui_line_buf:
-    DEFS tc_ui_prefix_utc - tc_ui_prefix_rtc + NETCHESSZX_SETUP_TIME_VALUE_BYTES
-tc_key:
-    DEFB 0
+tc_ui_save_text:
+    DEFM "SAVE"
+tc_ui_edit_text:
+    DEFM "EDIT"
+tc_ui_start_text:
+    DEFM "START"
+tc_ui_load_text:
+    DEFM "LOAD "
+tc_ui_action_line:
+    DEFB NETCHESSZX_SETUP_SCREEN_ROW_ACTION
+tc_ui_action_spaces:
+    DEFM "      HELP    "
+tc_ui_action_label:
+    DEFM "        "
+tc_ui_start_label:
+    DEFB "START", 0
+; Built and drawn inside one UI call. SpectraNext's TC_FW_VERSION shares the
+; address but is read only during INIT.
+tc_ui_line_buf EQU OVL_SCRATCH
+; No TIME_CONFIG input operation overwrites its context key.
+tc_key EQU CTX_KEY
 tc_init_flags:
     DEFB 0
 
@@ -845,9 +1016,12 @@ tc_probe:
     ld l, 0
     ret
 ELSE
+IFNDEF NETCHESSZX_NEXT_BANKING
 ; Cold RTC detection adapted from the proven SpecTalkZX chain: documented
 ; driver API, M_GETDATE, then direct DivTIESUS PCF8563 I2C. On success the
-; shared overlay context receives second/minute/hour at offsets 0/1/2.
+; shared overlay context receives second/minute/hour at offsets 0/1/2 and
+; the FAT date at 3/4 (save names stamp it; the PCF8563 read already covers
+; those bytes).
 tc_probe:
     call tc_rtc_try_drvapi
     jr nc, tc_rtc_ok
@@ -901,26 +1075,21 @@ tc_rtc_esx_epilogue:
     ret c
 
 tc_rtc_decode_msdos:
+    ld (CTX + 3), bc            ; FAT date as the ROM reports it
     ld a, b
-    cp 88
-    jr c, tc_rtc_fail
-    cp 112
+    sub 88
+    cp 24
     jr nc, tc_rtc_fail
     ld a, c
     and 31
     jr z, tc_rtc_fail
-    ld a, b
-    and 1
-    add a, a
-    add a, a
-    add a, a
-    ld b, a
-    ld a, c
-    and 0xe0
-    rlca
-    rlca
-    rlca
-    or b
+    ld h, b
+    ld l, c
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld a, h
+    and 15
     jr z, tc_rtc_fail
     cp 13
     jr nc, tc_rtc_fail
@@ -934,18 +1103,13 @@ tc_rtc_decode_msdos:
     jr nc, tc_rtc_fail
     ld (CTX + 2), a
 
-    ld a, d
-    and 7
-    add a, a
-    add a, a
-    add a, a
-    ld b, a
-    ld a, e
-    and 0xe0
-    rlca
-    rlca
-    rlca
-    or b
+    ld h, d
+    ld l, e
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld a, h
+    and 63
     cp 60
     jr nc, tc_rtc_fail
     ld (CTX + 1), a
@@ -1075,67 +1239,80 @@ tc_rtc_i2c_rx_bit:
     pop hl
     ret
 
+; Read (HL) & D, convert BCD to binary in A; C on invalid BCD or A >= E.
+; Keeps DE and HL.
+tc_rtc_bcd_max:
+    ld a, (hl)
+    and d
+    call tc_rtc_bcd_to_bin
+    ret c
+    cp e
+    ccf
+    ret
+
+tc_rtc_bcd_store:
+    call tc_rtc_bcd_max
+    ret c
+    ld (hl), a
+    inc hl
+    ret
+
 tc_rtc_pcf_validate:
     ld hl, CTX
     ld a, (hl)
-    bit 7, a
-    jr nz, tc_rtc_pcf_fail
-    and 0x7f
-    call tc_rtc_bcd_to_bin
+    rlca
+    ret c                       ; VL bit 7 set -> fail
+    ld de, 0x7f3c               ; mask 0x7f, < 60
+    call tc_rtc_bcd_store       ; sec (CTX + 0)
     ret c
-    cp 60
-    jr nc, tc_rtc_pcf_fail
-    ld (hl), a
-
-    inc hl
-    ld a, (hl)
-    and 0x7f
-    call tc_rtc_bcd_to_bin
+    call tc_rtc_bcd_store       ; min (CTX + 1)
     ret c
-    cp 60
-    jr nc, tc_rtc_pcf_fail
-    ld (hl), a
-
-    inc hl
-    ld a, (hl)
-    and 0x3f
-    call tc_rtc_bcd_to_bin
+    ld de, 0x3f18               ; mask 0x3f, < 24
+    call tc_rtc_bcd_store       ; hour (CTX + 2)
     ret c
-    cp 24
-    jr nc, tc_rtc_pcf_fail
-    ld (hl), a
-
-    inc hl
-    ld a, (hl)
-    and 0x3f
-    call tc_rtc_bcd_to_bin
+    ld e, 32                    ; mask 0x3f, 1..31
+    call tc_rtc_bcd_max
     ret c
     or a
     jr z, tc_rtc_pcf_fail
-    cp 32
-    jr nc, tc_rtc_pcf_fail
-
+    ld (hl), a                  ; validated day temporarily in CTX + 3
     inc hl
     inc hl
-    ld a, (hl)
-    and 0x1f
-    call tc_rtc_bcd_to_bin
+    ld de, 0x1f0d               ; mask 0x1f, 1..12
+    call tc_rtc_bcd_max
     ret c
     or a
     jr z, tc_rtc_pcf_fail
-    cp 13
-    jr nc, tc_rtc_pcf_fail
-
+    ld (hl), a                  ; validated month temporarily in CTX + 5
     inc hl
-    ld a, (hl)
-    call tc_rtc_bcd_to_bin
+    ld de, 0xff24               ; mask 0xff, 24..35
+    call tc_rtc_bcd_max
     ret c
     cp 24
     jr c, tc_rtc_pcf_fail
-    cp 36
-    jr nc, tc_rtc_pcf_fail
+    ld hl, CTX + 3
+    ld e, (hl)                  ; day
+    inc hl
+    inc hl
+    ld d, (hl)                  ; month
 
-    or a
+    ; FAT date (year - 1980) << 9 | month << 5 | day over the raw day bytes.
+    add a, 20
+    add a, a
+    ld c, a
+    ld a, d
+    rrca
+    rrca
+    rrca
+    ld b, a
+    and 1
+    or c
+    ld (CTX + 4), a
+    ld a, b
+    and 0xe0
+    or e
+    ld (CTX + 3), a
+    xor a
     ret
 
 tc_rtc_pcf_fail:
@@ -1163,6 +1340,7 @@ tc_rtc_bcd_to_bin:
     add a, c
     or a
     ret
+ENDIF
 ENDIF
 
 tc_name_prefix:

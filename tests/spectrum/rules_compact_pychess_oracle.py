@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-extra_site = Path('C:/tmp/netchesszx-pychess-oracle')
+extra_site = Path(__file__).resolve().parents[2] / 'build' / 'pychess'
 if extra_site.exists():
     sys.path.insert(0, str(extra_site))
 
@@ -14,7 +14,9 @@ try:
     import chess
     import chess.pgn
 except ImportError as exc:
-    raise SystemExit('python-chess missing: install package "chess" first') from exc
+    raise SystemExit(
+        f'python-chess missing: run "{sys.executable}" -m pip install --target build/pychess chess==1.11.2'
+    ) from exc
 
 STANDARD = [
     ('startpos',

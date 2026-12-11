@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Active-mode reference; the passive prototype has its own UART peer. */
+#define DIRECT_PASSIVE_RX 0
 #include "spectrum/overlay/direct_ovl.c"
 
 /* Resident symbols the overlay imports. */
@@ -737,6 +739,41 @@ static void test_listen_command_exact(void)
           "listen command: wire bytes exact");
 }
 
+static void test_wait_connect_esp_ready_fails_link(void)
+{
+    static const uint8_t replies[] = "ready\r\n";
+
+    reset_state();
+    uart_feed = replies;
+    uart_feed_len = sizeof(replies) - 1u;
+    check(direct_wait_pc_connect_ovl() == SPECTRUM_LINK_FAILED &&
+              active_link == 0xffu,
+          "wait: ESP reboot line fails the listen");
+}
+
+static void test_wait_connect_ready_after_boot_noise(void)
+{
+    static const uint8_t replies[] = "\x80\xfe\x13 rl\r\nready\r\n";
+
+    reset_state();
+    uart_feed = replies;
+    uart_feed_len = sizeof(replies) - 1u;
+    check(direct_wait_pc_connect_ovl() == SPECTRUM_LINK_FAILED &&
+              active_link == 0xffu,
+          "wait: ESP reboot after boot noise fails the listen");
+}
+
+static void test_wait_connect_accepts_connect_line(void)
+{
+    static const uint8_t replies[] = "0,CONNECT\r\n";
+
+    reset_state();
+    uart_feed = replies;
+    uart_feed_len = sizeof(replies) - 1u;
+    check(direct_wait_pc_connect_ovl() == 1u && active_link == 0u,
+          "wait: CONNECT line still accepts the peer");
+}
+
 int main(void)
 {
     test_coalesced_lines();
@@ -763,6 +800,9 @@ int main(void)
     test_delayed_esp_send_succeeds();
     test_esp_error_before_close_fails_send();
     test_listen_command_exact();
+    test_wait_connect_esp_ready_fails_link();
+    test_wait_connect_ready_after_boot_noise();
+    test_wait_connect_accepts_connect_line();
 
     if (failures != 0) {
         printf("%d failure(s)\n", failures);

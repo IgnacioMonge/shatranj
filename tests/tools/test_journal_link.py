@@ -40,15 +40,54 @@ def main() -> None:
         assert (s["count"], s["crc"]) == link(moves), s
 
         # Apply-time call: replay the staged body, then adopt it immediately.
+        # Blocking handle slots 1..3 after LOAD proves replay closes the old
+        # live TMP first and adoption closes NEW before creating/syncing TMP.
         s = run("apply_adopts", [
-            ("move", "a2a3"), ("load", "saved"), ("arm",), ("replay",),
+            ("move", "a2a3"), ("load", "saved"),
+            ("poke", 0xC904, 0xFF), ("poke", 0xC908, 0xFF),
+            ("poke", 0xC90C, 0xFF), ("arm",), ("replay",),
         ], files={"LOAD": loaded_stj}, pend=0x80)
-        replay = s["steps"][3]
+        replay = s["steps"][6]
         assert replay[0] == 1 and replay[3] == 0, replay
         assert s["TMP"] == journal_body(loaded) and s["NEW"] is None, s
-        assert s["fd"] & 0x3F not in (0, 0x3F) and not s["fd"] & 0x40, s
+        assert s["fd"] & 0x3F == 1 and not s["fd"] & 0x40, s
         assert (s["count"], s["crc"]) == link(loaded), s
         assert (s["move_rows"], s["last_ply"]) == (1, 2), s["move_log"][:32]
+
+        # A second LOAD while the previous switch is still armed adopts NEW
+        # using only one /SYS/CONFIG handle besides the outer .STJ handle.
+        s = run("load_adopts_single_cfg_handle", [
+            ("poke", 0xC908, 0xFF), ("poke", 0xC90C, 0xFF), ("load", "saved"),
+        ], files={"NEW": journal_body(["e2e4", "e7e5"]),
+                  "LOAD": journal_stj(JOURNAL_LOADED, b"")},
+           pend=0x81)
+        assert s["steps"][2] == (1, 0, 2, 0), s["steps"]
+        assert s["TMP"] == journal_body(["e2e4", "e7e5"]), s["TMP"].hex()
+        assert s["NEW"] is None, s
+
+        # Known limit: only bodies shorter than one read chunk (160 B in
+        # SAVELOAD, 84 B in JOURNAL) close NEW before TMP is created. A full
+        # chunk or more keeps NEW open, so with a single free handle adoption
+        # degrades to a partial history: NEW kept, empty link, next ply starts
+        # a fresh TMP. Hardware has not shown whether that limit is reached.
+        full = ["a2a3", "a7a6"] * 40
+        s = run("apply_full_chunk_single_handle", [
+            ("move", "a2a3"), ("load", "saved"),
+            ("poke", 0xC904, 0xFF), ("poke", 0xC908, 0xFF),
+            ("poke", 0xC90C, 0xFF), ("arm",), ("replay",),
+        ], files={"LOAD": journal_stj(JOURNAL_LOADED, journal_body(full))},
+           pend=0x80)
+        assert (s["fd"], s["pend"], s["warning"]) == (0x40, 0, 1), s
+        assert s["NEW"] == journal_body(full), s
+        assert (s["count"], s["crc"]) == (0, 0xFFFF), s
+        full = (["e2e4", "e7e5"] * 21)
+        s = run("load_full_chunk_single_cfg_handle", [
+            ("poke", 0xC908, 0xFF), ("poke", 0xC90C, 0xFF), ("load", "saved"),
+        ], files={"NEW": journal_body(full),
+                  "LOAD": journal_stj(JOURNAL_LOADED, b"")},
+           pend=0x81)
+        assert (s["fd"], s["pend"]) == (0x40, 0), s
+        assert s["NEW"] == journal_body(full), s
         s = run("apply_then_move", [
             ("load", "saved"), ("arm",), ("replay",), ("move", "d7d6"),
             ("save", "01"),
@@ -124,7 +163,14 @@ def main() -> None:
                 pend=0x80)
         assert s["TMP"] == journal_body(long), len(s["TMP"])
         assert (s["count"], s["crc"]) == link(long), s
-    print("[OK] journal recovery link: 12 scenarios")
+        # Exactly one full chunk: EOF is read after TMP exists.
+        full = ["a2a3", "a7a6"] * 40
+        s = run("apply_full_chunk", [("load", "saved"), ("arm",), ("replay",)],
+                files={"LOAD": journal_stj(JOURNAL_LOADED, journal_body(full))},
+                pend=0x80)
+        assert s["TMP"] == journal_body(full) and s["NEW"] is None, s
+        assert (s["count"], s["crc"]) == link(full), s
+    print("[OK] journal recovery link: 16 scenarios")
 
 
 if __name__ == "__main__":

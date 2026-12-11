@@ -51,7 +51,64 @@ _spectrum_rcv_cache:
 ENDIF
 ENDIF
 
+; STJ2 INFO (docs/save-format-stj2.md 3.3): the live 32-byte block SAVE writes
+; at 76..107, and the block a validated STJ2 LOAD stages for its apply (byte 32
+; nonzero while staged; the codec also reads INFO there while it validates). GAME START and a remote RESTORE start an empty block;
+; RECOVERY's checkpoint fills names, link, start date and result. Compiler BSS
+; is above 0x3FFF and outside every overlay window, so the esxDOS and XFS
+; calls of SAVE/LOAD read and write it in place.
+IFDEF NETCHESSZX_CLASSIC_BOOT
+; Classic keeps both blocks above the IM2 table (asm/esxdos/overlay_loader.asm).
+EXTERN _spectrum_stj_info
+EXTERN _spectrum_stj_info_load
+ELSE
+SECTION bss_compiler
+
+PUBLIC _spectrum_stj_info
+PUBLIC _spectrum_stj_info_load
+IFDEF NETCHESSZX_SPECTRANEXT
+; Spectranext keeps the pair in the dead SHATRANJ.OVL stage below the VIEW 3D
+; cache (lowram_map.h NETCHESSZX_LOWRAM_SPXN_STJ_INFO_ADDR, checked by
+; tools/check_lowmem_layout.py); main zeroes it after the load.
+DEFC _spectrum_stj_info = 0x6cf9
+DEFC _spectrum_stj_info_load = 0x6d19
+ELSE
+_spectrum_stj_info:
+    defs 32
+_spectrum_stj_info_load:
+    defs 33
+ENDIF
+ENDIF
+
 SECTION code_user
+
+PUBLIC _spectrum_stj_info_arm
+PUBLIC _spectrum_stj_info_clear
+
+; Apply: adopt the INFO a LOAD staged, otherwise start an empty one.
+_spectrum_stj_info_arm:
+    ld hl, _spectrum_stj_info_load + 32
+    ld a, (hl)
+    or a
+    jr z, _spectrum_stj_info_clear
+    ld (hl), 0
+    ld hl, _spectrum_stj_info_load
+    ld de, _spectrum_stj_info
+    ld bc, 32
+    ldir
+    ret
+
+; Empty live INFO and nothing staged.
+_spectrum_stj_info_clear:
+    xor a
+    ld (_spectrum_stj_info_load + 32), a
+    ld hl, _spectrum_stj_info
+    ld b, 32
+stj_info_zero:
+    ld (hl), a
+    inc hl
+    djnz stj_info_zero
+    ret
 
 PUBLIC _spectrum_journal_after_move
 PUBLIC _spectrum_journal_after_takeback
@@ -61,7 +118,9 @@ EXTERN _spectrum_overlay_exec
 EXTERN _notify_error
 EXTERN _spectrum_game_stats
 
-NETCHESSZX_OVERLAY_CONTEXT EQU 0x5fe0
+INCLUDE "asm/app/overlay_layout.inc"
+INCLUDE "asm/app/turn_stats_layout.inc"
+NETCHESSZX_OVERLAY_CONTEXT EQU OVL_CONTEXT
 SPECTRUM_OVL_SAVELOAD EQU 10
 SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND EQU 3
 
@@ -84,7 +143,7 @@ _spectrum_journal_after_move:
     or a
     jr z, journal_capture_done
     ld a, 0x41                 ; PARTIAL + missing sample, undo invalid
-    ld (_spectrum_game_stats+18), a    ; GAME_STATS_FLAGS
+    ld (_spectrum_game_stats+TURN_STATS_FLAGS), a
 journal_capture_done:
     ld a, d
     or a
@@ -108,6 +167,18 @@ journal_warn:
     inc (hl)
     ret
 
+; fastcall HL = whole STJ2 note record (app.c note_store). Returns L = 1 once
+; it is on the card. No timing sample and no partial mark: a lost note leaves
+; the move history as it was.
+PUBLIC _spectrum_journal_note
+_spectrum_journal_note:
+    ld (NETCHESSZX_OVERLAY_CONTEXT), hl
+    pop de
+    ld hl, SPECTRUM_OVL_SAVELOAD + (SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND * 256)
+    push hl
+    push de
+    jp _spectrum_overlay_exec   ; callee: pops the id pair, returns to C
+
 ; Run after the event's turn/result notices, on the next message-loop tick.
 _spectrum_journal_notify:
     ld hl, _spectrum_journal_warning
@@ -116,10 +187,7 @@ _spectrum_journal_notify:
     ret nz
     inc (hl)
     ld hl, journal_warning_text
-    push hl
-    call _notify_error          ; resident app helper: must work without SD
-    pop af
-    ret
+    jp _notify_error            ; resident fastcall helper: no SD needed
 journal_warning_text:
     defm "History incomplete"
     defb 0

@@ -15,6 +15,8 @@ DEFAULT_ALLOWLIST = Path("docs/layering_allowlist.json")
 DEFAULT_OVERLAY_STATE_ALLOWLIST = Path("docs/overlay_state_allowlist.json")
 
 RULES = [
+    ("study-offline-only", re.compile(r"^src/spectrum/study/"),
+     re.compile(r"^(?:spectrum/(?:session|transport|saveload)/|common/(?:protocol|session)/)")),
     ("transport-no-config", re.compile(r"^src/spectrum/transport/"),
      re.compile(r"^spectrum/config/")),
     ("transport-no-session", re.compile(r"^src/spectrum/transport/"),
@@ -71,6 +73,11 @@ RULES = [
         "common-session-no-pc-qt",
         re.compile(r"^src/common/session/.*\.(?:[ch]|inc)$"),
         re.compile(r"^(?:pc/|Qt|Q[A-Z])"),
+    ),
+    (
+        "turn-stats-self-contained",
+        re.compile(r"^src/common/stats/turn_stats\.[ch]$"),
+        re.compile(r"^(?!(?:common/stats/turn_stats\.h|stdint\.h|string\.h)$).+"),
     ),
     (
         "common-session-no-toolchain",
@@ -132,21 +139,26 @@ INCLUDE_PORTS = {
     ("transport-no-game-protocol", "src/spectrum/transport/keepalive_protocol.c", "common/protocol/game_protocol.h"),
     ("overlay-no-app", "src/spectrum/overlay/overlay.c", "spectrum/app/input_cmd.h"),
     ("overlay-no-app", "src/spectrum/overlay/recovery_ovl.c", "spectrum/app/time_view.h"),
+    # MQTT_TX owns the clock setters (resident before S9).
+    ("overlay-no-app", "src/spectrum/overlay/mqtt_tx_ovl.c", "spectrum/app/time.h"),
 }
 
 CONFIG_OPTIONS = frozenset("""notation movement_hints board_theme_index
     piece_set_index mqtt_code direct_host direct_port timezone timezone_last
-    player_name_line link_match""".split())
+    player_name_line link_match match_code_on review_flags review_every_x
+    audio_mute""".split())
 # These share config storage but are runtime/render state, not saved options.
 CONFIG_RUNTIME_STATE = frozenset(
-    "rtc_available board_light_attr board_dark_attr hinted_rows peer_name".split())
+    "rtc_available board_light_attr board_dark_attr hinted_rows peer_name match_code".split())
 CONFIG_SYMBOLS = CONFIG_OPTIONS | CONFIG_RUNTIME_STATE
 CONFIG_ARRAYS = {"mqtt_code", "direct_host", "hinted_rows", "player_name_line",
-                 "peer_name"}
+                 "peer_name", "match_code"}
 CONFIG_WRITERS = {
     "src/spectrum/config/session.c": CONFIG_SYMBOLS,
     # CONFIG rebuilds the low-RAM identity block at every load.
-    "src/spectrum/overlay/config_ovl.c": CONFIG_OPTIONS | {"peer_name"},
+    "src/spectrum/overlay/config_ovl.c": CONFIG_OPTIONS | {"peer_name", "match_code"},
+    # The MATCH host keeps the joining code the controller generated.
+    "src/spectrum/overlay/direct_ovl.c": {"match_code"},
     # The peer name is owned by the peer lifecycle: accepted MNAME, cleared
     # with the peer.
     "src/spectrum/session/event.c": {"peer_name"},
@@ -155,9 +167,16 @@ CONFIG_WRITERS = {
                                "hinted_rows", "movement_hints", "peer_name"},
     "src/spectrum/overlay/time_ovl.c": {"timezone", "rtc_available"},
     "src/spectrum/overlay/mqtt_tx_ovl.c": {"timezone", "rtc_available"},
-    "asm/overlay/time_config/entry_time_config.asm": {"notation", "movement_hints", "timezone", "timezone_last"},
+    # Setup's REVIEW options: SETUP rolls LIST, TIME_CONFIG toggles AUTO,
+    # NOTES and INFO and commits EVERY.
+    "asm/overlay/time_config/entry_time_config.asm": {"notation", "movement_hints", "timezone", "timezone_last",
+                                                      "review_flags", "review_every_x"},
+    # SETUP also switches SOUND in place.
     "asm/overlay/setup/entry_setup.asm": {"mqtt_code", "direct_host", "direct_port",
-                                          "player_name_line"},
+                                          "player_name_line", "review_flags",
+                                          "audio_mute"},
+    # THEME's MUTE/SOUND action switches SOUND in place.
+    "asm/spectrum/taboption.asm": {"audio_mute"},
     "asm/spectrum/board_theme.inc": {"board_theme_index", "board_light_attr", "board_dark_attr"},
     "asm/next/board_theme.inc": {"board_theme_index", "board_light_attr", "board_dark_attr"},
     "asm/app/rules_hints_coordinator.inc": {"hinted_rows"},
@@ -165,19 +184,28 @@ CONFIG_WRITERS = {
 # Address-taking also needs review: C array arguments and ASM register aliases
 # can hide writes. These existing consumers borrow addresses for reading only.
 CONFIG_READ_BORROWERS = {
-    "src/spectrum/overlay/direct_ovl.c": {"direct_host"},
+    "src/spectrum/overlay/direct_ovl.c": {"direct_host", "match_code",
+                                          "match_code_on"},
+    "src/spectrum/overlay/match_picker.inc": {"match_code"},
     # netchesszx_player_name is the name inside the advisory line; the MATCH
-    # flag is a fixed low-RAM byte on Spectranext.
+    # flag and joining code are fixed low-RAM bytes on Spectranext.
     "src/spectrum/config/session.h": {"player_name_line", "peer_name",
-                                      "link_match"},
+                                      "link_match", "match_code",
+                                      "match_code_on"},
     "src/spectrum/session/transitions.inc": {"player_name_line"},
     "src/spectrum/overlay/mqtt_connect_ovl.c": {"mqtt_code"},
     "src/spectrum/overlay/mqtt_tx_ovl.c": {"mqtt_code"},
     "src/spectrum/overlay/status_ovl.c": {"mqtt_code", "direct_host",
-                                          "player_name_line", "peer_name"},
+                                          "player_name_line", "peer_name",
+                                          "match_code"},
     "asm/overlay/input_edit/setup_edit_line.asm": {"mqtt_code", "direct_host"},
-    "asm/overlay/menu_config/entry_menu_config.asm": {"direct_host"},
+    # MENU_CONFIG reads SOUND's value byte through HL.
+    "asm/overlay/menu_config/entry_menu_config.asm": {"direct_host", "audio_mute"},
     "asm/overlay/mqtt_connect/entry_mqtt_connect.asm": {"mqtt_code"},
+    # The Setup dispatcher reads the first byte to spot an empty JOIN field.
+    "asm/app/screen_dispatch.inc": {"mqtt_code", "direct_host"},
+    # RECOVERY copies the peer's name into the STJ2 INFO block.
+    "src/spectrum/overlay/recovery_ovl.c": {"peer_name"},
     "asm/spectrum/board_hints_view.inc": {"hinted_rows"},
     "asm/next/board_hints_view.inc": {"hinted_rows"},
     "asm/next/board_hints_next_view.inc": {"hinted_rows"},
@@ -200,7 +228,7 @@ OVERLAY_FACADE_INCLUDES = {
     "spectrum/overlay/overlay_context.h",
 }
 OVERLAY_DISPATCHER_RE = re.compile(
-    r"^src/spectrum/(board|transport|fileui|saveload|restore)/.*\.(?:[ch]|inc)$"
+    r"^src/spectrum/(board|transport|fileui|saveload|restore|study)/.*\.(?:[ch]|inc)$"
 )
 UI_INCLUDE_RE = re.compile(r"^spectrum/ui/")
 UI_SOURCE_RE = re.compile(r"^src/spectrum/ui/.*\.(?:[ch]|inc)$")
@@ -222,11 +250,16 @@ TIME_MUTATION_RE = re.compile(
 )
 OVERLAY_SOURCE_RE = re.compile(r"^src/spectrum/overlay/.*\.(?:[ch]|inc)$")
 OVERLAY_UI_INCLUDE_ALLOWLIST = {
+    ("src/spectrum/overlay/input_edit_ovl.c", "spectrum/ui/editor.h"),
+    ("src/spectrum/overlay/input_edit_ovl.c", "spectrum/ui/chess_promotion.inc"),
     ("src/spectrum/overlay/fileui_ovl.c", "spectrum/ui/layout.h"),
     ("src/spectrum/overlay/gui_log_ovl.c", "spectrum/ui/layout.h"),
     ("src/spectrum/overlay/status_ovl.c", "spectrum/ui/layout.h"),
     ("src/spectrum/overlay/overlay.c", "spectrum/ui/gui.h"),
+    ("src/spectrum/overlay/overlay.c", "spectrum/ui/board_view.h"),
     ("src/spectrum/overlay/overlay_api.h", "spectrum/ui/info_panel.h"),
+    ("src/spectrum/overlay/overlay_api.h", "spectrum/ui/menu.h"),
+    ("src/spectrum/overlay/study_ovl.c", "spectrum/ui/presentation.h"),
 }
 NET_RUNTIME_BRIDGE_INCLUDE = "spectrum/platform/net_runtime.h"
 NET_RUNTIME_BRIDGE_OWNERS = {
@@ -234,12 +267,19 @@ NET_RUNTIME_BRIDGE_OWNERS = {
     "src/spectrum/transport/net.c",
 }
 LOWRAM_MAP_OWNER = "src/spectrum/lowram_map.h"
+# The game lays its fixed low-RAM slots out here; lowram_map.h includes it.
+GAME_LOWRAM_OWNER = "src/spectrum/game_lowram.h"
+TURN_STATS_LAYOUT_OWNER = "src/common/stats/turn_stats.h"
 PLATFORM_PROTOCOL_OWNER = "src/common/protocol/platform_protocol.h"
 OVERLAY_CONTEXT_OWNER = "src/spectrum/overlay/overlay_context.h"
 LOWRAM_LITERAL_RE = re.compile(r"\b0x5[0-9A-Fa-f]{3}\b")
 C_INT_RE = r"(?:0x[0-9A-Fa-f]+|[0-9]+)[uU]?"
 LOWRAM_DEFINE_RE = re.compile(rf"^#define\s+([A-Z0-9_]+)\s+({C_INT_RE})\b")
 ASM_EQU_RE = re.compile(rf"^\s*([A-Za-z0-9_]+)\s+EQU\s+({C_INT_RE})\b")
+# Non-loader ASM takes the overlay context and scratch from this include;
+# only it and the registered resident roots below may spell the addresses.
+OVERLAY_LAYOUT_OWNER = "asm/app/overlay_layout.inc"
+ASM_HEX_RE = re.compile(r"\b0x[0-9A-Fa-f]+\b")
 ASM_LOWRAM_EQUS = {
     (
         "asm/overlay/board/entry_board.asm",
@@ -249,6 +289,19 @@ ASM_LOWRAM_EQUS = {
         "asm/app/board_hints_contract.inc",
         "NETCHESSZX_RULES_BOARD_BASE",
     ): "NETCHESSZX_LOWRAM_RULES_BOARD_ADDR",
+    (
+        "asm/chess/capture_stats.inc",
+        "NETCHESSZX_CHESS_BOARD",
+    ): "NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR",
+    **{
+        ("asm/app/turn_stats_layout.inc", name): name
+        for name in ("TURN_STATS_SIZE", "TURN_STATS_SIDE_SIZE",
+                     "TURN_STATS_BASE", "TURN_STATS_FLAGS", "TURN_STATS_UNDO")
+    },
+    ("asm/app/turn_stats_layout.inc", "GAME_STATS_SLOT_SIZE"):
+        "NETCHESSZX_LOWRAM_GAME_STATS_SLOT_SIZE",
+    ("asm/chess/capture_stats_layout.inc", "CHESS_CAPTURES_SIZE"):
+        "NETCHESSZX_LOWRAM_CHESS_CAPTURES_SIZE",
     (
         "asm/spectrum/screen.asm",
         "NETCHESSZX_OVERLAY_CONTEXT",
@@ -286,6 +339,14 @@ ASM_LOWRAM_EQUS = {
         "_overlay_scratch_base",
     ): "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR",
     (
+        "asm/esxdos/overlay_loader.asm",
+        "spxn_overlay_stage",
+    ): "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR",
+    (
+        "asm/esxdos/overlay_loader.asm",
+        "spxn_overlay_chunk",
+    ): "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE",
+    (
         "asm/next/overlay_loader_next.asm",
         "_spectrum_overlay_context",
     ): "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR",
@@ -294,23 +355,31 @@ ASM_LOWRAM_EQUS = {
         "_overlay_scratch_base",
     ): "NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR",
     (
-        "asm/overlay/setup/entry_setup.asm",
-        "CTX",
-    ): "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR",
-    (
         "asm/overlay/gui_log/entry_gui_log.asm",
         "chat_clock_line_src",
     ): "NETCHESSZX_LOWRAM_CLOCK_SAVE_ADDR",
-    ("asm/overlay/time_config/entry_time_config.asm", "CTX"):
+    ("asm/app/overlay_layout.inc", "OVL_CONTEXT"):
         "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR",
-    ("asm/overlay/menu_config/entry_menu_config.asm", "CTX_KEY"):
-        "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR",
+    ("asm/next/extension_bank_layout.asm", "next_overlay_scratch"):
+        "NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR",
     ("asm/next/screen.asm", "NETCHESSZX_OVERLAY_CONTEXT"):
         "NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR",
     ("asm/spectrum/timer_roll_layout.inc", "timer_roll_state_addr"):
         "NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR",
 }
 BANNED_LINE_RULES = [
+    (
+        # The core application reaches the game only through the game
+        # ports (src/spectrum/app/game_{ports,ux,move}.inc).
+        "app-core-game-ports-only",
+        re.compile(r"^src/spectrum/app/(?:app\.c|session_ports\.h)$"),
+        re.compile(r"\b(?:SPECTRUM_BOARD_(?:CHECK\w*|STALEMATE)|SPECTRUM_SAN_\w+|"
+                   r"SPECTRUM_GUI_TURN_(?:WHITE|BLACK)\w*|spectrum_board_(?:move_san_base|"
+                   r"san_append_suffix|check_state)|move_san_\w+|move_display_\w+|"
+                   r"finish_applied_move|is_local_piece|side_to_move_is_white|"
+                   r"msg_(?:checkmate|stalemate)\w*|NETCHESSZX_SAVE_FLAG_CHECK)\b|"
+                   r"spectrum/board/san\.h"),
+    ),
     (
         "app-no-overlay-dispatch",
         re.compile(r"^src/spectrum/app/"),
@@ -350,7 +419,11 @@ APP_RTC_RESULT_PORT = "src/spectrum/app/app.c"
 APP_RTC_RESULT_READ_RE = re.compile(
     r"\bspectrum_net_runtime_set_clock\s*\(\s*" +
     r"\s*,\s*".join(rf"netchesszx_setup_overlay_context\s*\[\s*{index}[uU]?\s*\]"
-                   for index in (2, 1, 0)) + r"\s*\)\s*;"
+                   for index in (2, 1, 0)) + r"\s*\)\s*;" +
+    r"|\bspectrum_net_runtime_set_fat_stamp\s*\(\s*\(\s*uint16_t\s*\)\s*"
+    r"netchesszx_setup_overlay_context\s*\[\s*3[uU]?\s*\]\s*\|\s*"
+    r"\(\s*\(\s*uint16_t\s*\)\s*netchesszx_setup_overlay_context\s*\[\s*4[uU]?\s*\]"
+    r"\s*<<\s*8\s*\)\s*,\s*0[uU]?\s*\)\s*;"
 )
 ASM_SDCC_IY_TOKEN_RE = re.compile(r"\b[A-Z0-9_]*SDCC[A-Z0-9_]*IY[A-Z0-9_]*\b")
 ASM_SDCC_IY_ALLOWED = {"NETCHESSZX_SDCC_IY"}
@@ -371,7 +444,8 @@ def parse_c_int(token: str) -> int:
 
 def load_lowram_map(root: Path) -> dict[str, int]:
     constants: dict[str, int] = {}
-    for rel_path in (LOWRAM_MAP_OWNER, OVERLAY_CONTEXT_OWNER):
+    for rel_path in (LOWRAM_MAP_OWNER, GAME_LOWRAM_OWNER, OVERLAY_CONTEXT_OWNER,
+                     TURN_STATS_LAYOUT_OWNER):
         path = root / rel_path
         if not path.exists():
             continue
@@ -486,7 +560,7 @@ def find_violations(
             lambda match: re.sub(r"[^\n]", " ", match[0]), source
         ).splitlines() if rel == APP_RTC_RESULT_PORT else text)
         for line_no, line in enumerate(text, 1):
-            if rel != LOWRAM_MAP_OWNER:
+            if rel not in (LOWRAM_MAP_OWNER, GAME_LOWRAM_OWNER):
                 for token in LOWRAM_LITERAL_RE.findall(line):
                     if is_fixed_lowram_literal(token):
                         violations.append(("lowram-map-owner", rel, line_no, token))
@@ -557,12 +631,26 @@ def find_violations(
                 if (path_re.match(rel) and include_re.match(include)
                         and (rule_id, rel, include) not in INCLUDE_PORTS):
                     violations.append((rule_id, rel, line_no, include))
+    context = lowram_constants.get("NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR")
+    context_size = lowram_constants.get("NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE", 0)
+    overlay_fixed = {lowram_constants.get(name) for name in (
+        "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR",
+        "NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR")} - {None}
+    if context is not None:
+        overlay_fixed.update(range(context, context + context_size))
     for path in iter_asm_sources(root):
         rel = path.relative_to(root).as_posix()
         source = path.read_text(encoding="utf-8", errors="replace")
         violations.extend(check_config_state(rel, source))
         text = source.splitlines()
         for line_no, line in enumerate(text, 1):
+            equ_line = ASM_EQU_RE.match(line)
+            if (rel != OVERLAY_LAYOUT_OWNER and not (
+                    equ_line and (rel, equ_line.group(1)) in ASM_LOWRAM_EQUS)):
+                for token in ASM_HEX_RE.findall(line.split(";", 1)[0]):
+                    if int(token, 16) in overlay_fixed:
+                        violations.append(
+                            ("asm-overlay-layout-owner", rel, line_no, token))
             if TIME_STATE_ACCESS_RE.search(line.split(";", 1)[0]):
                 violations.append(("time-state-owner", rel, line_no, "<private access>"))
             equ_match = ASM_EQU_RE.match(line)
@@ -613,6 +701,24 @@ def find_violations(
             pass
         violations.append(("asm-lowram-map-match", timer_layout, 0,
                            f"timer_roll_buffer ({target})"))
+    # Overlay scratch differs per target; both include branches must match.
+    if (root / OVERLAY_LAYOUT_OWNER).exists():
+        for target, defines in (("classic", frozenset()),
+                                ("next", frozenset({"NETCHESSZX_NEXT_BANKING"}))):
+            try:
+                expected = parse_const(root / LOWRAM_MAP_OWNER,
+                                       "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR"
+                                       if target == "classic" else
+                                       "NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR",
+                                       defines)
+                actual = parse_const(root / OVERLAY_LAYOUT_OWNER, "OVL_SCRATCH",
+                                     defines)
+                if actual == expected:
+                    continue
+            except (SystemExit, OSError):
+                pass
+            violations.append(("asm-lowram-map-match", OVERLAY_LAYOUT_OWNER, 0,
+                               f"OVL_SCRATCH ({target})"))
     # Player identity also has distinct Classic/Next addresses; the peer name
     # follows the 17-byte advisory line in both maps.
     name_layout = "asm/app/player_name_layout.inc"
@@ -629,12 +735,20 @@ def find_violations(
             pass
         violations.append(("asm-lowram-map-match", name_layout, 0,
                            f"PLAYER_NAME_LINE ({target})"))
-    # Spectranext MATCH link state: Setup ASM mirrors the three low-RAM bytes.
+    # Spectranext MATCH link state: Setup ASM mirrors the low-RAM bytes.
     match_layout = "asm/app/link_match_layout.inc"
     for equ, owner in (("LINK_MATCH", "NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR"),
                        ("LINK_FOCUS", "NETCHESSZX_LOWRAM_SPXN_LINK_FOCUS_ADDR"),
                        ("LINK_MATCH_OK",
-                        "NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_OK_ADDR")):
+                        "NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_OK_ADDR"),
+                       ("LINK_MATCH_PHASE",
+                        "NETCHESSZX_LOWRAM_SPXN_MATCH_PHASE_ADDR"),
+                       ("LINK_MATCH_SAVED_NAME",
+                        "NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR"),
+                       ("LINK_MATCH_CODE",
+                        "NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ADDR"),
+                       ("LINK_MATCH_CODE_ON",
+                        "NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR")):
         try:
             if (parse_const(root / match_layout, equ) ==
                     parse_const(root / LOWRAM_MAP_OWNER, owner)):

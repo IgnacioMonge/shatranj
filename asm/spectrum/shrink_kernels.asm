@@ -1,17 +1,25 @@
 SECTION code_user
 
+IFDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _netchesszx_asm_direct_parse_role_owner
+ENDIF
 PUBLIC _netchesszx_asm_proto_copy_token
 PUBLIC _netchesszx_asm_move_parse_coords
 PUBLIC _netchesszx_asm_move_syntax_ok
 PUBLIC _netchess_proto_copy_digits
 PUBLIC _netchess_proto_copy_rest
+IFDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _netchesszx_asm_put_timer_digit
+ENDIF
+PUBLIC netchesszx_put_timer_digit_de_b
 PUBLIC _netchesszx_asm_timer_tick_one_second
+PUBLIC netchesszx_timer_tick_regs
 PUBLIC _netchess_mqtt_session_parse_u16_token
 PUBLIC _netchesszx_asm_line_has
 PUBLIC _netchesszx_asm_mqtt_strlen8
+IFDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _netchesszx_asm_mqtt_copy
+ENDIF
 PUBLIC _netchess_after_prefix
 PUBLIC _netchess_text_is
 PUBLIC _netchesszx_asm_net_copy
@@ -23,15 +31,33 @@ ENDIF
 ENDIF
 PUBLIC _netchesszx_session_send_ack_move
 PUBLIC _netchesszx_session_send_nack_move
+PUBLIC session_reply_copyz
 PUBLIC _netchesszx_asm_restore_chunk_step
-PUBLIC _netchesszx_asm_push_frame_arg
+PUBLIC _netchesszx_asm_ld_hl_ix4
+PUBLIC _netchesszx_asm_ld_hl_ix6
+PUBLIC _netchesszx_asm_ld_hl_ixm2
+PUBLIC _netchesszx_asm_ld_hl_ixm4
+PUBLIC _netchesszx_asm_ld_hl_ixm8
+PUBLIC _netchesszx_asm_ld_bc_ix4
+PUBLIC _netchesszx_asm_ld_de_ix6
+PUBLIC _netchesszx_asm_ld_de_sp2
+PUBLIC _netchesszx_asm_ld_hl_ix_d
 PUBLIC _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 PUBLIC netchesszx_load_stack_args2
 
 EXTERN _line_buf
-EXTERN _NETCHESS_PROTO_ACK_PREFIX
+PUBLIC _NETCHESS_PROTO_ACK_PREFIX
+PUBLIC _NETCHESS_PROTO_DRAW
+PUBLIC _NETCHESS_PROTO_TAKEBACK_PREFIX
 EXTERN _NETCHESS_PROTO_NACK_PREFIX
+EXTERN _NETCHESS_PROTO_CANCEL_DRAW
+EXTERN _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
+; Wire strings that are the tails of others; game_protocol.c defines them
+; only off the Spectrum. "ACK ", "DRAW" and "TAKEBACK ".
+defc _NETCHESS_PROTO_ACK_PREFIX = _NETCHESS_PROTO_NACK_PREFIX + 1
+defc _NETCHESS_PROTO_DRAW = _NETCHESS_PROTO_CANCEL_DRAW + 7
+defc _NETCHESS_PROTO_TAKEBACK_PREFIX = _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX + 7
 EXTERN _spectrum_net_payload_scratch
 EXTERN _netchesszx_session_send_ack_text
 IFDEF NETCHESSZX_SDCC_IY
@@ -52,14 +78,70 @@ ELSE
 direct_rx_spill EQU 0x64fa
 ENDIF
 
-; Custom COPT replaces "ld hl,(ix+4); push hl" before a normal C stack-ABI
-; call with CALL here. DE is caller-scratch under sdcc_iy --no-reg-params.
-_netchesszx_asm_push_frame_arg:
-    pop de
+; Custom COPT turns 6-byte IX-frame 16-bit loads into CALL here. Only the
+; loaded pair changes; flags and every other register are kept.
+_netchesszx_asm_ld_hl_ix4:
     ld l, (ix + 4)
     ld h, (ix + 5)
-    push hl
+    ret
+_netchesszx_asm_ld_hl_ix6:
+    ld l, (ix + 6)
+    ld h, (ix + 7)
+    ret
+_netchesszx_asm_ld_hl_ixm2:
+    ld l, (ix - 2)
+    ld h, (ix - 1)
+    ret
+_netchesszx_asm_ld_hl_ixm4:
+    ld l, (ix - 4)
+    ld h, (ix - 3)
+    ret
+_netchesszx_asm_ld_hl_ixm8:
+    ld l, (ix - 8)
+    ld h, (ix - 7)
+    ret
+_netchesszx_asm_ld_bc_ix4:
+    ld c, (ix + 4)
+    ld b, (ix + 5)
+    ret
+_netchesszx_asm_ld_de_ix6:
+    ld e, (ix + 6)
+    ld d, (ix + 7)
+    ret
+; Custom COPT turns SDCC's 7-byte load of the first stack argument into
+; CALL here. DE gets the word at caller SP+2; HL and flags end exactly as
+; the inline "ld hl,2; add hl,sp; ld e,(hl); inc hl; ld d,(hl)".
+_netchesszx_asm_ld_de_sp2:
+    ld hl, 4
+    add hl, sp
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    ret
+; Custom COPT turns any other "ld l,(ix+d); ld h,(ix+d+1)" into CALL here
+; followed by DEFB d (signed). Returns past that byte with HL = word at IX+d;
+; AF, BC, DE, IX, IY and the alternate set are kept. 6 bytes of stack.
+_netchesszx_asm_ld_hl_ix_d:
+    pop hl                              ; HL = address of d
     push de
+    ld e, (hl)
+    inc hl                              ; return address past d
+    ex (sp), hl                         ; stack it, HL = caller DE
+    push hl
+    push af
+    ld a, e
+    rla
+    sbc a, a
+    ld d, a                             ; DE = d sign-extended
+    push ix
+    pop hl
+    add hl, de
+    ld a, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, a
+    pop af
+    pop de
     ret
 
 ; Custom COPT turns the 5-byte SDCC frame epilogue into JP here.
@@ -83,45 +165,39 @@ _netchesszx_asm_enter_ix_hl:
 ; mask at SP+2, cache at SP+4, frame at SP+6. It returns the C action code
 ; REJECT=0, PARTIAL=1, COMPLETE=2, REACK=3. C owns every send/apply/EXIT.
 _netchesszx_asm_restore_chunk_step:
-    ld hl, 2
-    add hl, sp
-    ld e, (hl)
+    call netchesszx_load_stack_args2    ; DE = mask, BC = cache
     inc hl
-    ld d, (hl)
-    push de
+    ld a, (hl)
     inc hl
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    push de
-    inc hl
-    ld c, (hl)
-    inc hl
-    ld b, (hl)
-    pop hl
-    pop de
+    ld h, (hl)
+    ld l, a
+    push hl
+    ld h, b
+    ld l, c
+    pop bc                              ; HL = cache, BC = frame
     ld a, (de)
-    bit 5, a
-    jr nz, restore_step_applied
-    bit 4, a
+    and 0x30                            ; APPLIED (bit 5) or RECEIVE (bit 4)
     jr z, restore_step_reject
-
+    ; Both paths address the same cache half: frame[3] is '0' or '1'.
     push de
+    ex af, af'
     inc bc
     inc bc
     inc bc
     ld a, (bc)
     sub '0'
+    inc bc
+    inc bc
     push af
-    inc bc
-    inc bc
-    or a
-    jr z, restore_step_store_offset_ready
+    jr z, restore_step_offset_ready
     ld de, 30
     add hl, de
-restore_step_store_offset_ready:
+restore_step_offset_ready:
     ld d, b
-    ld e, c
+    ld e, c                             ; DE = the frame's 30 bytes
+    ex af, af'
+    bit 5, a
+    jr nz, restore_step_applied
     ex de, hl
     ld bc, 30
     ldir
@@ -140,21 +216,7 @@ restore_step_store_offset_ready:
     ret
 
 restore_step_applied:
-    push de
-    inc bc
-    inc bc
-    inc bc
-    ld a, (bc)
-    sub '0'
-    inc bc
-    inc bc
-    or a
-    jr z, restore_step_equal_offset_ready
-    ld de, 30
-    add hl, de
-restore_step_equal_offset_ready:
-    ld d, b
-    ld e, c
+    pop af
     ld b, 30
 restore_step_equal_loop:
     ld a, (de)
@@ -229,66 +291,10 @@ netchesszx_load_stack_args2:
     ld b, (hl)
     ret
 
-_netchesszx_asm_direct_parse_role_owner:
-    call netchesszx_load_stack_args2
-    ld l, 0
-    ld a, d                             ; null owner: missing prefix
-    or e
-    ret z
-
-    ld a, (de)
-    cp 'H'
-    jr nz, dpro_guest
-    inc de
-    ld a, (de)
-    cp 'O'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'S'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'T'
-    ret nz
-    inc de
-    ld a, (de)
-    or a
-    ret nz
-    ld (bc), a
-    inc l
-    ret
-
-dpro_guest:
-    ; de still points to the string start: the 'H' mismatch above branches here
-    ; before de is advanced, so no reload from the stack frame is needed.
-    ld a, (de)
-    cp 'G'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'U'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'E'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'S'
-    ret nz
-    inc de
-    ld a, (de)
-    cp 'T'
-    ret nz
-    inc de
-    ld a, (de)
-    or a
-    ret nz
-    inc l
-    ld a, l
-    ld (bc), a
-    ret
+; DIRECT assembles the role-owner parser on Classic and Next.
+IFDEF NETCHESSZX_SPECTRANEXT
+INCLUDE "asm/spectrum/direct_role_owner.inc"
+ENDIF
 
 _netchesszx_asm_proto_copy_token:
     scf
@@ -362,6 +368,7 @@ cpb_done:
     ret
 
 cpb_ret0:
+    ex af, af'
     ld l, 0
     ret
 
@@ -489,6 +496,7 @@ mso_coord:
     cp 8
     ret
 
+IFDEF NETCHESSZX_SPECTRANEXT
 _netchesszx_asm_put_timer_digit:
     ld hl, 2
     add hl, sp
@@ -497,6 +505,8 @@ _netchesszx_asm_put_timer_digit:
     ld d, (hl)
     inc hl
     ld b, (hl)
+ENDIF
+netchesszx_put_timer_digit_de_b:
     ld c, 0
 ptd_loop:
     ld a, b
@@ -523,6 +533,8 @@ _netchesszx_asm_timer_tick_one_second:
     inc hl
     ld h, (hl)
     ld l, a
+; DE = hours, BC = minutes, HL = seconds.
+netchesszx_timer_tick_regs:
     ld a, (de)
     cp 99
     jr nz, ttos_inc_second
@@ -550,9 +562,12 @@ ttos_inc_second:
     ld (de), a
     ret
 
+; Callee: pops p and out.
 _netchess_mqtt_session_parse_u16_token:
-    call netchesszx_load_stack_args2
-    push bc
+    pop hl
+    pop de                              ; DE = p
+    ex (sp), hl                         ; HL = out, return address on top
+    push hl
     ld hl, 0
     ld b, 0
 mqtt_u16_loop:
@@ -636,6 +651,8 @@ mqtt_strlen8_done:
     ld l, b
     ret
 
+; Only SpectraNext's C PUBLISH and SUBSCRIBE builders copy through here.
+IFDEF NETCHESSZX_SPECTRANEXT
 _netchesszx_asm_mqtt_copy:
     call netchesszx_load_stack_args2
     inc hl
@@ -648,6 +665,7 @@ _netchesszx_asm_mqtt_copy:
     pop hl
     ldir
     ret
+ENDIF
 
 ; uint8_t netchess_text_is(text, token): nonzero only when text == token.
 _netchess_text_is:
@@ -657,7 +675,11 @@ _netchess_text_is:
 _netchess_after_prefix:
     xor a
 after_prefix_mode:
-    call netchesszx_load_stack_args2    ; DE = text, BC = prefix, A kept
+    ; __z88dk_callee: take both arguments off the stack, A kept.
+    pop hl
+    pop de                              ; DE = text
+    pop bc                              ; BC = prefix
+    push hl
     ld h, a
 after_prefix_loop:
     ld a, (bc)
@@ -691,11 +713,9 @@ _netchesszx_asm_net_move:
     call netchesszx_load_stack_args2
     inc hl
     push bc
-    push de
     ld c, (hl)
     inc hl
     ld b, (hl)
-    pop de
     pop hl
     ld a, b
     or c

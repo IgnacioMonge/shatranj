@@ -18,6 +18,36 @@ class TimeOwnerGuardTests(unittest.TestCase):
                 path.write_text(contents, encoding="utf-8")
             return check_layering.find_violations(root, set())
 
+    def test_menu_and_presentation_ports_are_scoped(self):
+        for header, owner in (("menu.h", "overlay_api.h"),
+                              ("presentation.h", "study_ovl.c")):
+            include = f'#include "spectrum/ui/{header}"\n'
+            allowed = self.violations_for({f"src/spectrum/overlay/{owner}": include})
+            self.assertFalse(any(rule == "overlay-ui-include-allowlist" for rule, *_ in allowed))
+            rejected = self.violations_for({"src/spectrum/overlay/review_ovl.c": include})
+            self.assertTrue(any(rule == "overlay-ui-include-allowlist" for rule, *_ in rejected))
+
+    def test_study_rejects_session_transport_and_persistence_dependencies(self):
+        for owner in ("src/spectrum/study/study.c", "src/spectrum/study/study.h",
+                      "src/spectrum/study/step.inc"):
+            for include in ("spectrum/session/state.h", "spectrum/transport/link.h",
+                            "spectrum/saveload/saveload.h", "common/protocol/game_protocol.h",
+                            "common/session/session.h"):
+                with self.subTest(owner=owner, include=include):
+                    violations = self.violations_for({owner: f'#include "{include}"\n'})
+                    self.assertTrue(any(rule == "study-offline-only" and path == owner
+                                        for rule, path, *_ in violations))
+
+    def test_study_offline_rule_allows_chess_storage_and_overlay_ports(self):
+        allowed = self.violations_for({"src/spectrum/study/study.c":
+            '#include "common/chess/pgn.h"\n'
+            '#include "common/savegame/review.h"\n'
+            '#include "spectrum/board/board.h"\n'
+            '#include "spectrum/overlay/overlay.h"\n'
+            '#include "spectrum/study/study.h"\n',
+            "src/spectrum/session/probe.c": '#include "common/protocol/game_protocol.h"\n'})
+        self.assertFalse(any(rule == "study-offline-only" for rule, *_ in allowed))
+
     def test_rejects_time_state_outside_owner(self):
         violations = self.violations_for(
             {"src/spectrum/ui/gui.c": "static unsigned char clock_frames;\n"}
@@ -47,6 +77,15 @@ class TimeOwnerGuardTests(unittest.TestCase):
             "src/common/space/space.h": '#include <stdint.h>\n'
         })
         self.assertFalse(any(rule == "space-self-contained" for rule, *_ in allowed))
+
+    def test_turn_stats_cannot_depend_on_chess(self):
+        owner = "src/common/stats/turn_stats.h"
+        for include in ("stdint.h", "common/chess/game_stats.h", "../chess/game_stats.h"):
+            with self.subTest(include=include):
+                violations = self.violations_for({owner: f'#include "{include}"\n'})
+                rejected = any(rule == "turn-stats-self-contained" and path == owner
+                               for rule, path, *_ in violations)
+                self.assertEqual(rejected, include != "stdint.h")
 
     def test_cursor_only_depends_on_ids_and_navigation_port(self):
         for include in ("spectrum/app/ux_ports.h", "spectrum/ui/gui.h",
@@ -185,6 +224,22 @@ class TimeOwnerGuardTests(unittest.TestCase):
         self.assertFalse(check(reader, "ld hl, _netchesszx_hinted_rows"))
         self.assertTrue(check(reader, "ld (_netchesszx_hinted_rows), a"))
 
+    def test_core_app_reaches_chess_only_through_game_ports(self):
+        for source in ('    game_check_state = SPECTRUM_BOARD_CHECK_NONE;',
+                       '    char san[SPECTRUM_SAN_TEXT_MAX];',
+                       '    finish_applied_move(p, m, s, 1u, d, 0u);',
+                       '    spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_WHITE);',
+                       '#include "spectrum/board/san.h"'):
+            for owner in ('app.c', 'session_ports.h'):
+                violations = self.violations_for({f'src/spectrum/app/{owner}': source})
+                self.assertTrue(any(rule == 'app-core-game-ports-only'
+                                    for rule, *_ in violations), (owner, source))
+            violations = self.violations_for({'src/spectrum/app/game_move.inc': source})
+            self.assertFalse(any(rule == 'app-core-game-ports-only' for rule, *_ in violations))
+        violations = self.violations_for(
+            {'src/spectrum/app/app.c': '    GAME_STATE_CLEAR();\n    GAME_TURN_LABEL_SHOW();'})
+        self.assertFalse(any(rule == 'app-core-game-ports-only' for rule, *_ in violations))
+
     def test_app_cannot_use_overlay_symbols_through_compat_headers(self):
         for source in ('spectrum_overlay_exec_cached(16, 2);',
                        'spectrum_overlay_context[0] = 1;',
@@ -199,13 +254,20 @@ class TimeOwnerGuardTests(unittest.TestCase):
                 '  netchesszx_setup_overlay_context [ 2u ],\n'
                 '  netchesszx_setup_overlay_context [ 1 ],\n'
                 '  netchesszx_setup_overlay_context [ 0 ] );')
+        stamp = ('spectrum_net_runtime_set_fat_stamp(\n'
+                 '  (uint16_t) netchesszx_setup_overlay_context [ 3 ] |\n'
+                 '  ((uint16_t) netchesszx_setup_overlay_context [ 4u ] << 8), 0u);')
         for owner, source, denied in (
                 ('app.c', port, False),
                 ('other.c', port, True),
                 ('app.c', port.replace('[ 2u ]', '[ 3 ]'), True),
                 ('app.c', port.replace('[ 0 ]', '[ 0 ]++'), True),
                 ('app.c', port.replace('set_clock', 'other_consumer'), True),
-                ('app.c', port + '\nwrite(&netchesszx_setup_overlay_context[0]);', True)):
+                ('app.c', port + '\nwrite(&netchesszx_setup_overlay_context[0]);', True),
+                ('app.c', stamp, False),
+                ('other.c', stamp, True),
+                ('app.c', stamp.replace('[ 4u ]', '[ 5 ]'), True),
+                ('app.c', stamp.replace('0u);', '1u);'), True)):
             violations = self.violations_for({f'src/spectrum/app/{owner}': source})
             self.assertEqual(any(rule == 'app-no-overlay-dispatch' for rule, *_ in violations), denied)
         for owner, include, expected in (
@@ -215,15 +277,40 @@ class TimeOwnerGuardTests(unittest.TestCase):
             self.assertTrue(any(rule == expected for rule, *_ in violations))
 
     def test_fixed_context_aliases_match_authority(self):
-        for owner, name in (('asm/overlay/time_config/entry_time_config.asm', 'CTX'),
-                            ('asm/overlay/menu_config/entry_menu_config.asm', 'CTX_KEY'),
+        for owner, name in (('asm/app/overlay_layout.inc', 'OVL_CONTEXT'),
+                            ('asm/esxdos/overlay_loader.asm', '_spectrum_overlay_context'),
                             ('asm/next/screen.asm', 'NETCHESSZX_OVERLAY_CONTEXT')):
             for actual in ('0x5fe0', '0x5fe1'):
                 violations = self.violations_for({
                     'src/spectrum/lowram_map.h': '#define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR 0x5fe0u',
                     owner: f'{name} EQU {actual}'})
-                errors = [v for v in violations if v[0] == 'asm-lowram-map-match' and v[1] == owner]
+                errors = [v for v in violations if v[0] == 'asm-lowram-map-match' and v[1] == owner
+                          and v[3].startswith(name + '=')]
                 self.assertEqual(bool(errors), actual != '0x5fe0')
+
+    def test_overlay_layout_owns_context_and_scratch_literals(self):
+        header = ('#define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR 0x5fe0\n'
+                  '#define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE 8u\n'
+                  '#ifdef NETCHESSZX_NEXT_BANKING\n'
+                  '#define NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR 0x3c78u\n'
+                  '#else\n#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR 0x672bu\n'
+                  '#endif\n')
+        layout = ('OVL_CONTEXT EQU 0x5fe0\nIFDEF NETCHESSZX_NEXT_BANKING\n'
+                  'OVL_SCRATCH EQU {next_}\nELSE\nOVL_SCRATCH EQU {classic}\nENDIF\n')
+        owner = 'asm/overlay/demo/entry_demo.asm'
+        for classic, next_, body, bad in (
+                ('0x672b', '0x3c78', 'CTX EQU OVL_CONTEXT\n ld (OVL_CONTEXT + 4), a\n', False),
+                ('0x672c', '0x3c78', '', True), ('0x672b', '0x3c79', '', True),
+                ('0x672b', '0x3c78', 'CTX EQU 0x5fe0\n', True),
+                ('0x672b', '0x3c78', ' ld (0x5fe4), a ; 0x672b\n', True),
+                ('0x672b', '0x3c78', 'buf EQU 0x3C78\n', True)):
+            violations = self.violations_for({
+                'src/spectrum/lowram_map.h': header,
+                'asm/app/overlay_layout.inc': layout.format(classic=classic, next_=next_),
+                owner: body})
+            errors = [v for v in violations if v[1] in (owner, 'asm/app/overlay_layout.inc')
+                      and v[0] in ('asm-overlay-layout-owner', 'asm-lowram-map-match')]
+            self.assertEqual(bool(errors), bad, (classic, next_, body, errors))
 
     def test_timer_buffer_alias_checks_both_target_branches(self):
         owner = 'asm/spectrum/timer_roll_layout.inc'

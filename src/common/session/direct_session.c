@@ -1106,7 +1106,7 @@ static uint8_t direct_handle_move(SessionState *state,
                                   SessionAction *actions)
 {
     char ply_text[6];
-    char move[6];
+    char move[SESSION_MOVE_TEXT_LEN + 1u];
     uint16_t ply;
     const uint8_t *move_ptr;
     uint8_t count = 0u;
@@ -1477,6 +1477,7 @@ static uint8_t direct_handle_numeric_nack(SessionState *state,
         value == state->pending_value &&
         session_text_equal((const uint8_t *)reason,
                           session_text_length(reason), "BUSY")) {
+        state->control_retries = 0u;
         direct_emit_timer_set(state, actions, &count, SESSION_TIMER_CONTROL,
                               SESSION_DIRECT_REPLY_TICKS);
         return count;
@@ -1497,12 +1498,16 @@ static uint8_t direct_handle_numeric_nack(SessionState *state,
                state->pending_origin == DIRECT_ORIGIN_LOCAL &&
                state->pending_request_id == 0u &&
                value == state->pending_value) {
+        uint8_t result = state->takeback_cancel_pending
+                             ? SESSION_CONTROL_CANCELLED
+                             : SESSION_CONTROL_REJECTED;
+
         session_emit_timer_cancel(state, actions, &count,
                                  SESSION_TIMER_CONTROL);
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
         session_emit_game(actions, &count, SESSION_DELIVER_CONTROL_RESULT,
-                         SESSION_CONTROL_REJECTED, SESSION_REQUEST_TAKEBACK,
+                         result, SESSION_REQUEST_TAKEBACK,
                          payload, length);
         direct_arm_liveness(state, actions, &count);
     }
@@ -1595,7 +1600,8 @@ static uint8_t direct_handle_control_request_rx(SessionState *state,
         duplicate = (uint8_t)(
             state->last_rx_kind == SESSION_REQUEST_RESIGN &&
             state->last_result != 0u);
-        if (state->phase == SESSION_PHASE_OVER) {
+        if (state->phase == SESSION_PHASE_OVER ||
+            state->phase == SESSION_PHASE_READY) {
             uint8_t tx_kind =
                 state->pending_control == SESSION_REQUEST_RESIGN &&
                         state->pending_origin == DIRECT_ORIGIN_LOCAL

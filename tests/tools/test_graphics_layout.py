@@ -43,16 +43,32 @@ def main():
         r'^(next_ext_\w+)\s+EQU next_extension_org(?: \+ (\d+))?$', equs, re.M)}
     stubs = ''.join((ROOT / f'asm/next/screen_extension_stubs_{part}.asm').read_text()
                     for part in ('top', 'tail'))
-    pairs = re.findall(r'^(\w+):\s+call next_extension_restore\s+jp (next_ext_\w+)', stubs, re.M)
-    assert len(table) == len(slots) == 49
-    retired = {'next_ext_render_game_timer_char', 'next_ext_render_menu_timer_char'}
-    assert len(pairs) == 47
+    pairs = []
+    for entry, body in re.findall(r'^(\w+):(.*?)(?=^\w+:|\Z)', stubs, re.M | re.S):
+        # A viewport hook can run before the original extension restore.
+        target = re.search(r'\bcall next_ext_call\s+DEFB (next_ext_\w+) - next_extension_org', body)
+        assert target, entry
+        pairs.append((entry, target.group(1)))
+    loader = (ROOT / "asm/next/overlay_loader_next.asm").read_text()
+    for index, service in enumerate(("init", "set", "about"), start=49):
+        target = f"next_ext_graphics_{service}"
+        assert slots[target] == index
+        assert f"ld hl, {target}" in loader
+        pairs.append((f"next_graphics_bank_{service}", target))
+    assert len(table) == len(slots) == 60
+    retired = {'next_ext_render_game_timer_char', 'next_ext_render_menu_timer_char',
+               'next_ext_draw_ikkle_text_abs_y',
+               'next_ext_clear_text_row',
+               'next_ext_draw_char64_at_tmp',
+               'next_ext_draw_input_cursor',
+               }
+    assert len(pairs) == 54
     assert {target for _, target in pairs} == set(slots) - retired
     for target in retired:
         assert table[slots[target]] == 'next_retired_timer_char'
     for entry, target in pairs:
         assert table[slots[target]] == entry, (entry, target)
-    print('Graphics layout ownership and 49 extension entries OK')
+    print('Graphics layout ownership and 60 extension entries OK')
 
 
 if __name__ == '__main__':

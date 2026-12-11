@@ -31,42 +31,141 @@ static const char *const mqtt_side_suffixes[] = {
     mqtt_suffix_pres_w, mqtt_suffix_pres_b
 };
 
-static const char *mqtt_side_suffix(uint8_t pair_index) __z88dk_fastcall
+const char *spectrum_net_mqtt_side_suffix(uint8_t pair_index) __z88dk_fastcall
 {
     return mqtt_side_suffixes[(uint8_t)(pair_index ^
         (netchesszx_local_is_white() ? 0u : 1u))];
 }
 
+#ifdef NETCHESSZX_SDCC_IY
+typedef char mqtt_suffix_asm_contract[
+    MQTT_SUFFIX_OUT == 0 && MQTT_SUFFIX_IN == 1 && MQTT_SUFFIX_OUT_ACK == 2 &&
+    MQTT_SUFFIX_IN_ACK == 3 && MQTT_SUFFIX_PRESENCE == 4 &&
+    MQTT_SUFFIX_PEER_PRESENCE == 5 ? 1 : -1];
+
+/* 0x01 is LD BC,nn: it swallows the next entry's LD L,n. C callers do not keep
+   BC across a call. */
+const char *spectrum_net_mqtt_in_suffix(void) __naked
+{
+#asm
+    ld l,1
+    defb 0x01
+_spectrum_net_mqtt_out_ack_suffix:
+    ld l,2
+    defb 0x01
+_spectrum_net_mqtt_in_ack_suffix:
+    ld l,3
+    defb 0x01
+_spectrum_net_mqtt_presence_suffix:
+    ld l,4
+    defb 0x01
+_spectrum_net_mqtt_peer_presence_suffix:
+    ld l,5
+    jp _spectrum_net_mqtt_side_suffix
+#endasm
+}
+#else
 const char *spectrum_net_mqtt_out_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_OUT);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_OUT);
 }
 
 const char *spectrum_net_mqtt_in_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_IN);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_IN);
 }
 
 const char *spectrum_net_mqtt_out_ack_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_OUT_ACK);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_OUT_ACK);
 }
 
 const char *spectrum_net_mqtt_in_ack_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_IN_ACK);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_IN_ACK);
 }
 
 const char *spectrum_net_mqtt_presence_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_PRESENCE);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_PRESENCE);
 }
 
 const char *spectrum_net_mqtt_peer_presence_suffix(void)
 {
-    return mqtt_side_suffix(MQTT_SUFFIX_PEER_PRESENCE);
+    return spectrum_net_mqtt_side_suffix(MQTT_SUFFIX_PEER_PRESENCE);
 }
+#endif
 
+#ifndef MQTT_WIRE_BUILD_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+#define MQTT_WIRE_BUILD_ASM 1
+#else
+#define MQTT_WIRE_BUILD_ASM 0
+#endif
+#endif
+
+#if MQTT_WIRE_BUILD_ASM
+static __at(NETCHESSZX_LOWRAM_MQTT_PRESENCE_ADDR)
+char mqtt_presence_buf[NETCHESSZX_LOWRAM_MQTT_PRESENCE_SIZE];
+typedef char mqtt_wire_build_asm_check[
+    NETCHESSZX_SESSION_ROUTE_PRESENCE_PEER == 5u && ('W' ^ 'B') == 0x15 &&
+    NETCHESSZX_SESSION_ROLE_HOST == 0u && NETCHESSZX_COLOR_WHITE == 0u
+        ? 1 : -1];
+
+/* Both payloads are "<verb> [<side> ]<sid>" and share the tail below: setup
+   writes at HL = out (C = role, 0 on the host path), presence at its fixed
+   buffer with C = 0x15 flipping the side letter for the peer seat. HL
+   returns the presence buffer. */
+void spectrum_net_mqtt_setup_payload(char *out) NETCHESSZX_FASTCALL __naked
+{
+    (void)out;
+#asm
+    ld a,(_netchesszx_session_role)
+    ld c,a
+    or a
+    ld a,'J'
+    jr nz,mw_join
+    ld a,'H'
+    jr mw_side
+_spectrum_net_mqtt_presence_payload:
+    ld a,l
+    ld hl,_mqtt_presence_buf
+    ld c,0
+    cp 5
+    jr nz,mw_route
+    ld c,0x15
+mw_route:
+    or a
+    ld a,'O'
+    jr z,mw_side
+    ld a,'F'
+mw_side:
+    ld (hl),a
+    inc hl
+    ld (hl),' '
+    inc hl
+    ld a,(_netchesszx_local_color)
+    or a
+    ld a,'W'
+    jr z,mw_white
+    ld a,'B'
+mw_white:
+    xor c
+mw_join:
+    ld (hl),a
+    inc hl
+    ld (hl),' '
+    inc hl
+    ld de,(_netchesszx_mqtt_session_id)
+    push de
+    push hl
+    call _spectrum_append_u16
+    ld hl,_mqtt_presence_buf
+    ret
+#endasm
+}
+#else
 const char *spectrum_net_mqtt_presence_payload(uint8_t route)
     NETCHESSZX_FASTCALL
 {
@@ -97,6 +196,7 @@ void spectrum_net_mqtt_setup_payload(char *out) NETCHESSZX_FASTCALL
     }
     (void)spectrum_append_u16(p, netchesszx_mqtt_session_id);
 }
+#endif
 
 /* Retained offline marker (F <side> <sid>) over a retained presence O.
    A host releasing its own seat also clears retained H metadata; peer-seat

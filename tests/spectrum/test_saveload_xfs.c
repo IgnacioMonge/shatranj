@@ -240,9 +240,11 @@ int main(void)
     CHECK(mock_unlink_count == 0u);
 
     mock_replace_result = 0;
-    CHECK(netchesszx_saveload_test_save("bad-name", payload, &result) == 0u);
+    CHECK(netchesszx_saveload_test_save("bad*name", payload, &result) == 0u);
     CHECK(result == SPECTRUM_OVL_SAVELOAD_ERR_NAME);
     CHECK(mock_replace_count == 3u);
+    CHECK(netchesszx_saveload_test_save("MY-GAME", payload, &result) == 1u);
+    CHECK(result == SPECTRUM_OVL_SAVELOAD_OK);
 
     reset_mock();
     CHECK(netchesszx_saveload_test_erase("SAVE01", &result) == 1u);

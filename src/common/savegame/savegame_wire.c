@@ -1,4 +1,5 @@
 #include "common/savegame/savegame_wire.h"
+#include "common/chess/rules_compact.h"
 
 static const char save_piece_table[] = NETCHESSZX_SAVE_PIECE_TABLE;
 
@@ -92,7 +93,10 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
 {
     uint8_t i;
     uint8_t kings = 0u;
+    uint8_t check;
+    int nibble;
     char piece;
+    int8_t board[64];
 
     if (state == 0) {
         return NETCHESSZX_SAVE_ERR_NULL;
@@ -116,10 +120,12 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
     }
     for (i = 0u; i < 64u; ++i) {
         piece = state->cells[i];
-        if (save_piece_nibble(piece) < 0 ||
+        nibble = save_piece_nibble(piece);
+        if (nibble < 0 ||
             ((i < 8u || i >= 56u) && (piece == 'P' || piece == 'p'))) {
             return NETCHESSZX_SAVE_ERR_BOARD;
         }
+        board[i] = (int8_t)(nibble < 7 ? nibble : -(nibble - 7));
         if (piece == 'K') {
             if ((kings & 1u) != 0u) {
                 return NETCHESSZX_SAVE_ERR_BOARD;
@@ -132,7 +138,14 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
             kings |= 2u;
         }
     }
-    return kings == 3u ? NETCHESSZX_SAVE_OK : NETCHESSZX_SAVE_ERR_BOARD;
+    if (kings != 3u) {
+        return NETCHESSZX_SAVE_ERR_BOARD;
+    }
+    /* The side not to move must not be in check; stalemate there is legal. */
+    check = netchesszx_compact_check_state(board, (uint8_t)(state->side ^ 1u), 0u,
+                                           NETCHESSZX_RULE_NO_SQUARE);
+    return check == NETCHESSZX_RULE_CHECK || check == NETCHESSZX_RULE_CHECK_MATE ?
+        NETCHESSZX_SAVE_ERR_BOARD : NETCHESSZX_SAVE_OK;
 }
 
 int netchesszx_save_wire_pack(uint8_t *wire,

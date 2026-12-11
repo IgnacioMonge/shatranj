@@ -859,8 +859,8 @@ static void test_retry_and_failure_paths(void)
                 "unanswered takeback is withdrawn, not disconnected");
     tx_result(&f, SESSION_TX_OK);
     rx(&f, 1u, "NACK 3");
-    expect_control_result(&f, SESSION_REQUEST_TAKEBACK, SESSION_CONTROL_REJECTED,
-                          "expired takeback is rejected");
+    expect_control_result(&f, SESSION_REQUEST_TAKEBACK, SESSION_CONTROL_CANCELLED,
+                          "late NACK after CANCEL TAKEBACK confirms cancellation");
     check(f.state.takeback_cancel_pending == 0u,
           "takeback cancellation state cannot leak into the next operation");
     check(f.state.phase == SESSION_PHASE_ACTIVE && f.state.current_ply == 3u &&

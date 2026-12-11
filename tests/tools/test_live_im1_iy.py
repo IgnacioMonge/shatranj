@@ -14,6 +14,10 @@ OBJECTS = (
     Path("ovl/DIRECT/direct_ovl_0.o"),
     Path("ovl/FILEUI/fileui_ovl_0.o"),
     Path("ovl/GUI_LOG/gui_log_ovl_0.o"),
+    Path("ovl/REVIEW_FILES/fileui_ovl_0.o"),
+    Path("ovl/STUDY/study_ovl_0.o"),
+    Path("ovl/MQTT_CONNECT/mqtt_connect_ovl_0.o"),
+    Path("ovl/RECOVERY/recovery_ovl_0.o"),
 )
 ENTRY_SOURCES = (
     Path("asm/overlay/direct/entry_direct.asm"),
@@ -22,6 +26,9 @@ ENTRY_SOURCES = (
 PRESERVE_ONLY_SOURCES = (
     Path("asm/esxdos/esx_fileio_spectalk.asm"),
     Path("asm/overlay/about/entry_about.asm"),
+    Path("asm/esxdos/esx_fseek_set.asm"),
+    Path("asm/esxdos/esx_fsync.asm"),
+    Path("asm/overlay/review_io/file_ports.asm"),
 )
 
 
@@ -38,20 +45,30 @@ def run(command: list[str]) -> str:
 
 
 def object_code(path: Path) -> bytes:
-    output = run([required_tool("z88dk-z80nm"), "-c", str(path)])
+    output = run([required_tool("z88dk-z80nm"), "-a", str(path)])
     match = re.search(
-        r'^  Section code_compiler: (\d+) bytes\n(.*?)(?=^  Section |^  Symbols:)',
+        r'^  Section code_compiler: (\d+) bytes\n((?:    C \$[^\n]+\n)+)',
         output,
-        re.M | re.S,
+        re.M,
     )
     assert match, f"{path}: missing code_compiler section"
-    data = bytes(
+    data = bytearray(
         int(value, 16)
         for line in match.group(2).splitlines()
         for value in re.findall(r"\b[0-9A-F]{2}\b", line.partition(":")[2])
     )
     assert len(data) == int(match.group(1)), (path, len(data), match.group(1))
-    return data
+    # This peephole emits CALL followed by one signed IX displacement. The
+    # callee advances the return address over that byte, including 0xfd (-3).
+    for address in re.findall(
+        r"^    E W \$([0-9A-F]+) \$[0-9A-F]+ 3: "
+        r"_netchesszx_asm_ld_hl_ix_d \(section code_compiler\)",
+        output, re.M,
+    ):
+        call = int(address, 16)
+        assert data[call] == 0xCD and call + 3 < len(data), (path, address)
+        data[call + 3] = 0  # NOP keeps the disassembly aligned.
+    return bytes(data)
 
 
 def check_object(path: Path) -> None:

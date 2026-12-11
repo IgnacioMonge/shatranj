@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -13,12 +14,94 @@ PROBE_SOURCE = r"""
 #include <stdint.h>
 
 extern uint8_t abi_pair(uint8_t first, uint8_t second);
+extern void abi_one(uint8_t value);
+extern void abi_mix(uint8_t *first, uint8_t value, uint8_t *last);
+extern uint8_t abi_buf[2];
 
 uint8_t abi_probe(void)
 {
     return abi_pair(0x12u, 0x34u);
 }
+
+void abi_probe_bytes(void)
+{
+    abi_one(0x56u);
+    abi_mix(abi_buf, 0x78u, abi_buf + 1);
+}
 """
+
+WORD_PUSH = r"push\t(?:hl|de|bc)\n"
+SATURATED_NEG_INDEX_RE = re.compile(r"\b0xfffffff[0-9a-e](?![0-9a-f])", re.IGNORECASE)
+INLINE_ASM_RE = re.compile(r"(?is)#asm\b.*?#endasm")
+
+
+def strip_comments(text: str, suffix: str) -> str:
+    if suffix in (".c", ".h"):
+        stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+        stripped = re.sub(r"//[^\n]*", "", stripped)
+        return INLINE_ASM_RE.sub(
+            lambda match: re.sub(r";[^\n]*", "", match.group(0)), stripped
+        )
+    return "\n".join(line.split(";", 1)[0] for line in text.splitlines())
+
+
+def find_saturated_neg_indices(text: str, suffix: str) -> list[tuple[int, str]]:
+    cleaned = strip_comments(text, suffix)
+    hits = []
+    for lineno, line in enumerate(cleaned.splitlines(), 1):
+        match = SATURATED_NEG_INDEX_RE.search(line)
+        if match:
+            hits.append((lineno, match.group(0)))
+    return hits
+
+
+def check_saturated_neg_indices(root: Path, asm_paths: list[Path] | None = None) -> bool:
+    candidates = []
+    for top in ("asm", "src"):
+        top_dir = root / top
+        if not top_dir.exists():
+            continue
+        for path in sorted(top_dir.rglob("*")):
+            if path.suffix in (".asm", ".inc", ".c", ".h") and path.is_file():
+                candidates.append((path, path.relative_to(root).as_posix()))
+    seen = {path.resolve() for path, _ in candidates}
+    for extra in asm_paths or ():
+        resolved = extra.resolve()
+        if resolved in seen or not extra.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            label = resolved.relative_to(root).as_posix()
+        except ValueError:
+            label = str(extra)
+        candidates.append((extra, label))
+
+    violations = []
+    for path, label in candidates:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for lineno, token in find_saturated_neg_indices(text, path.suffix.lower()):
+            violations.append(f"{label}:{lineno} ({token})")
+    if violations:
+        print(
+            "[ERR] 32-bit negative literal saturated by z80asm: "
+            + ", ".join(violations)
+        )
+        return False
+    print(f"[OK] no z80asm-saturated 0xfffffff[0-9a-e] constants ({len(candidates)} files)")
+    return True
+
+
+def lone_byte_push(asm_text, name, value, between_words):
+    """Return an error unless `value` reaches `name` as one pushed byte."""
+    call_index = asm_text.find(f"call\t_{name}")
+    if call_index < 0:
+        return f"{name} call not found"
+    segment = asm_text[asm_text.rfind("call\t", 0, call_index) + 1 : call_index]
+    byte = re.escape(f"ld\ta,{value}\npush\taf\ninc\tsp\n")
+    pattern = WORD_PUSH + ".*" + byte + ".*" + WORD_PUSH if between_words else byte
+    if not re.search(pattern, segment, re.S):
+        return f"expected uint8 {value} pushed as one byte before {name}"
+    return None
 
 
 def run(argv, cwd):
@@ -115,33 +198,85 @@ def check_next_rst8_mmu1(path, label, extension_page):
     return True
 
 
+def rst8_sources(root):
+    sources = set()
+    for top in ("asm", "src"):
+        for path in sorted((root / top).rglob("*")):
+            if path.suffix not in (".asm", ".inc", ".c", ".h") or not path.is_file():
+                continue
+            for source_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if " ".join(source_line.split(";", 1)[0].lower().split()) == "rst 8":
+                    sources.add(path.relative_to(root).as_posix())
+                    break
+    return sources
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--zcc", default="zcc")
     parser.add_argument("--build-dir", default="build")
     parser.add_argument("--root", default=".")
+    parser.add_argument("--sources-only", action="store_true")
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.self_test:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "asm/x").mkdir(parents=True)
+            (d / "asm/x/new.inc").write_text("    RST 8 ; probe\n", encoding="utf-8")
+            (d / "src").mkdir()
+            (d / "src/y.c").write_text("    rst 8\n", encoding="utf-8")
+            assert rst8_sources(d) == {"asm/x/new.inc", "src/y.c"}, rst8_sources(d)
+        mix = "call\t_abi_one\npush\thl\nld\ta,0x78\npush\taf\ninc\tsp\ndec\thl\npush\thl\ncall\t_abi_mix"
+        assert lone_byte_push("ld\ta,0x56\npush\taf\ninc\tsp\ncall\t_abi_one", "abi_one", "0x56", False) is None
+        assert lone_byte_push(mix, "abi_mix", "0x78", True) is None
+        assert lone_byte_push(mix.replace("push\taf\ninc\tsp", "push\taf"), "abi_mix", "0x78", True)
+        assert lone_byte_push(mix.replace("dec\thl\npush\thl\n", ""), "abi_mix", "0x78", True)
+        assert find_saturated_neg_indices("\tld hl,0xfffffffc ; bad\n", ".asm") == [(1, "0xfffffffc")]
+        assert not find_saturated_neg_indices("; 0xfffffffc\nld hl,0xffffffff\n", ".asm")
+        assert find_saturated_neg_indices("/* 0xfffffffc */\nreturn p[-4];\n", ".c") == []
+        assert find_saturated_neg_indices("x = 0xfffffffe;\n", ".c") == [(1, "0xfffffffe")]
+        print("[OK] RST 8 source scan self-test")
+        return 0
 
     root = Path(args.root).resolve()
     iy_contracts = (
         ("asm/esxdos/overlay_loader.asm", "Classic overlay loader"),
         ("asm/overlay/about/entry_about.asm", "Classic About overlay"),
+        ("asm/spectrum/classic_boot.asm", "Classic boot capsule"),
     )
+    next_mmu1_contracts = (
+        ("asm/esxdos/esx_fileio_spectalk.asm", "Next file I/O"),
+        ("asm/esxdos/esx_fileui.asm", "Next favourite file I/O"),
+        ("asm/overlay/time_config/entry_time_config.asm", "Next TIME_CONFIG RTC"),
+        ("src/spectrum/overlay/mqtt_tx_ovl.c", "Next MQTT_TX RTC"),
+        ("asm/esxdos/esx_fseek_set.asm", "Next SAVELOAD F_SEEK"),
+        ("asm/esxdos/esx_fsync.asm", "Next SAVELOAD F_SYNC"),
+        ("asm/esxdos/esx_frename.asm", "Next overwrite F_RENAME"),
+        ("asm/overlay/review_io/file_ports.asm", "Next REVIEW_IO seek"),
+    )
+    covered = rst8_sources(root)
+    missing = sorted(covered - {path for path, _ in iy_contracts + next_mmu1_contracts})
+    if missing:
+        print(f"[ERR] RST 8 sources without an IY/MMU1 contract: {' '.join(missing)}")
+        return 1
+    print(f"[OK] every RST 8 source has an IY/MMU1 contract ({len(covered)} files)")
+
     for path, label in iy_contracts:
         if not check_rst8_iy_file(root / path, label):
             return 1
 
-    next_mmu1_contracts = (
-        ("asm/esxdos/esx_fileio_spectalk.asm", "Next file I/O"),
-        ("asm/overlay/time_config/entry_time_config.asm", "Next TIME_CONFIG RTC"),
-        ("src/spectrum/overlay/mqtt_tx_ovl.c", "Next MQTT_TX RTC"),
-    )
     extension_page = asm_equ(
         root / "asm/next/extension_bank_layout.asm", "next_extension_page"
     )
     for path, label in next_mmu1_contracts:
         if not check_next_rst8_mmu1(root / path, label, extension_page):
             return 1
+    if not check_saturated_neg_indices(root):
+        return 1
+    if args.sources_only:
+        return 0
 
     zcc = shutil.which(args.zcc) or args.zcc
     build_dir = Path(args.build_dir)
@@ -200,7 +335,20 @@ def main(argv):
         print("[ERR] SDCC/IY ABI changed: expected uint8,uint8 packed word 0x3412 before abi_pair")
         return 1
 
-    print("[OK] SDCC/IY ABI probe: uint8,uint8 packed stack call")
+    for name, value, between_words in (
+        ("abi_one", "0x56", False),
+        ("abi_mix", "0x78", True),
+    ):
+        error = lone_byte_push(asm_text, name, value, between_words)
+        if error:
+            print(f"[ERR] SDCC/IY ABI changed: {error}")
+            return 1
+
+    extra_asm = [*asm_files, *sorted(build_dir.rglob("*.asm")), *sorted(build_dir.rglob("*.lis"))]
+    if not check_saturated_neg_indices(root, extra_asm):
+        return 1
+
+    print("[OK] SDCC/IY ABI probe: uint8,uint8 packed word; lone uint8 one byte")
     return 0
 
 

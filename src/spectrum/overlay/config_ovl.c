@@ -15,9 +15,7 @@
 #define CONFIG_COPY spectrum_append_text
 #endif
 
-#if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST)
-#include "spxf.h"
-#elif defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SPECTRANEXT) && defined(NETCHESSZX_HOST_TEST)
 int16_t spxf_replace_atomic(const char *target, const char *temp,
                             const void *buf, uint16_t len);
 #endif
@@ -37,7 +35,7 @@ uint8_t esx_fopen(const char *path) __z88dk_fastcall;
 void esx_fcreate(const char *path) __z88dk_fastcall;
 void esx_fcreate_new(const char *path) __z88dk_fastcall;
 void esx_funlink(const char *path) __z88dk_fastcall;
-void esx_fread(void);
+uint8_t config_read_close(void);
 void esx_fwrite(void);
 uint8_t esx_fclose(void);
 
@@ -76,10 +74,16 @@ static const char config_path_legacy[] = "/SYS/CONFIG/SHATRANJ.CFG";
 #define CONFIG_PATH_LEGACY config_path_legacy
 #endif
 extern uint8_t setup_config_record[];
+#ifdef NETCHESSZX_BOARD_3D
+extern uint8_t spectrum_next_3d_start_view;
+#endif
 
 uint8_t config_defaults_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     (void)ctx;
+#ifdef NETCHESSZX_BOARD_3D
+    spectrum_next_3d_start_view = 0u;
+#endif
     netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
                                  NETCHESSZX_TRANSPORT_MQTT,
                                  netchesszx_session_identity_host_color());
@@ -91,13 +95,33 @@ uint8_t config_defaults_ovl(uint8_t *ctx) __z88dk_fastcall
     netchesszx_mqtt_code[NETCHESSZX_MQTT_CODE_MAX] = '\0';
     netchesszx_direct_host[0] = '\0';
     netchesszx_player_name[0] = '\0';
+    netchesszx_review_flags = 0u;
+    netchesszx_review_every_x = 0u;
+    netchesszx_audio_mute = 0u;
 #ifdef NETCHESSZX_SPECTRANEXT
     netchesszx_link_match = 0u;
+    netchesszx_match_code_on = 0u;
+    netchesszx_match_code[0] = '\0';
 #endif
     return 1u;
 }
 
-static void config_pack(uint8_t *record)
+static void config_pack_review(uint8_t *record) __z88dk_fastcall
+{
+    record[NETCHESSZX_APP_CONFIG_AUDIO_OFF] = netchesszx_audio_mute;
+    record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] =
+        netchesszx_review_flags | NETCHESSZX_APP_CONFIG_REVIEW_MARKER;
+    record[NETCHESSZX_APP_CONFIG_EVERY_OFF] = netchesszx_review_every_x;
+    record[NETCHESSZX_APP_CONFIG_HOST_OFF - 1u] = 0u;
+#ifdef NETCHESSZX_BOARD_3D
+    if (spectrum_next_3d_start_view) {
+        record[NETCHESSZX_APP_CONFIG_VIEW_OFF] = NETCHESSZX_APP_CONFIG_VIEW_3D;
+    }
+#endif
+    record[NETCHESSZX_APP_CONFIG_CRC_OFF] = netchesszx_app_config_crc8(record);
+}
+
+static void config_pack(uint8_t *record) __z88dk_fastcall
 {
     uint8_t flags = 0u;
 
@@ -117,6 +141,9 @@ static void config_pack(uint8_t *record)
 #ifdef NETCHESSZX_SPECTRANEXT
     if (netchesszx_transport_is_match()) {
         flags |= NETCHESSZX_APP_CONFIG_FLAG_MATCH;
+    }
+    if (netchesszx_match_code_on) {
+        flags |= NETCHESSZX_APP_CONFIG_FLAG_MATCH_CODE;
     }
 #endif
     record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] = flags;
@@ -147,14 +174,23 @@ static void config_pack(uint8_t *record)
     (void)CONFIG_COPY(
         (char *)(record + NETCHESSZX_APP_CONFIG_NAME_OFF),
         netchesszx_player_name);
-    record[NETCHESSZX_APP_CONFIG_CRC_OFF] =
-        netchesszx_app_config_crc8(record);
+    config_pack_review(record);
 }
 
-static void config_apply(const uint8_t *record)
+static void config_apply(const uint8_t *record) __z88dk_fastcall
 {
     uint8_t flags = record[NETCHESSZX_APP_CONFIG_FLAGS_OFF];
     uint8_t game = record[NETCHESSZX_APP_CONFIG_GAME_OFF];
+    netchesszx_review_flags = 0u;
+    netchesszx_review_every_x = 0u;
+    netchesszx_audio_mute =
+        (uint8_t)(record[NETCHESSZX_APP_CONFIG_AUDIO_OFF] != 0u);
+    if (record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] &
+        NETCHESSZX_APP_CONFIG_REVIEW_MARKER) {
+        netchesszx_review_flags = record[NETCHESSZX_APP_CONFIG_REVIEW_OFF] &
+            (uint8_t)~NETCHESSZX_APP_CONFIG_REVIEW_MARKER;
+        netchesszx_review_every_x = record[NETCHESSZX_APP_CONFIG_EVERY_OFF];
+    }
 
     uint8_t host_color =
         (game & NETCHESSZX_APP_CONFIG_GAME_COLOR)
@@ -179,6 +215,10 @@ static void config_apply(const uint8_t *record)
     /* Validation keeps MATCH off MQTT records. */
     netchesszx_link_match =
         (uint8_t)((flags & NETCHESSZX_APP_CONFIG_FLAG_MATCH) != 0u);
+    netchesszx_match_code_on =
+        (uint8_t)((flags & NETCHESSZX_APP_CONFIG_FLAG_MATCH_CODE) != 0u);
+    /* The typed joining code is per session: never saved, cleared at load. */
+    netchesszx_match_code[0] = '\0';
 #endif
     netchesszx_timezone = (int8_t)record[NETCHESSZX_APP_CONFIG_TZ_OFF];
     netchesszx_timezone_last =
@@ -186,9 +226,18 @@ static void config_apply(const uint8_t *record)
     netchesszx_direct_port =
         (uint16_t)record[NETCHESSZX_APP_CONFIG_PORT_LO_OFF] |
         ((uint16_t)record[NETCHESSZX_APP_CONFIG_PORT_HI_OFF] << 8);
+#ifdef NETCHESSZX_BOARD_3D
+    memcpy(netchesszx_mqtt_code,
+           record + NETCHESSZX_APP_CONFIG_ROOM_OFF,
+           NETCHESSZX_MQTT_CODE_MAX);
+    spectrum_next_3d_start_view =
+        record[NETCHESSZX_APP_CONFIG_VIEW_OFF] == NETCHESSZX_APP_CONFIG_VIEW_3D;
+    netchesszx_mqtt_code[NETCHESSZX_MQTT_CODE_MAX] = '\0';
+#else
     memcpy(netchesszx_mqtt_code,
            record + NETCHESSZX_APP_CONFIG_ROOM_OFF,
            NETCHESSZX_MQTT_CODE_MAX + 1u);
+#endif
     memcpy(netchesszx_direct_host,
            record + NETCHESSZX_APP_CONFIG_HOST_OFF,
            NETCHESSZX_DIRECT_HOST_MAX + 1u);
@@ -228,24 +277,79 @@ static uint8_t config_ensure_dir(void)
 
 static uint8_t config_read_record(const char *path) __z88dk_fastcall;
 
+/* CONFIG overwrites Setup's arena; the overlay scratch keeps only a validated
+   connection while REVIEW saves the independent preferences. */
+#ifdef NETCHESSZX_HOST_TEST
+static uint8_t config_saved_record[NETCHESSZX_APP_CONFIG_SIZE];
+#else
+#define config_saved_record ((uint8_t *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
+#endif
+
+static uint8_t config_pack_for_save(uint8_t *record, uint8_t stored)
+{
+    if (stored) {
+        memcpy(config_saved_record, record, NETCHESSZX_APP_CONFIG_SIZE);
+    }
+    config_pack(record);
+    if ((netchesszx_review_flags & NETCHESSZX_REVIEW_SETUP) &&
+        !netchesszx_app_config_validate(record)) {
+        if (stored) {
+            record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] =
+                config_saved_record[NETCHESSZX_APP_CONFIG_FLAGS_OFF];
+            memcpy(record + NETCHESSZX_APP_CONFIG_PORT_LO_OFF,
+                   config_saved_record + NETCHESSZX_APP_CONFIG_PORT_LO_OFF,
+                   NETCHESSZX_APP_CONFIG_CRC_OFF - NETCHESSZX_APP_CONFIG_PORT_LO_OFF);
+        } else {
+            /* A first REVIEW save needs no completed network setup. */
+            record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] = NETCHESSZX_APP_CONFIG_FLAG_TRANSPORT;
+            record[NETCHESSZX_APP_CONFIG_PORT_LO_OFF] = (uint8_t)NETCHESSZX_PORT;
+            record[NETCHESSZX_APP_CONFIG_PORT_HI_OFF] = (uint8_t)(NETCHESSZX_PORT >> 8);
+            (void)CONFIG_COPY((char *)(record + NETCHESSZX_APP_CONFIG_ROOM_OFF),
+                              NETCHESSZX_MQTT_CODE);
+            record[NETCHESSZX_APP_CONFIG_HOST_OFF] = 0u;
+        }
+        config_pack_review(record);
+    }
+    return netchesszx_app_config_validate(record);
+}
+
 static uint8_t config_save_record(uint8_t *record)
 {
+    uint8_t result;
 #ifndef NETCHESSZX_SPECTRANEXT
     const char *old_path;
     const char *new_path;
-    uint8_t result;
     uint8_t write_ok;
 #endif
 
 #ifdef NETCHESSZX_SPECTRANEXT
-    config_pack(record);
-    if (!netchesszx_app_config_validate(record)) {
+    result = SPECTRUM_OVL_SAVELOAD_ERR_OPEN;
+    if (netchesszx_review_flags & NETCHESSZX_REVIEW_SETUP) {
+        config_stage_paths();
+        result = config_read_record(CONFIG_PATH_ARG);
+        if (result == SPECTRUM_OVL_SAVELOAD_ERR_IO) {
+            return result;
+        }
+    }
+    if (!config_pack_for_save(record, result == SPECTRUM_OVL_SAVELOAD_OK)) {
         return SPECTRUM_OVL_SAVELOAD_ERR_DATA;
     }
     config_stage_paths();
     if (!config_ensure_dir()) {
         return SPECTRUM_OVL_SAVELOAD_ERR_OPEN;
     }
+#if !defined(NETCHESSZX_HOST_TEST)
+    typedef char config_commit_abi_check[
+        sizeof(CONFIG_PATH) == 18u &&
+        NETCHESSZX_APP_CONFIG_FILE_SIZE == 57u &&
+        SPECTRUM_OVL_SAVELOAD_OK == 0u &&
+        SPECTRUM_OVL_SAVELOAD_ERR_IO == 3u &&
+        SPECTRUM_OVL_CTX_SAVELOAD_RESULT == 4u ? 1 : -1];
+    /* Write transaction runs in RECOVERY CONFIG_COMMIT using the staged paths
+       in OVL_SCRATCH and _setup_config_record so spxf_replace links once. */
+    (void)record;
+    return SPECTRUM_OVL_SAVELOAD_OK;
+#else
     /* One transaction: write the temp, commit it, then RENAME it over
        the target, which is never truncated. The previous
        freplace/write/commit sequence destroyed the stored record the
@@ -256,6 +360,7 @@ static uint8_t config_save_record(uint8_t *record)
         return SPECTRUM_OVL_SAVELOAD_ERR_IO;
     }
     return SPECTRUM_OVL_SAVELOAD_OK;
+#endif
 #else
     /* esxDOS has no atomic replace primitive. Alternate two files instead:
        the old copy stays valid until the new copy has closed successfully. */
@@ -280,8 +385,14 @@ static uint8_t config_save_record(uint8_t *record)
         new_path = CONFIG_PATH;
     }
 
-    config_pack(record);
-    if (!netchesszx_app_config_validate(record)) {
+    if (result != SPECTRUM_OVL_SAVELOAD_OK &&
+        (netchesszx_review_flags & NETCHESSZX_REVIEW_SETUP)) {
+        result = config_read_record(CONFIG_PATH_LEGACY);
+        if (result == SPECTRUM_OVL_SAVELOAD_ERR_IO) {
+            return result;
+        }
+    }
+    if (!config_pack_for_save(record, result == SPECTRUM_OVL_SAVELOAD_OK)) {
         return SPECTRUM_OVL_SAVELOAD_ERR_DATA;
     }
     esx_funlink(new_path);
@@ -301,16 +412,13 @@ static uint8_t config_save_record(uint8_t *record)
     if (esx_fclose()) {
         write_ok = 0u;
     }
+    if (write_ok && old_path != 0) {
+        esx_funlink(old_path);
+        write_ok = (uint8_t)(esx_result != 0u);
+    }
     if (!write_ok) {
         esx_funlink(new_path);
         return SPECTRUM_OVL_SAVELOAD_ERR_IO;
-    }
-    if (old_path != 0) {
-        esx_funlink(old_path);
-        if (!esx_result) {
-            esx_funlink(new_path);
-            return SPECTRUM_OVL_SAVELOAD_ERR_IO;
-        }
     }
     return SPECTRUM_OVL_SAVELOAD_OK;
 #endif
@@ -343,8 +451,7 @@ static uint8_t config_read_record(const char *path) __z88dk_fastcall
     esx_buf = (uint16_t)record;
 #endif
     esx_count = NETCHESSZX_APP_CONFIG_READ_SIZE;
-    esx_fread();
-    if (esx_fclose()) {
+    if (config_read_close()) {
         return SPECTRUM_OVL_SAVELOAD_ERR_IO;
     }
     /* A 1.2 file is the bare record: load it without a name. The read is

@@ -13,14 +13,16 @@ PUBLIC _recovery_write_ovl_entry
 PUBLIC _recovery_capture_ovl_entry
 PUBLIC _recovery_replay_ovl_entry
 PUBLIC _recovery_retire_ovl_entry
+PUBLIC _recovery_config_commit_ovl_entry
 EXTERN _recovery_capture_ovl
 EXTERN _recovery_retire_ovl
 
-    DEFB 4
+    DEFB 5
     DW _recovery_write_ovl_entry
     DW _recovery_capture_ovl_entry
     DW _recovery_replay_ovl_entry
     DW _recovery_retire_ovl_entry
+    DW _recovery_config_commit_ovl_entry
 
 DEFC _recovery_capture_ovl_entry = _recovery_capture_ovl
 
@@ -38,14 +40,38 @@ ELSE
     ret
 ENDIF
 
+_recovery_config_commit_ovl_entry:
+IFDEF NETCHESSZX_SPECTRANEXT
+EXTERN _setup_config_record
+    ld hl, 57                       ; NETCHESSZX_APP_CONFIG_FILE_SIZE
+    push hl
+    ld hl, _setup_config_record
+    push hl
+    ld hl, OVL_SCRATCH + 18         ; CONFIG_TEMP_PATH_ARG
+    push hl
+    ld hl, OVL_SCRATCH              ; CONFIG_PATH_ARG
+    push hl
+    call rcv_replace_atomic         ; callee pops four arguments
+    ld hl, 0
+    ld a, 3                         ; SPECTRUM_OVL_SAVELOAD_ERR_IO
+    jr nz, rcc_done
+    inc l
+    xor a                           ; SPECTRUM_OVL_SAVELOAD_OK
+rcc_done:
+    ld (RECOVERY_CTX_RESULT), a
+    ret
+ELSE
+    ret
+ENDIF
+
 INCLUDE "asm/overlay/recovery/rcv_layout.inc"
 
 IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_mkdir
+EXTERN _esx_fopen
 EXTERN _esx_funlink
 EXTERN _esx_fopen_write_trunc
 EXTERN _esx_frename
-EXTERN _spxn_rom_error
 EXTERN _spxf_replace_atomic
 EXTERN rcv_stage
 ELSE
@@ -62,8 +88,7 @@ EXTERN rcv_scan
 EXTERN rcv_crc
 EXTERN rcv_close
 EXTERN rcv_magic
-EXTERN rcv_path0
-EXTERN rcv_path1
+EXTERN rcv_slot_path
 EXTERN rcv_valid
 EXTERN rcv_newest
 EXTERN rcv_keep
@@ -221,12 +246,8 @@ rcv_flag_done:
 
 ; Z only after write, sync, close and an exact readback of the new slot.
 rcv_write_record:
-    ld hl, rcv_path0
     ld a, (rcv_target)
-    or a
-    jr z, rcv_write_path
-    ld hl, rcv_path1
-rcv_write_path:
+    call rcv_slot_path
     ld (rcv_target_path), hl
 IFDEF NETCHESSZX_SPECTRANEXT
     ; XFS: write a committed temp and RENAME it over the slot, the product's
@@ -250,49 +271,8 @@ IFDEF NETCHESSZX_SPECTRANEXT
     push hl
     ld hl, RCV_PATH
     push hl
-    call _spxf_replace_atomic   ; callee pops its four arguments
-    ld a, h
-    or l
-    jr z, rcv_replaced
-    ; A cut between the helper's CHMOD and RENAME leaves a committed temp
-    ; that can be neither unlinked (EIO) nor committed again, so every later
-    ; replace would fail. SpectraNext's recipe for that leftover: rewrite it
-    ; with O_WRONLY|O_TRUNC, skip CHMOD and RENAME it over the target.
-    ld hl, RCV_PATH2
-    call _esx_funlink
-    ld hl, (_esx_result)
-    ld a, h
-    or l
-    jr nz, rcv_write_bad        ; removable: a genuine failure
-    call _spxn_rom_error
-    ld a, l
-    cp XFS_EIO
+    call rcv_replace_atomic         ; callee pops four arguments
     jr nz, rcv_write_bad
-    ld hl, RCV_PATH2
-    call _esx_fopen_write_trunc
-    ld a, (_esx_handle)
-    or a
-    jr z, rcv_write_bad
-    ld hl, RCV_REC
-    ld bc, RCV_SIZE
-    ld (_esx_buf), hl
-    ld (_esx_count), bc
-    call _esx_fwrite
-    ld hl, (_esx_result)
-    ld de, RCV_SIZE
-    or a
-    sbc hl, de
-    jr nz, rcv_write_bad_close
-    call rcv_close
-    jr nz, rcv_write_bad
-    ld hl, RCV_PATH
-    ld (_esx_buf), hl
-    ld hl, RCV_PATH2
-    call _esx_frename           ; RENAME temp over the slot
-    ld hl, (_esx_result)
-    ld a, h
-    or l
-    jr z, rcv_write_bad
 rcv_replaced:
 ELSE
     call _esx_fcreate
@@ -339,6 +319,100 @@ rcv_write_bad:
     ret
 
 IFDEF NETCHESSZX_SPECTRANEXT
+; Callee-pops atomic replace + committed-leftover recovery for SpectraNext.
+; Stack on entry: [ret, target, temp, buf, len]. Returns Z on success, NZ on error.
+rcv_replace_atomic:
+    ld hl, 9
+    add hl, sp
+    ld b, 4
+rra_push:
+    ld d, (hl)
+    dec hl
+    ld e, (hl)
+    dec hl
+    push de
+    djnz rra_push
+    call _spxf_replace_atomic   ; callee pops four arguments
+    ld a, h
+    or l
+    jr z, rra_ret
+    ; A cut between the helper's CHMOD and RENAME leaves a committed temp
+    ; that can be neither unlinked nor committed again, so every later
+    ; replace would fail. SpectraNext's recipe for that leftover: rewrite it
+    ; with O_WRONLY|O_TRUNC, skip CHMOD and RENAME it over the target.
+    ld a, 6                     ; temp
+    call rra_arg
+    call _esx_funlink
+    ld hl, (_esx_result)
+    ld a, h
+    or l
+    jr nz, rra_bad              ; removable: a genuine failure
+    ; A failed UNLINK leaves the page-A number, not an errno: only OPEN tells
+    ; an absent temp (a genuine failure) from the leftover. O_TRUNC would
+    ; create the absent one, uncommitted. Opening again closes this handle.
+    ld a, 6                     ; temp
+    call rra_arg
+    call _esx_fopen
+    ld a, (_esx_handle)
+    or a
+    jr z, rra_bad
+    ld a, 6                     ; temp
+    call rra_arg
+    call _esx_fopen_write_trunc
+    ld a, (_esx_handle)
+    or a
+    jr z, rra_bad
+    ld a, 8                     ; buf
+    call rra_arg
+    ld (_esx_buf), hl
+    ld a, 10                    ; len
+    call rra_arg
+    ld (_esx_count), hl
+    call _esx_fwrite
+    ld a, 10                    ; len
+    call rra_arg
+    ex de, hl
+    ld hl, (_esx_result)
+    or a
+    sbc hl, de
+    jr nz, rra_bad_close
+    call rcv_close
+    jr nz, rra_bad
+    ld a, 4                     ; target
+    call rra_arg
+    ld (_esx_buf), hl
+    ld a, 6                     ; temp
+    call rra_arg
+    call _esx_frename           ; RENAME temp over the target
+    ld hl, (_esx_result)
+    ld a, h
+    or l
+    jr z, rra_bad
+    xor a                       ; Z
+    jr rra_ret
+rra_bad_close:
+    call rcv_close
+rra_bad:
+    xor a
+    inc a                       ; NZ
+rra_ret:
+    pop hl                      ; return address
+    pop bc                      ; callee pops 4 stack arguments
+    pop bc
+    pop bc
+    pop bc
+    jp (hl)
+
+rra_arg:
+    ld l, a
+    ld h, 0
+    add hl, sp
+    ld a, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, a
+    ret
+
 rcv_dir:
     DEFM "/CFG"
     DEFB 0

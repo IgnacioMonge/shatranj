@@ -61,7 +61,11 @@ struct spxmatch_snapshot {
     char device[65];
     char name[24];
     uint8_t requires_code;
+    char code[6];
 };
+#define SPXMATCH_CMD_CODE        20u
+#define SPXMATCH_CODE_OFF         0u
+#define SPXMATCH_CODE_ON          1u
 #define SPXMATCH_CMD_SET_NAME    19u
 #define SPXMATCH_POLL             0u
 #define SPXMATCH_CANCEL           1u
@@ -106,7 +110,7 @@ int16_t spxmatch_send(uint8_t socket, uint8_t command, uint8_t action,
                       const char *text);
 int16_t spxmatch_status(void);
 int16_t spxmatch_select(uint8_t socket, uint8_t command, uint8_t index,
-                        uint16_t revision);
+                        uint16_t revision, const char *code);
 int16_t spxmatch_read(struct spxmatch_snapshot *out);
 int16_t spxinfo_string(uint8_t id, char *out, uint8_t capacity);
 

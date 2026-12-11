@@ -1,8 +1,8 @@
 name: CI
 
+# Development pushes and pull requests never run CI. Start it by hand
+# (gh workflow run ci.yml) only while preparing a stable release.
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -17,15 +17,88 @@ env:
   QT_QPA_PLATFORM: offscreen
 
 jobs:
-  spectrum-and-host:
-    name: Spectrum and host contracts
-    runs-on: ubuntu-24.04
-    container: z88dk/z88dk@sha256:7da21d721a76bf25db518f2415b859b2dfe215ccd059f117cb6ec052251ac2ae
+  spectranext:
+    name: SpectraNext size contracts
+    runs-on: windows-2022
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - name: Install Python
-        run: apk add --no-cache python3 py3-pillow
+        with:
+          submodules: true
+      - name: Read pinned driver revision and require access
+        id: driver
+        env:
+          DRIVER_TOKEN: ${{ secrets.SPECTRANEXT_READ_TOKEN }}
+        run: |
+          if (-not $env:DRIVER_TOKEN) {
+            throw 'Set SPECTRANEXT_READ_TOKEN with read-only contents access to IgnacioMonge/SpectraNext.'
+          }
+          "revision=$(Get-Content packaging/spectranext/driver.rev)" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          repository: IgnacioMonge/SpectraNext
+          ref: ${{ steps.driver.outputs.revision }}
+          token: ${{ secrets.SPECTRANEXT_READ_TOKEN }}
+          path: build/spectranext-sdk
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11.9'
+      - &windows-toolchains
+        name: Install pinned Windows toolchains
+        run: |
+          $toolsDir = "$env:RUNNER_TEMP\spectranext-tools"
+          $z88dkArchive = "$env:RUNNER_TEMP\z88dk.zip"
+          $w64Archive = "$env:RUNNER_TEMP\w64devkit.7z.exe"
+          # This upstream archive is HTTP-only; verify its digest before extraction.
+          Invoke-WebRequest 'http://nightly.z88dk.org/z88dk-win32-20260630-762578732c-24860.zip' -OutFile $z88dkArchive
+          if ((Get-FileHash $z88dkArchive -Algorithm SHA256).Hash -ne '931acdae5794c473c9707c62fd917ed5925eea21f1550b647939c1010ad24e57') {
+            throw 'z88dk archive SHA-256 mismatch'
+          }
+          Invoke-WebRequest 'https://github.com/skeeto/w64devkit/releases/download/v2.8.0/w64devkit-x64-2.8.0.7z.exe' -OutFile $w64Archive
+          if ((Get-FileHash $w64Archive -Algorithm SHA256).Hash -ne '6252bf34fe2231a55ac7f03d482b36d2c7c58697990551bba508102cfb3f342e') {
+            throw 'w64devkit archive SHA-256 mismatch'
+          }
+          7z x $z88dkArchive "-o$toolsDir" -y > $null
+          if ($LASTEXITCODE -ne 0) { throw 'z88dk extraction failed' }
+          7z x $w64Archive "-o$toolsDir" -y > $null
+          if ($LASTEXITCODE -ne 0) { throw 'w64devkit extraction failed' }
+          "$toolsDir\z88dk\bin" >> $env:GITHUB_PATH
+          "$toolsDir\w64devkit\bin" >> $env:GITHUB_PATH
+          "ZCCCFG=$($toolsDir.Replace('\', '/'))/z88dk/lib/config/" >> $env:GITHUB_ENV
+          "PYTHON=$('${{ steps.python.outputs.python-path }}'.Replace('\', '/'))" >> $env:GITHUB_ENV
+      - name: Install Python dependencies
+        run: "& $env:PYTHON -m pip install Pillow==12.3.0"
+      - name: Check SpectraNext gate and paging regressions
+        run: |
+          & $env:PYTHON tests/tools/test_spectranext_build.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:PYTHON tests/tools/test_spectranext_paging.py
+      - name: Check SpectraNext size contracts
+        run: make spectranext-size-check SPXN_DIR=build/spectranext-sdk/driver
+
+  spectrum-and-host:
+    name: Spectrum and host contracts
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11.9'
+      - *windows-toolchains
+      - name: Install Python dependencies
+        run: "& $env:PYTHON -m pip install Pillow==12.3.0 chess==1.11.2 z80==1.2.0"
       - name: Run full contract suite
         run: make full-check
 

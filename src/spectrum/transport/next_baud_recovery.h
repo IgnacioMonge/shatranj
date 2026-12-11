@@ -3,6 +3,7 @@
 
 #include "spectrum/platform/uart.h"
 #include "spectrum/transport/esp_at.h"
+#include "spectrum/transport/next_flow.h"
 
 #ifdef NETCHESSZX_NEXT
 /* BRZXN runs UART_CUR at 230400. A reset/NMI can leave the ESP there while
@@ -14,7 +15,7 @@ static uint8_t spectrum_next_preflight_command_mode(void)
     uint8_t inherited_bridgezx_baud;
 
     if (spectrum_net_at_cmd("AT", 8u)) {
-        return 1u;
+        return spectrum_next_negotiate_flow();
     }
 
     spectrum_uart_set_baud_230400();
@@ -28,9 +29,9 @@ static uint8_t spectrum_next_preflight_command_mode(void)
        the software ring and the UART's cached byte before verification. */
     spectrum_uart_init();
     if (inherited_bridgezx_baud && spectrum_net_at_cmd("AT", 30u)) {
-        return 1u;
+        return spectrum_next_negotiate_flow();
     }
-    return spectrum_net_ensure_command_mode();
+    return spectrum_next_ensure_command_mode();
 }
 #endif
 

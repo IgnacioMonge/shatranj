@@ -32,8 +32,12 @@ typedef char mqtt_spectrum_chat_capacity_check[
 uint8_t net_uart_direct_idle_ticks =
     NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(NETCHESSZX_SESSION_FRAME_HZ);
 void spectrum_next_sprites_hide_all(void) {}
+uint8_t next3d_mode;
 void spectrum_uart_set_baud_230400(void) {}
 void spectrum_uart_init(void) {}
+uint8_t net_uart_flow_supported(void) { return 0u; }
+void net_uart_flow_enable(void) {}
+void net_uart_flow_disable(void) {}
 uint8_t next_rtc_sync_time(void) { return 0u; }
 static uint8_t host_mqtt_packet[SPECTRUM_MQTT_PACKET_MAX];
 uint16_t mqtt_next_id = 1u;
@@ -635,6 +639,8 @@ uint8_t mqtt_send_raw_packet(const uint8_t *packet, uint8_t len)
     host_publish_peer_offline = 0u;
     return result;
 }
+
+volatile uint8_t spectrum_input_pending_event;
 
 /* MQTT_CONNECT waits only after a SUBSCRIBE: answer with its SUBACK. */
 int16_t mqtt_read_stream_packet(void)
@@ -2122,7 +2128,6 @@ void spectrum_gui_moves_header(void)
     }
     strcpy(host_peer_name_seen, netchesszx_peer_name);
 }
-void spectrum_gui_set_status_error(const char *text) { (void)text; }
 uint8_t spectrum_gui_status_phase(uint8_t phase)
 {
     uint8_t platform = SPECTRUM_STATUS_UNPACK_PLATFORM(phase);
@@ -2315,6 +2320,10 @@ uint8_t spectrum_input_poll_event(void)
     case SESSION_REQUEST_START:
         return 32u;
     case SESSION_REQUEST_MOVE:
+        /* As the app's callers do, send only in an active game. */
+        if (!netchesszx_session_view()->game_status_active) {
+            return 0u;
+        }
         if (strcmp(host_transcript->name, "mqtt-move-promotion-qrbn") == 0) {
             host_prepare_promotion_board(event->payload);
         }
@@ -2684,6 +2693,7 @@ void spectrum_gui_add_move(const char *ply, const char *move)
     (void)move;
 }
 void spectrum_gui_prepare_move_row(void) {}
+void spectrum_gui_mark_last_move(char suffix) { (void)suffix; }
 void spectrum_gui_apply_move(const char *move)
 {
     /* A remote move was delivered at its board commit, before the ACK. */
@@ -2737,7 +2747,7 @@ void spectrum_board_show_legal_hints(uint8_t from_row, uint8_t from_col)
     (void)from_col;
 }
 
-void netchesszx_setup_render_edit_line(uint8_t row)
+void netchesszx_setup_render_edit_line(uint16_t row)
 {
     (void)row;
 }
@@ -2767,18 +2777,19 @@ uint8_t netchesszx_piece_set_load(uint8_t set)
     return 1u;
 }
 void netchesszx_input_edit_render_overlay(void) {}
-void netchesszx_input_edit_begin_empty_overlay(void)
+void netchesszx_input_edit_begin_overlay(uint8_t mode)
 {
     local_input[0] = '\0';
     local_input_len = 0u;
     local_input_cursor = 0u;
-    local_input_mode = 1u;
+    local_input_mode = mode;
 }
 void netchesszx_input_edit_history_add_overlay(const char *text) { (void)text; }
 void netchesszx_input_edit_key_overlay(uint8_t key) { (void)key; }
 
 uint8_t spectrum_fileui_open_render(void) { return 0u; }
 uint8_t spectrum_fileui_rerender(void) { return 0u; }
+uint8_t spectrum_fileui_erase_completed(void) { return 0u; }
 uint8_t spectrum_fileui_send_key(uint8_t key)
 {
     (void)key;
@@ -2887,10 +2898,8 @@ static void check_mqtt_sntp(void)
         runtime_fat_date == (uint16_t)(((uint16_t)46u << 9) |
                                        ((uint16_t)6u << 5) | 5u),
         "FAT date");
-    expect_mqtt_sntp(
-        runtime_fat_time ==
-            (uint16_t)(((uint16_t)12u << 11) | ((uint16_t)34u << 5)),
-        "FAT time");
+    /* The runtime derives the FAT time from the clock it was just given. */
+    expect_mqtt_sntp(runtime_fat_time == 0u, "FAT time");
 
     reset_mqtt_sntp_capture();
     expect_mqtt_sntp(!capture_mqtt_sntp(

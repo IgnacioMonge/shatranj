@@ -3,11 +3,21 @@
 
 #include <stdint.h>
 
+#ifndef NETCHESSZX_CALLEE
+#ifdef NETCHESSZX_SDCC_IY
+#define NETCHESSZX_CALLEE __z88dk_callee
+#else
+#define NETCHESSZX_CALLEE
+#endif
+#endif
+
 /* SAVELOAD operations; the dispatcher checks these against its entry ABI. */
 #define SPECTRUM_SAVELOAD_LOAD 0u
 #define SPECTRUM_SAVELOAD_SAVE 1u
 #define SPECTRUM_SAVELOAD_ERASE 2u
 #define SPECTRUM_SAVELOAD_JOURNAL_APPEND 3u
+#define SPECTRUM_SAVELOAD_STAGE 4u
+#define SPECTRUM_SAVELOAD_OVERWRITE 0x10u
 /* Recovery operations: RECOVERY entries, plus the cold resume entry that
    lives in CONTROL (RECOVERY_CONTROL selects that overlay). REPLAY is
    RECOVERY entry 2, the same number as RESUME in CONTROL. */
@@ -16,6 +26,9 @@
 #define SPECTRUM_RECOVERY_RESUME 2u
 #define SPECTRUM_RECOVERY_REPLAY 2u
 #define SPECTRUM_RECOVERY_RETIRE 3u
+#define SPECTRUM_STORAGE_PREPARE 0x18u
+#define SPECTRUM_STORAGE_PUBLISH 0x19u
+#define SPECTRUM_STORAGE_REPAIR 0x1au
 #define SPECTRUM_RECOVERY_CONTROL 0x20u
 #define SPECTRUM_RECOVERY_DISPATCH 0x40u
 #define SPECTRUM_JOURNAL_LOAD SPECTRUM_SAVELOAD_LOAD
@@ -27,10 +40,21 @@
 #define SPECTRUM_CONFIG_STATE_IO 5u
 
 uint8_t spectrum_saveload_run(uint8_t entry, const char *name,
-                              const char *buf);
+                              const char *buf) NETCHESSZX_CALLEE;
+#ifdef NETCHESSZX_JOURNAL_HOOK
+/* The last run's overlay result. After a failed JOURNAL LOAD, ERR_NEWER means
+   an "STJ" file of a version above 2: newer, not damaged. */
+#define SPECTRUM_SAVELOAD_ERR_NEWER 5u
+uint8_t spectrum_saveload_result(void);
+#endif
 
 #define spectrum_saveload_write(name, b64) \
     spectrum_saveload_run(SPECTRUM_SAVELOAD_SAVE, (name), (b64))
+/* name is the selected full eight-character basename, without .STJ. */
+#define spectrum_saveload_overwrite(name, b64) \
+    spectrum_saveload_run(SPECTRUM_SAVELOAD_OVERWRITE, (name), (b64))
+#define spectrum_saveload_repair() \
+    spectrum_saveload_run(SPECTRUM_STORAGE_REPAIR, (const char *)0, (const char *)0)
 #define spectrum_saveload_read(name, b64) \
     spectrum_saveload_run(SPECTRUM_SAVELOAD_LOAD, (name), (b64))
 #define spectrum_saveload_erase(name) \

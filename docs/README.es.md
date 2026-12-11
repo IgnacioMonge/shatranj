@@ -28,7 +28,7 @@ make client        # Empaquetar el cliente de escritorio
 make full-check    # Host, límites de módulos, ABI y memoria
 ```
 
-`full-check` ya recompila Classic y Next. Para paquetes de release se usa
+`full-check` ya incluye Classic y Next. Para paquetes de release se usa
 `make release-check`: las mismas comprobaciones con el presupuesto de
 optimización del compilador de release. Conserva juntos el TAP, OVL y DAT
 de Classic de una misma compilación.
@@ -60,5 +60,6 @@ recursos y los requisitos de firmware. Puedes pasar `PORT`, `MQTT_HOST`,
 - [Protocolo de red](wire-contract.md): mensajes Direct TCP y MQTT, y compatibilidad.
 - [Comprobaciones ABI](abi-guard.md): contratos de overlays Classic y Next.
 - [Comprobaciones de tamaño](size-report.md): límites de memoria y referencias.
+- [1.5 Move by Move](releases/1.5.md): notas de la release.
 - [1.4 Open Match](releases/1.4.md): notas de la release.
 - [Changelog](../CHANGELOG.md): cambios publicados y pendientes.

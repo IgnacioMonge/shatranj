@@ -21,6 +21,8 @@ static uint8_t uart_continuous;
 static uint8_t uart_continuous_byte;
 static uint8_t uart_string_ok = 1u;
 static uint8_t uart_crlf_ok = 1u;
+static uint8_t uart_tx_failed, reply_after_tx_recovery;
+static void feed_uart(const char *text);
 #define UART_READ_GUARD 1024u
 #define EXPECTED_UART_DRAIN_BUDGET 255u
 #ifdef NETCHESSZX_NEXT
@@ -43,8 +45,20 @@ static uint8_t bridgezx_baud_emulation;
 static uint8_t pending_at;
 static uint8_t pending_uart_115200;
 static uint8_t uart_115200_commands;
+static uint8_t flow_supported, fpga_flow, esp_flow;
+static uint8_t flow_enable_calls, flow_disable_calls, blocked_tx_calls;
+struct flow_reply {
+    const char *command;
+    const char *reply;
+    uint8_t changed_flow;
+    uint8_t tx_fail;
+};
+static const struct flow_reply *flow_script;
+static uint8_t flow_script_len, flow_script_pos;
+static uint8_t flow_ack_received;
 static void feed_uart(const char *text);
 #endif
+static void check(int condition, const char *message);
 
 extern char line_buf[];
 extern char last_ip[];
@@ -103,14 +117,30 @@ uint8_t spectrum_uart_error(void)
 
 void spectrum_uart_init(void)
 {
+    uart_tx_failed = 0u;
 #ifdef NETCHESSZX_NEXT
     uart_fault = 0u;
     uart_baud = TEST_BAUD_115200;
+    fpga_flow = 0u;
     ++baud_115200_count;
 #endif
 }
 
 #ifdef NETCHESSZX_NEXT
+uint8_t net_uart_flow_supported(void) { return flow_supported; }
+void net_uart_flow_disable(void)
+{
+    fpga_flow = 0u;
+    ++flow_disable_calls;
+}
+void net_uart_flow_enable(void)
+{
+    check(flow_ack_received && uart_feed_pos == uart_feed_len && esp_flow == 3u,
+          "FPGA flow is enabled only after the ESP flow command was confirmed");
+    fpga_flow = 1u;
+    ++flow_enable_calls;
+}
+
 void spectrum_uart_set_baud_230400(void)
 {
     uart_fault = 0u;
@@ -128,13 +158,36 @@ void spectrum_uart_hard_reset(void)
 
 void spectrum_uart_flush(uint16_t frames)
 {
+#ifdef NETCHESSZX_NEXT
+    if (frames != 0u) {
+        uart_fault = 0u;
+    }
+#else
     (void)frames;
+#endif
 }
 
 uint8_t spectrum_uart_send_string(const char *s)
 {
+    if (uart_tx_failed) {
+#ifdef NETCHESSZX_NEXT
+        ++blocked_tx_calls;
+#endif
+        return 0u;
+    }
 #ifdef NETCHESSZX_NEXT
     ++uart_string_calls;
+    if (flow_script != NULL) {
+        check(flow_script_pos < flow_script_len,
+              "flow negotiation sends no unexpected extra command");
+        check(strcmp(s, flow_script[flow_script_pos].command) == 0,
+              "flow negotiation follows the expected command sequence");
+        if (flow_script[flow_script_pos].tx_fail) {
+            ++flow_script_pos;
+            uart_tx_failed = 1u;
+            return 0u;
+        }
+    }
     pending_at = (uint8_t)(strcmp(s, "AT") == 0);
     pending_uart_115200 =
         (uint8_t)(strcmp(s, "AT+UART_CUR=115200,8,1,0,0") == 0);
@@ -159,8 +212,25 @@ uint8_t spectrum_uart_send_bytes(const uint8_t *data, uint8_t len)
 
 uint8_t spectrum_uart_send_crlf(void)
 {
+    if (reply_after_tx_recovery && !uart_tx_failed) {
+        reply_after_tx_recovery = 0u;
+        feed_uart("OK\n");
+    }
 #ifdef NETCHESSZX_NEXT
-    if (bridgezx_baud_emulation && pending_at && uart_baud == esp_baud) {
+    if (flow_script != NULL) {
+        const struct flow_reply *step = &flow_script[flow_script_pos++];
+
+        check(uart_baud == esp_baud, "flow commands use the ESP's working baud");
+        if (strcmp(step->command, "AT+UART_CUR=115200,8,1,0,3") == 0) {
+            check(!fpga_flow, "ESP flow is configured while FPGA flow is disabled");
+            flow_ack_received = (uint8_t)(strcmp(step->reply, "OK\n") == 0);
+            esp_flow = step->changed_flow;
+        } else if (strcmp(step->command, "AT+UART_CUR=115200,8,1,0,0") == 0) {
+            check(!fpga_flow, "fallback disables FPGA flow before restoring the ESP");
+            esp_flow = step->changed_flow;
+        }
+        feed_uart(step->reply);
+    } else if (bridgezx_baud_emulation && pending_at && uart_baud == esp_baud) {
         feed_uart("OK\n");
     } else if (bridgezx_baud_emulation && pending_uart_115200 &&
                uart_baud == esp_baud && esp_baud == TEST_BAUD_230400) {
@@ -469,6 +539,186 @@ static void test_next_hard_reset_fallback(void)
     check(uart_string_calls > (uint16_t)(calls_after_first + 1u),
           "spent recovery still performs the soft escape sequence");
 }
+
+static void test_next_command_mode_clears_rx_fault(void)
+{
+    feed_uart("");
+    bridgezx_baud_emulation = 1u;       /* AT at the ESP rate answers OK */
+    uart_baud = esp_baud = TEST_BAUD_115200;
+    hard_reset_count = 0u;
+    uart_fault = 4u;
+    netchesszx_esp_at_test_recovery_begin();
+    check(spectrum_net_ensure_command_mode(),
+          "RX fault: command mode recovers");
+    check(hard_reset_count == 0u && uart_fault == 0u,
+          "RX fault: cleared without spending the hard reset");
+    bridgezx_baud_emulation = 0u;
+}
+
+static void start_flow_script(const struct flow_reply *script, uint8_t len)
+{
+    feed_uart("");
+    flow_script = script;
+    flow_script_len = len;
+    flow_script_pos = 0u;
+    flow_supported = 1u;
+    fpga_flow = esp_flow = flow_ack_received = 0u;
+    flow_enable_calls = flow_disable_calls = blocked_tx_calls = 0u;
+    uart_fault = inject_uart_fault = uart_tx_failed = 0u;
+    bridgezx_baud_emulation = soft_recovery_replies = hard_reset_replies = 0u;
+    reply_after_tx_recovery = 0u;
+    uart_baud = esp_baud = TEST_BAUD_115200;
+}
+
+static void finish_flow_script(void)
+{
+    check(flow_script_pos == flow_script_len,
+          "flow negotiation completes every expected command and verification");
+    flow_script = NULL;
+    flow_supported = 0u;
+}
+
+static void test_next_flow_negotiation(void)
+{
+    static const struct flow_reply success[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "OK\n", 3u, 0u},
+        {"AT", "OK\n", 3u, 0u}
+    };
+    static const struct flow_reply rejected[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "ERROR\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply lost_ack[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "", 3u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply probe_failed[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "OK\n", 3u, 0u},
+        {"AT", "ERROR\n", 3u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply fallback_rejected[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "ERROR\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "ERROR\n", 0u, 0u}
+    };
+    static const struct flow_reply fallback_unverified[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "", 3u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "ERROR\n", 0u, 0u}
+    };
+    static const struct flow_reply ready_config[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "ready\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply prefixed_ack[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "OKAY\n", 3u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply ready_fallback[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "ERROR\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "ready\n", 0u, 0u}
+    };
+    static const struct flow_reply ready_probe[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "OK\n", 3u, 0u},
+        {"AT", "ready\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "OK\n", 0u, 0u}
+    };
+    static const struct flow_reply ready_fallback_probe[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "ERROR\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,0", "OK\n", 0u, 0u},
+        {"AT", "ready\n", 0u, 0u}
+    };
+    static const struct {
+        const struct flow_reply *script;
+        uint8_t len, result, enables, final_flow;
+        const char *label;
+    } cases[] = {
+        {success, 2u, 1u, 1u, 1u, "flow: confirmed configuration enables FPGA RTS/CTS"},
+        {rejected, 3u, 1u, 0u, 0u, "flow: rejection restores verified flow-off operation"},
+        {lost_ack, 3u, 1u, 0u, 0u, "flow: lost ACK restores the ESP even after it changed"},
+        {probe_failed, 4u, 1u, 1u, 0u, "flow: failed enabled probe restores verified fallback"},
+        {fallback_rejected, 2u, 0u, 0u, 0u, "flow: rejected fallback cannot report success"},
+        {fallback_unverified, 3u, 0u, 0u, 0u, "flow: fallback requires a working AT probe"},
+        {ready_config, 3u, 1u, 0u, 0u, "flow: ready is no acknowledgement of ESP flow setup"},
+        {prefixed_ack, 3u, 1u, 0u, 0u, "flow: OKAY is no exact acknowledgement"},
+        {ready_fallback, 2u, 0u, 0u, 0u, "flow: ready cannot confirm fallback configuration"},
+        {ready_probe, 4u, 1u, 1u, 0u, "flow: ready after enabling requires verified fallback"},
+        {ready_fallback_probe, 3u, 0u, 0u, 0u, "flow: ready cannot verify the fallback AT probe"}
+    };
+    uint8_t i;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        start_flow_script(cases[i].script, cases[i].len);
+        check(spectrum_next_negotiate_flow() == cases[i].result, cases[i].label);
+        check(flow_enable_calls == cases[i].enables && fpga_flow == cases[i].final_flow,
+              "flow: FPGA state agrees with the confirmed negotiation result");
+        check(esp_flow == (cases[i].final_flow ? 3u : 0u),
+              "flow: fallback restores ESP flow off");
+        check(flow_disable_calls == (cases[i].final_flow ? 1u : 2u),
+              "flow: failed negotiation explicitly disables FPGA flow");
+        finish_flow_script();
+    }
+}
+
+static void test_next_flow_tx_fail_stop(void)
+{
+    static const struct flow_reply failed[] = {
+        {"AT+UART_CUR=115200,8,1,0,3", "", 0u, 1u}
+    };
+    uint8_t init_count = baud_115200_count;
+
+    start_flow_script(failed, 1u);
+    check(!spectrum_next_negotiate_flow(), "flow: TX timeout fails negotiation");
+    check(uart_tx_failed && blocked_tx_calls == 1u && !flow_enable_calls && !fpga_flow,
+          "flow: fallback cannot send after TX fail-stop");
+    check(baud_115200_count == init_count,
+          "flow: negotiation does not restart UART to clear TX fail-stop");
+    finish_flow_script();
+    uart_tx_failed = 0u;
+}
+
+static void test_next_flow_unknown_board(void)
+{
+    uint16_t calls = uart_string_calls;
+
+    flow_supported = 0u;
+    fpga_flow = 1u;
+    flow_enable_calls = flow_disable_calls = 0u;
+    check(spectrum_next_negotiate_flow(), "flow: unknown board retains fallback support");
+    check(!fpga_flow && !flow_enable_calls && flow_disable_calls == 1u &&
+              uart_string_calls == calls,
+          "flow: unknown board never configures ESP RTS/CTS");
+}
+
+static void test_next_flow_preflight_and_reconnect(void)
+{
+    static const struct flow_reply script[] = {
+        {"AT", "OK\n", 0u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,3", "OK\n", 3u, 0u},
+        {"AT", "OK\n", 3u, 0u},
+        {"AT", "OK\n", 3u, 0u},
+        {"AT+UART_CUR=115200,8,1,0,3", "OK\n", 3u, 0u},
+        {"AT", "OK\n", 3u, 0u}
+    };
+    uint8_t init_count = baud_115200_count;
+    uint8_t fast_count = baud_230400_count;
+
+    start_flow_script(script, 6u);
+    check(spectrum_next_preflight_command_mode(), "flow: normal-baud preflight negotiates");
+    check(baud_115200_count == init_count && baud_230400_count == fast_count,
+          "flow: working 115200 preflight does not change baud");
+    check(spectrum_next_ensure_command_mode(), "flow: reconnect renegotiates after UART init");
+    check(baud_115200_count == (uint8_t)(init_count + 1u) &&
+              flow_enable_calls == 2u && flow_disable_calls == 2u && fpga_flow,
+          "flow: reconnect restores the flow configuration reset by UART init");
+    finish_flow_script();
+}
 #endif
 
 #ifdef NETCHESSZX_NEXT
@@ -485,6 +735,15 @@ static void test_uart_fault_rejects_reply(void)
 }
 #endif
 
+static void test_command_mode_clears_tx_failure(void)
+{
+    feed_uart("");
+    uart_tx_failed = reply_after_tx_recovery = 1u;
+    check(spectrum_net_ensure_command_mode(),
+          "command-mode recovery reinitializes UartZX TX fail-stop");
+    check(!uart_tx_failed, "TX fail-stop cleared at recovery boundary");
+}
+
 int main(void)
 {
     test_read_line();
@@ -495,10 +754,16 @@ int main(void)
 #endif
     test_capture_rtc_year_bounds();
     test_at_tx_failure();
+    test_command_mode_clears_tx_failure();
 #ifdef NETCHESSZX_NEXT
     test_uart_fault_rejects_reply();
     test_next_bridgezx_baud_recovery();
     test_next_hard_reset_fallback();
+    test_next_command_mode_clears_rx_fault();
+    test_next_flow_negotiation();
+    test_next_flow_tx_fail_stop();
+    test_next_flow_unknown_board();
+    test_next_flow_preflight_and_reconnect();
 #endif
     puts("esp_at tests ok");
     return 0;

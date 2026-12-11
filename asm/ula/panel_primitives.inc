@@ -27,11 +27,7 @@ draw_right_hline:
     ld (hl), a
     inc l
     ld b, 13
-drh_loop:
-    ld (hl), 0xff
-    inc l
-    djnz drh_loop
-    ret
+    jr drhfl_loop
 
 draw_right_hline_full_left:
     call compute_screen_base
@@ -49,11 +45,7 @@ draw_banner_separator:
     ld a, 2
     call compute_screen_base
     ld b, 32
-dbs_loop:
-    ld (hl), 0xff
-    inc hl
-    djnz dbs_loop
-    ret
+    jr drhfl_loop
 
 INCLUDE "asm/platform/input_scan.inc"
 
@@ -71,11 +63,9 @@ clear_right_text_pixels:
     jp clear_right_pixel_band_abs
 
 clear_right_pixel_band_abs:
-    ld (tmp_scan), a
+    call compute_pixel_base
     ld a, b
     ld (piece_scan), a
-    ld a, (tmp_scan)
-    call compute_pixel_base
     ld a, NETCHESSZX_INFO_PANEL_COL
     add a, l
     ld l, a

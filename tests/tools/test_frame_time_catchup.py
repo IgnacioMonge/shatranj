@@ -19,6 +19,7 @@ def main():
         re.S,
     )
     assert match, "missing production spectrum_app_tick ASM"
+    body = match.group(1)
 
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -45,16 +46,28 @@ frame_seed: defw 0
 last_seed: defw 0
 tick_calls: defw 0
 present_calls: defb 0
+audio_calls: defb 0
 present_dirty: defb 0
 saved_ix: defw 0
 saved_iy: defw 0
 saved_sp: defw 0
 _last_frame_count: defw 0
+; The source names the per-frame tick through a C macro.
+defc APP_TICK_FRAME = _spectrum_app_tick_frame
 _spectrum_app_tick_frame:
     ld hl,(tick_calls)
     inc hl
     ld (tick_calls),hl
     ld l,2
+    ret
+; The AY sequencer step clobbers what the real one may.
+_spectrum_audio_step:
+    ld hl,audio_calls
+    inc (hl)
+    ld bc,0xdead
+    ld de,0xbeef
+    ld hl,0x5aa5
+    xor a
     ret
 _spectrum_gui_present_tick:
     ld a,l
@@ -63,7 +76,7 @@ _spectrum_gui_present_tick:
     inc (hl)
     ret
 _spectrum_app_tick:
-''' + match.group(1), encoding="ascii")
+''' + body, encoding="ascii")
         binary = temp / "frame_time.bin"
         symbols = assemble_vector(required_tool("z80asm"), harness, [], binary)
         addr = lambda name: symbol_address(symbols, name)
@@ -91,6 +104,8 @@ _spectrum_app_tick:
                 ram[addr("tick_calls"):addr("tick_calls") + 2], "little"
             ) == elapsed, case
             assert ram[addr("present_calls")] == bool(elapsed), case
+            # One sequencer step per pass that saw a frame, not one per frame.
+            assert ram[addr("audio_calls")] == bool(elapsed), case
             assert ram[addr("present_dirty")] == (2 if elapsed else 0), case
             assert int.from_bytes(
                 ram[addr("_last_frame_count"):addr("_last_frame_count") + 2],

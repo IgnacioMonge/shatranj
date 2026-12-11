@@ -121,11 +121,9 @@ draw_char64_pixels_at_tmp:
     ld (tmp_char), a
     xor a
     ld (tmp_scan), a
-
-dc64_scan_loop:
-    ld a, (tmp_scan)
     call screen_at_tmp
 
+dc64_scan_loop:
     ld a, (tmp_scan)
     or a
     jr z, dc64_blank
@@ -233,6 +231,15 @@ draw_ikkle_text_at:
 dita_start:
     ld (tmp_scan), a
     ld (text_ptr), hl
+    ; Attribute bit 7 (never FLASH for text) asks for double height: every
+    ; glyph row is drawn twice and the clear/attr spans cover eight lines.
+    ld a, (current_attr)
+    rlca
+    and 1
+    ld (ikkle_tall), a
+    ld a, (current_attr)
+    and 0x7f
+    ld (current_attr), a
 
 dita_loop:
     ld a, (tmp_col)
@@ -246,16 +253,13 @@ dita_loop:
     ld (tmp_char), a
     push hl
 
-    ld a, (render_skip_clear)
-    or a
-    call z, ikkle_clear_abs_cell
     call ikkle_attr_abs_cell
 
     ld a, (tmp_char)
     cp 33
-    jr c, dita_space
+    jr c, dita_chk_clear
     cp 128
-    jr nc, dita_space
+    jr nc, dita_chk_clear
     cp 96
     jr c, dita_no_fold
     sub 32
@@ -269,6 +273,13 @@ dita_no_fold:
     ld d, (hl)
     inc hl
     ld e, (hl)
+    jr dita_blit_de
+dita_chk_clear:
+    ld a, (render_skip_clear)
+    or a
+    jr nz, dita_space
+    ld de, 0
+dita_blit_de:
     ld a, d
     ld (piece_row), a
     ld a, e
@@ -291,36 +302,20 @@ dita_done:
     ld (render_skip_clear), a
     ret
 
-ikkle_clear_abs_cell:
-    ld a, (tmp_scan)
-    call pixel_at_tmpcol
-    ld b, 4
-    ld a, (tmp_col)
-    bit 0, a
-    jr nz, icac_odd
-icac_even:
-    ld a, (hl)
-    and 0x0f
-    ld (hl), a
-    call pixel_down_hl
-    djnz icac_even
-    ret
-icac_odd:
-    ld a, (hl)
-    and 0xf0
-    ld (hl), a
-    call pixel_down_hl
-    djnz icac_odd
-    ret
-
 ikkle_attr_abs_cell:
     ld a, (tmp_scan)
     srl a
     srl a
     srl a
     call ikkle_set_abs_attr_row
+    ld a, (ikkle_tall)
+    add a, a
+    add a, a
+    add a, 4
+    ld b, a
     ld a, (tmp_scan)
-    add a, 3
+    add a, b
+    dec a
     srl a
     srl a
     srl a
@@ -342,23 +337,17 @@ ikkle_set_abs_attr_row:
 
 ikkle_blit_abs_saved:
     ld a, (piece_row)
-    and 0xf0
+    call ikkle_draw_abs_byte
+    ld a, (piece_col)
+ikkle_draw_abs_byte:
+    push af
     rrca
     rrca
     rrca
     rrca
-    call ikkle_draw_abs_nibble
-    ld a, (piece_row)
     and 0x0f
     call ikkle_draw_abs_nibble
-    ld a, (piece_col)
-    and 0xf0
-    rrca
-    rrca
-    rrca
-    rrca
-    call ikkle_draw_abs_nibble
-    ld a, (piece_col)
+    pop af
     and 0x0f
 
 ikkle_draw_abs_nibble:
@@ -372,6 +361,20 @@ ikkle_draw_abs_nibble:
 idan_down:
     call pixel_down_hl
 idan_have_hl:
+    call idan_put
+    ld a, (ikkle_tall)
+    or a
+    jr z, idan_next
+    call pixel_down_hl
+    call idan_put
+idan_next:
+    ld a, (piece_scan)
+    inc a
+    ld (piece_scan), a
+    ret
+
+; Merge the glyph nibble in tmp_attr into the byte at HL (even/odd column).
+idan_put:
     ld a, (tmp_col)
     bit 0, a
     jr nz, idan_odd
@@ -385,7 +388,7 @@ idan_have_hl:
     and 0x0f
     or b
     ld (hl), a
-    jr idan_next
+    ret
 idan_odd:
     ld a, (tmp_attr)
     ld b, a
@@ -393,8 +396,4 @@ idan_odd:
     and 0xf0
     or b
     ld (hl), a
-idan_next:
-    ld a, (piece_scan)
-    inc a
-    ld (piece_scan), a
     ret

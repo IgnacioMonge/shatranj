@@ -22,6 +22,7 @@ namespace PieceRenderer {
 struct SquareIconKey {
     quint16 squareSize = 0;
     quint16 pieceIconSize = 0;
+    int dprMilli = 1000;
     qint8 row = 0;
     qint8 col = 0;
     char piece = 0;
@@ -31,6 +32,7 @@ struct SquareIconKey {
     {
         return squareSize == other.squareSize &&
                pieceIconSize == other.pieceIconSize &&
+               dprMilli == other.dprMilli &&
                row == other.row &&
                col == other.col &&
                piece == other.piece &&
@@ -38,7 +40,7 @@ struct SquareIconKey {
     }
 };
 
-static_assert(sizeof(SquareIconKey) == 8,
+static_assert(sizeof(SquareIconKey) == 12,
               "SquareIconKey must stay packed for qHashBits");
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -58,13 +60,28 @@ static QString g_boardTexture;
 static QHash<QString, QIcon> s_iconCache;
 static QHash<SquareIconKey, QIcon> s_squareIconCache;
 static QString s_boardCacheName;
-static int s_boardCacheSquareSize = 0;
-static QImage s_boardCache;
+static QHash<qint64, QImage> s_boardCache;  // by (squareSize, dprMilli): 2D icons and the 3D floor
 static QStringList s_pcClientRoots;
 static bool s_pcClientRootsResolved = false;
 static QColor s_wellColor;
 static QString s_wellTexture;
 static int s_wellSquareSize = -1;
+static bool s_postRoutineRegistered = false;
+static bool s_shuttingDown = false;
+
+static void clearCachesPostRoutine()
+{
+    s_shuttingDown = true;
+    clearIconCache();
+}
+
+static void ensurePostRoutine()
+{
+    if (!s_postRoutineRegistered && QCoreApplication::instance() != nullptr) {
+        s_postRoutineRegistered = true;
+        qAddPostRoutine(clearCachesPostRoutine);
+    }
+}
 
 // --- Piece set discovery ---
 
@@ -115,9 +132,8 @@ void setBoardTexture(const QString &name)
 {
     g_boardTexture = name;
     s_squareIconCache.clear();
-    s_boardCache = QImage();
+    s_boardCache.clear();
     s_boardCacheName.clear();
-    s_boardCacheSquareSize = 0;
     s_wellColor = QColor();
     s_wellTexture.clear();
     s_wellSquareSize = -1;
@@ -345,6 +361,7 @@ QIcon pieceIcon(char piece)
 {
     if (piece == '.') return QIcon();
 
+    ensurePostRoutine();
     const QString cacheKey = g_pieceSet.isEmpty()
         ? QString(QChar(piece))
         : g_pieceSet + QChar(piece);
@@ -356,16 +373,20 @@ QIcon pieceIcon(char piece)
     if (!g_pieceSet.isEmpty()) {
         const QString svgPath = pieceSvgPath(piece);
         if (!svgPath.isEmpty()) {
-            QPixmap pixmap(52, 52);
-            pixmap.fill(Qt::transparent);
             QSvgRenderer renderer(svgPath);
             if (renderer.isValid()) {
-                QPainter p(&pixmap);
-                p.setRenderHint(QPainter::Antialiasing, true);
-                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                renderer.render(&p, QRectF(0, 0, 52, 52));
-                p.end();
-                QIcon icon(pixmap);
+                // 52 px for the normal board, 160 px for the full-screen one.
+                QIcon icon;
+                for (int side : {52, 160}) {
+                    QPixmap pixmap(side, side);
+                    pixmap.fill(Qt::transparent);
+                    QPainter p(&pixmap);
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    renderer.render(&p, QRectF(0, 0, side, side));
+                    p.end();
+                    icon.addPixmap(pixmap);
+                }
                 s_iconCache.insert(cacheKey, icon);
                 return icon;
             }
@@ -423,20 +444,35 @@ void clearIconCache()
 {
     s_iconCache.clear();
     s_squareIconCache.clear();
+    s_boardCache.clear();
+    s_boardCacheName.clear();
+    s_wellColor = QColor();
+    s_wellTexture.clear();
+    s_wellSquareSize = -1;
     s_prewarmed = false;
-    prewarmPieceIcons();
+    if (!s_shuttingDown && !QCoreApplication::closingDown() &&
+        QCoreApplication::instance() != nullptr) {
+        prewarmPieceIcons();
+    }
 }
 
 // --- Board texture ---
 
-QImage boardTextureImage(int squareSize)
+QImage boardTextureImage(int squareSize, qreal dpr)
 {
-    if (g_boardTexture.isEmpty()) return QImage();
-    if (s_boardCacheName == g_boardTexture &&
-        s_boardCacheSquareSize == squareSize &&
-        !s_boardCache.isNull()) {
-        return s_boardCache;
+    if (g_boardTexture.isEmpty() || squareSize <= 0) return QImage();
+    ensurePostRoutine();
+    const qreal safeDpr = dpr > 0.0 ? dpr : 1.0;
+    const int dprMilli = qRound(safeDpr * 1000.0);
+    const qint64 cacheKey =
+        (static_cast<qint64>(squareSize) << 32) | static_cast<uint32_t>(dprMilli);
+    if (s_boardCacheName != g_boardTexture) {
+        s_boardCache.clear();
+        s_boardCacheName = g_boardTexture;
     }
+    if (s_boardCache.contains(cacheKey)) return s_boardCache.value(cacheKey);
+    if (s_boardCache.size() > 6) s_boardCache.clear();  // a resized 3D floor leaves old sizes
+    s_boardCache.insert(cacheKey, QImage());
     const QString path = assetPath("assets/pc-client/boards/" + g_boardTexture);
     if (path.isEmpty()) return QImage();
     QImage img(path);
@@ -444,12 +480,13 @@ QImage boardTextureImage(int squareSize)
     if (img.depth() == 1) {
         img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
     }
-    const int totalPx = squareSize * 8;
-    s_boardCacheName = g_boardTexture;
-    s_boardCacheSquareSize = squareSize;
-    s_boardCache = img.scaled(totalPx, totalPx, Qt::IgnoreAspectRatio,
-                              Qt::SmoothTransformation);
-    return s_boardCache;
+    const int physSquare = qMax(1, qRound(squareSize * safeDpr));
+    const int totalPx = physSquare * 8;
+    QImage scaled = img.scaled(totalPx, totalPx, Qt::IgnoreAspectRatio,
+                               Qt::SmoothTransformation);
+    scaled.setDevicePixelRatio(safeDpr);
+    s_boardCache.insert(cacheKey, scaled);
+    return scaled;
 }
 
 QColor boardWellColor(int squareSize)
@@ -477,23 +514,25 @@ QColor boardWellColor(int squareSize)
 
 // Textured squares carry the board image inside the icon, where a style sheet
 // radius cannot reach it, so the blunt vertex is painted into the pixmap.
-static QPixmap bluntSquareVertex(const QPixmap &square, SquareCorner corner,
-                                 int squareSize)
+static QPixmap bluntSquareVertex(const QPixmap &square, SquareCorner corner)
 {
     if (corner == CornerNone) {
         return square;
     }
+    const qreal dpr = square.devicePixelRatio() > 0.0 ? square.devicePixelRatio() : 1.0;
+    const qreal logicalSize = square.width() / dpr;
     const qreal r = SHZ_R_SQ;
     QPainterPath path;
-    path.addRoundedRect(QRectF(0, 0, squareSize, squareSize), r, r);
+    path.addRoundedRect(QRectF(0, 0, logicalSize, logicalSize), r, r);
     QPainterPath squaredOff;
     if (corner != CornerTopLeft)     squaredOff.addRect(0, 0, r, r);
-    if (corner != CornerTopRight)    squaredOff.addRect(squareSize - r, 0, r, r);
-    if (corner != CornerBottomLeft)  squaredOff.addRect(0, squareSize - r, r, r);
-    if (corner != CornerBottomRight) squaredOff.addRect(squareSize - r, squareSize - r, r, r);
+    if (corner != CornerTopRight)    squaredOff.addRect(logicalSize - r, 0, r, r);
+    if (corner != CornerBottomLeft)  squaredOff.addRect(0, logicalSize - r, r, r);
+    if (corner != CornerBottomRight) squaredOff.addRect(logicalSize - r, logicalSize - r, r, r);
     path = path.united(squaredOff);
 
     QPixmap out(square.size());
+    out.setDevicePixelRatio(dpr);
     out.fill(Qt::transparent);
     QPainter painter(&out);
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -505,11 +544,15 @@ static QPixmap bluntSquareVertex(const QPixmap &square, SquareCorner corner,
 
 QIcon boardSquareIcon(char piece, int row, int col, int squareSize,
                       int pieceIconSize, bool pieceVisible, bool legalHint,
-                      bool targetHighlight, SquareCorner corner)
+                      bool targetHighlight, SquareCorner corner, qreal dpr)
 {
+    ensurePostRoutine();
+    const qreal safeDpr = dpr > 0.0 ? dpr : 1.0;
+    const int dprMilli = qRound(safeDpr * 1000.0);
     SquareIconKey cacheKey;
     cacheKey.squareSize = static_cast<quint16>(qBound(0, squareSize, 0xffff));
     cacheKey.pieceIconSize = static_cast<quint16>(qBound(0, pieceIconSize, 0xffff));
+    cacheKey.dprMilli = dprMilli;
     cacheKey.row = static_cast<qint8>(row);
     cacheKey.col = static_cast<qint8>(col);
     cacheKey.piece = piece;
@@ -523,34 +566,44 @@ QIcon boardSquareIcon(char piece, int row, int col, int squareSize,
         return cached.value();
     }
 
-    const QImage board = boardTextureImage(squareSize);
-    if (board.isNull()) {
+    const QImage board = boardTextureImage(squareSize, safeDpr);
+    const int physSquare = board.width() / 8;
+    if (board.isNull() || physSquare <= 0) {
         return pieceVisible ? pieceIcon(piece) : QIcon();
     }
 
     QPixmap pixmap = QPixmap::fromImage(
-        board.copy(col * squareSize, row * squareSize, squareSize, squareSize));
+        board.copy(col * physSquare, row * physSquare, physSquare, physSquare));
+    pixmap.setDevicePixelRatio(safeDpr);
     if ((pieceVisible && piece != '.') || legalHint || targetHighlight) {
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
+        const qreal logicalSquare = static_cast<qreal>(physSquare) / safeDpr;
         if (targetHighlight) {
             painter.setPen(QPen(QColor(47, 95, 159), 3));
             painter.setBrush(QColor(159, 184, 217, 96));
-            painter.drawRect(QRect(1, 1, squareSize - 2, squareSize - 2));
+            painter.drawRect(QRectF(1, 1, logicalSquare - 2, logicalSquare - 2));
         }
         if (pieceVisible && piece != '.') {
-            const QPixmap piecePixmap = pieceIcon(piece).pixmap(pieceIconSize, pieceIconSize);
-            const int offset = (squareSize - pieceIconSize) / 2;
-            painter.drawPixmap(offset, offset, piecePixmap);
+            const QPixmap piecePixmap =
+                pieceIcon(piece).pixmap(QSize(pieceIconSize, pieceIconSize), safeDpr);
+            if (!piecePixmap.isNull()) {
+                const qreal offset = (logicalSquare - pieceIconSize) / 2.0;
+                painter.drawPixmap(QRectF(offset, offset, pieceIconSize, pieceIconSize),
+                                   piecePixmap, QRectF(piecePixmap.rect()));
+            }
         } else if (legalHint) {
             const int r = squareSize / 10 < 4 ? 4 : squareSize / 10;
             painter.setPen(Qt::NoPen);
             painter.setBrush(QColor(0, 0, 0, 96));
-            painter.drawEllipse(QPointF(squareSize / 2.0, squareSize / 2.0), r, r);
+            painter.drawEllipse(QPointF(logicalSquare / 2.0, logicalSquare / 2.0), r, r);
         }
     }
-    pixmap = bluntSquareVertex(pixmap, corner, squareSize);
+    pixmap = bluntSquareVertex(pixmap, corner);
     QIcon icon(pixmap);
+    if (s_squareIconCache.size() > 512) {
+        s_squareIconCache.clear();
+    }
     s_squareIconCache.insert(cacheKey, icon);
     return icon;
 }

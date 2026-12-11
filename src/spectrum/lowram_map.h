@@ -18,6 +18,9 @@
    the pre-existing ABOUT staging prefix and ends at the shared overlay
    scratch boundary; ABOUT and XFS overlays never retain that range across a
    call.  The assembler binding must pass these values to xfs_compat.asm. */
+/* Spare DAT bytes (dat_spare_low, asm/spectrum/screen.asm): zero after the load. */
+#define NETCHESSZX_LOWRAM_SPXN_DAT_SPARE_ADDR 0x62a6u
+#define NETCHESSZX_LOWRAM_SPXN_DAT_SPARE_SIZE 8u
 #define NETCHESSZX_LOWRAM_SPXN_BSS_USER_ADDR 0x5b00u
 #define NETCHESSZX_LOWRAM_SPXN_BSS_USER_LIMIT 0x50u
 #define NETCHESSZX_LOWRAM_XFS_STATE_ADDR 0x5b50u
@@ -86,9 +89,16 @@
 #define NETCHESSZX_LOWRAM_SPXN_MATCH_SOCKET_ADDR 0x5bdcu
 #define NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR 0x5bddu
 #define NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE 24u
+/* MATCH joining code (up to 4 characters plus NUL, as the controller's
+   5-byte field): a JOIN guest types it in Setup and CONNECT sends it; a
+   CREATE host keeps the code the controller generated so STATUS can show
+   it. CODE_ON is Setup's CREATE choice to ask for one (saved as a config
+   flag). Neither is a ROM argument, but both live outside overlay pages. */
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ADDR 0x5bf5u
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE 6u
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR 0x5bfbu
 #define NETCHESSZX_LOWRAM_SPXN_LINK_END \
-    (NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR + \
-     NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE)
+    (NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR + 1u)
 #ifdef NETCHESSZX_NEXT_BANKING
 #define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR 0x3b78u
 #else
@@ -135,13 +145,27 @@
 #define NETCHESSZX_LOWRAM_PEER_NAME_SIZE 11u
 #define NETCHESSZX_LOWRAM_PEER_NAME_END \
     (NETCHESSZX_LOWRAM_PEER_NAME_ADDR + NETCHESSZX_LOWRAM_PEER_NAME_SIZE)
-/* Current-game statistics: timing (19), single-move undo (9), captures (5);
-   see common/chess/game_stats.h. Classic ends exactly at the transient
-   MQTT/ABOUT buffer, 0x6616 (that buffer ends 0x67f2, below the slot). */
-#define NETCHESSZX_LOWRAM_GAME_STATS_ADDR NETCHESSZX_LOWRAM_PEER_NAME_END
-#define NETCHESSZX_LOWRAM_GAME_STATS_SIZE 33u
-#define NETCHESSZX_LOWRAM_GAME_STATS_END \
-    (NETCHESSZX_LOWRAM_GAME_STATS_ADDR + NETCHESSZX_LOWRAM_GAME_STATS_SIZE)
+/* Turn timing (19 bytes) and its single-turn undo (9 bytes). */
+#define NETCHESSZX_LOWRAM_TURN_STATS_ADDR NETCHESSZX_LOWRAM_PEER_NAME_END
+#define NETCHESSZX_LOWRAM_TURN_STATS_SIZE 28u
+#define NETCHESSZX_LOWRAM_TURN_STATS_END \
+    (NETCHESSZX_LOWRAM_TURN_STATS_ADDR + NETCHESSZX_LOWRAM_TURN_STATS_SIZE)
+/* Fixed game-owned statistics slot. On Classic this ends at the transient
+   MQTT/ABOUT buffer, 0x6616. */
+#define NETCHESSZX_LOWRAM_GAME_STATS_SLOT_ADDR NETCHESSZX_LOWRAM_TURN_STATS_END
+#define NETCHESSZX_LOWRAM_GAME_STATS_SLOT_SIZE 5u
+#define NETCHESSZX_LOWRAM_GAME_STATS_SLOT_END \
+    (NETCHESSZX_LOWRAM_GAME_STATS_SLOT_ADDR + NETCHESSZX_LOWRAM_GAME_STATS_SLOT_SIZE)
+#ifdef NETCHESSZX_NEXT_BANKING
+/* 64 presentation chars + 64 mark flags mirrored into the 3D kernel. */
+#define NETCHESSZX_NEXT_3D_CACHE_ADDR 0x3f67u
+#define NETCHESSZX_NEXT_3D_CACHE_SIZE 128u
+#define NETCHESSZX_NEXT_3D_CACHE_END \
+    (NETCHESSZX_NEXT_3D_CACHE_ADDR + NETCHESSZX_NEXT_3D_CACHE_SIZE)
+#if NETCHESSZX_NEXT_3D_CACHE_ADDR != NETCHESSZX_LOWRAM_GAME_STATS_SLOT_END
+#error "Next 3D cache must follow the game stats slot"
+#endif
+#endif
 #define NETCHESSZX_LOWRAM_STATUS_ADDR 0x5f3a
 #define NETCHESSZX_LOWRAM_STATUS_SIZE 0x26
 #define NETCHESSZX_LOWRAM_STATUS_TEXT_END 0x5f5f
@@ -152,13 +176,16 @@
 #define NETCHESSZX_LOWRAM_MQTT_PRESENCE_ADDR \
     (NETCHESSZX_LOWRAM_LAST_IP_ADDR + NETCHESSZX_LOWRAM_LAST_IP_SIZE)
 #define NETCHESSZX_LOWRAM_MQTT_PRESENCE_SIZE 16u
-#define NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR 0x5f60
-#define NETCHESSZX_LOWRAM_BOARD_CELL_COUNT 64u
-#define NETCHESSZX_LOWRAM_RULES_BOARD_ADDR 0x5fa0
+/* Game-owned fixed slots, identical on every target. The core reserves
+   their address and size; spectrum/game_lowram.h (included at the end) lays
+   the selected game's bytes out inside them. No core address depends on
+   that layout. */
+#define NETCHESSZX_LOWRAM_GAME_STATE_ADDR 0x5f60
+#define NETCHESSZX_LOWRAM_GAME_STATE_SIZE 128u
 #define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR 0x5fe0
 #define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE 8u
-#define NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR 0x5ff0
-#define NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE 8u
+#define NETCHESSZX_LOWRAM_GAME_VIEW_ADDR 0x5ff0
+#define NETCHESSZX_LOWRAM_GAME_VIEW_SIZE 8u
 #define NETCHESSZX_LOWRAM_GUI_STATE_ADDR 0x5ff8u
 #define NETCHESSZX_LOWRAM_NOTICE_TICKS_ADDR \
     NETCHESSZX_LOWRAM_GUI_STATE_ADDR
@@ -221,6 +248,30 @@
 #define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_LENGTH_ADDR 0x652cu
 #define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_DATA_ADDR 0x652du
 
+/* Cold-boot SHATRANJ.OVL staging (0x6820..0x6dff). Dead after
+   _spectrum_assets_load; DIRECT's guest picker reuses its head for peer
+   identities outside Page B and the Z80 stack, and app_workspace takes its
+   tail out of the resident BSS, with the VIEW 3D presentation cache
+   (asm/spectrum/board3d_ula.inc, c3d_cache) below it. Setup's workspace and
+   the cache stay live under the picker, so neither may overlap it. */
+#define NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR 0x6820u
+#define NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE 1502u
+#define NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE 67u
+#define NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR + \
+     NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE - \
+     NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE)
+#define NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_SIZE 129u
+#define NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_ADDR - \
+     NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_SIZE)
+/* The STJ2 INFO pair (asm/spectrum/journal.asm) sits below the cache;
+   main zeroes both with app_workspace once the load is done. */
+#define NETCHESSZX_LOWRAM_SPXN_STJ_INFO_SIZE 65u
+#define NETCHESSZX_LOWRAM_SPXN_STJ_INFO_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_ADDR - \
+     NETCHESSZX_LOWRAM_SPXN_STJ_INFO_SIZE)
+
 #define NETCHESSZX_LOWRAM_MOVE_LOG_END \
     (NETCHESSZX_LOWRAM_MOVE_LOG_ADDR + NETCHESSZX_LOWRAM_MOVE_LOG_SIZE)
 #define NETCHESSZX_LOWRAM_CHAT_LOG_END \
@@ -241,14 +292,12 @@
 #define NETCHESSZX_LOWRAM_MQTT_PRESENCE_END \
     (NETCHESSZX_LOWRAM_MQTT_PRESENCE_ADDR + \
      NETCHESSZX_LOWRAM_MQTT_PRESENCE_SIZE)
-#define NETCHESSZX_LOWRAM_CHESS_BOARD_END \
-    (NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR + NETCHESSZX_LOWRAM_BOARD_CELL_COUNT)
-#define NETCHESSZX_LOWRAM_RULES_BOARD_END \
-    (NETCHESSZX_LOWRAM_RULES_BOARD_ADDR + NETCHESSZX_LOWRAM_BOARD_CELL_COUNT)
+#define NETCHESSZX_LOWRAM_GAME_STATE_END \
+    (NETCHESSZX_LOWRAM_GAME_STATE_ADDR + NETCHESSZX_LOWRAM_GAME_STATE_SIZE)
 #define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END \
     (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR + NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE)
-#define NETCHESSZX_LOWRAM_HINTED_ROWS_END \
-    (NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR + NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE)
+#define NETCHESSZX_LOWRAM_GAME_VIEW_END \
+    (NETCHESSZX_LOWRAM_GAME_VIEW_ADDR + NETCHESSZX_LOWRAM_GAME_VIEW_SIZE)
 
 #if NETCHESSZX_LOWRAM_UART_RING_ACTIVE && \
     (NETCHESSZX_LOWRAM_UART_RING_ADDR + NETCHESSZX_LOWRAM_UART_RING_SIZE) > 0x5c00
@@ -340,24 +389,21 @@
 #if NETCHESSZX_LOWRAM_MQTT_PRESENCE_END > NETCHESSZX_LOWRAM_STATUS_END
 #error "low-RAM network status scratch exceeds status buffer"
 #endif
-#if NETCHESSZX_LOWRAM_STATUS_END != NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR
-#error "low-RAM status buffer must end at chess board"
+#if NETCHESSZX_LOWRAM_STATUS_END != NETCHESSZX_LOWRAM_GAME_STATE_ADDR
+#error "low-RAM status buffer must end at the game state slot"
 #endif
-#if NETCHESSZX_LOWRAM_CHESS_BOARD_END != NETCHESSZX_LOWRAM_RULES_BOARD_ADDR
-#error "low-RAM chess board must end at rules board"
+#if NETCHESSZX_LOWRAM_GAME_STATE_END != NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR
+#error "low-RAM game state slot must end at overlay context"
 #endif
-#if NETCHESSZX_LOWRAM_RULES_BOARD_END != NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR
-#error "low-RAM rules board must end at overlay context"
-#endif
-#if NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END > NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
-#error "low-RAM overlay context overlaps hinted rows"
+#if NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END > NETCHESSZX_LOWRAM_GAME_VIEW_ADDR
+#error "low-RAM overlay context overlaps the game view slot"
 #endif
 #if NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END != \
     NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR
 #error "timer roll state must follow the overlay context"
 #endif
-#if NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_END > NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
-#error "timer roll state overlaps hinted rows"
+#if NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_END > NETCHESSZX_LOWRAM_GAME_VIEW_ADDR
+#error "timer roll state overlaps the game view slot"
 #endif
 #if NETCHESSZX_LOWRAM_TIME_MOVE_PHASE_ADDR + 1 != \
     NETCHESSZX_LOWRAM_MENU_VISIBLE_ADDR
@@ -368,11 +414,11 @@
     NETCHESSZX_LOWRAM_MENU_FOCUS_ADDR + 1 != \
     NETCHESSZX_LOWRAM_MENU_ITEM_ADDR || \
     NETCHESSZX_LOWRAM_MENU_ITEM_ADDR + 1 != \
-    NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
+    NETCHESSZX_LOWRAM_GAME_VIEW_ADDR
 #error "top-menu state must fill the fixed low-RAM gap"
 #endif
-#if NETCHESSZX_LOWRAM_HINTED_ROWS_END != NETCHESSZX_LOWRAM_GUI_STATE_ADDR
-#error "low-RAM GUI state must follow hinted rows"
+#if NETCHESSZX_LOWRAM_GAME_VIEW_END != NETCHESSZX_LOWRAM_GUI_STATE_ADDR
+#error "low-RAM GUI state must follow the game view slot"
 #endif
 #if NETCHESSZX_LOWRAM_GUI_STATE_END != 0x5fffu
 #error "low-RAM GUI state must end at reserved-page limit"
@@ -390,6 +436,9 @@
 #if NETCHESSZX_LOWRAM_TIMER_ROLL_END > 0x4000u
 #error "timer roll arena exceeds the permanent low-RAM page"
 #endif
+#if NETCHESSZX_NEXT_3D_CACHE_END > 0x4000u
+#error "Next 3D cache exceeds the permanent low-RAM page"
+#endif
 #else
 #if NETCHESSZX_LOWRAM_TIMER_ROLL_ADDR != \
     NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END
@@ -399,5 +448,7 @@
 #error "timer roll arena overlaps the Classic overlay slot"
 #endif
 #endif
+
+#include "spectrum/game_lowram.h"
 
 #endif

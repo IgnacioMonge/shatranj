@@ -530,8 +530,74 @@ static void test_mqtt_host_flags(void)
     check(flags == 0u && bad, "bad host color");
 }
 
+static void test_mqtt_session_rules(void)
+{
+    uint8_t bad;
+    uint8_t flags;
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_MQTT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_mqtt_session_id = 77u;
+    check(netchesszx_session_classify_event("H B 77", 1u, 0u, 1u) !=
+              NETCHESSZX_SESSION_EVENT_MQTT_FOREIGN_HOST,
+          "same host session not foreign");
+    check(netchesszx_session_classify_event("H B 78", 1u, 0u, 1u) ==
+              NETCHESSZX_SESSION_EVENT_MQTT_FOREIGN_HOST,
+          "foreign host session");
+    check(netchesszx_session_classify_event("J 77", 1u, 0u, 1u) ==
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
+          "join marks peer ready");
+    check(netchesszx_session_classify_event("J 77", 1u, 1u, 1u) !=
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
+          "retained join does not mark peer ready");
+    check(netchesszx_session_classify_event("J 77", 1u, 0u, 0u) !=
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
+          "join does not mark peer ready for guest classifier");
+    check(netchesszx_session_classify_event("J 78", 1u, 0u, 1u) !=
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
+          "stale join session ignored");
+    check(netchesszx_session_classify_event("J 77 DEVICE", 1u, 0u, 1u) !=
+              NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY,
+          "legacy join token ignored");
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                 NETCHESSZX_TRANSPORT_MQTT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_mqtt_session_id = 0u;
+    netchesszx_session_peer_reset();
+    flags = netchesszx_session_mqtt_host_flags("H B 123", 0u, 0u, &bad);
+    check(!bad, "apply host payload valid");
+    check(netchesszx_mqtt_session_id == 123u, "apply session id");
+    check(netchesszx_local_color == NETCHESSZX_COLOR_WHITE,
+          "apply local white when host black");
+    check((flags & (NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED |
+                    NETCHESSZX_SESSION_MQTT_HOST_NEW_LIVE_SESSION |
+                    NETCHESSZX_SESSION_MQTT_HOST_ACTIVATE_SIDE)) == 0u,
+          "same side first session is not a replacement");
+    check(flags & NETCHESSZX_SESSION_MQTT_HOST_PUBLISH_SETUP,
+          "ready side publishes setup");
+
+    flags = netchesszx_session_mqtt_host_flags("H W 124", 0u, 0u, &bad);
+    check(!bad, "new host payload valid");
+    check(flags & NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED,
+          "new live color changed");
+    check(flags & NETCHESSZX_SESSION_MQTT_HOST_NEW_LIVE_SESSION,
+          "new live session flagged");
+    check(flags & NETCHESSZX_SESSION_MQTT_HOST_ACTIVATE_SIDE,
+          "new live session activates side");
+    check(netchesszx_local_color == NETCHESSZX_COLOR_BLACK,
+          "apply local black when host white");
+
+    flags = netchesszx_session_mqtt_host_flags("H B 125", 1u, 0u, &bad);
+    check(flags == 0u && !bad, "active game ignores a different host");
+    check(netchesszx_mqtt_session_id == 124u,
+          "active game keeps current session id");
+}
+
 int main(void)
 {
+    test_mqtt_session_rules();
     test_common_protocol_events();
     test_mqtt_session_events();
     test_retained_policy();

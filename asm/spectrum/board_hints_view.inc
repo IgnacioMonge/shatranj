@@ -8,6 +8,11 @@ _spectrum_render_square_with_hint:
     xor a
 render_hint_from_spec:
     ld (mark_mode), a
+IFDEF NETCHESSZX_ULA_3D
+    ld a, (next3d_mode)
+    or a
+    jp nz, c3d_change
+ENDIF
     ld a, (_netchesszx_movement_hints)
     or a
     ret z

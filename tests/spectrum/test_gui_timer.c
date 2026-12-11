@@ -5,6 +5,8 @@
 #include <string.h>
 #include <assert.h>
 
+void spectrum_editor_preview_tick(void) {}
+
 #include "spectrum/lowram_map.h"
 static char host_game_timer_line[NETCHESSZX_LOWRAM_GAME_TIMER_SAVE_SIZE];
 static uint8_t host_timer_roll_state[NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_SIZE];
@@ -149,7 +151,7 @@ void spectrum_restore_game_center(const char *board)
 { (void)board; render_event('B'); }
 void spectrum_render_board_area(const char *board)
 { (void)board; render_event('B'); }
-void spectrum_info_show_game(void) { render_event('I'); }
+void spectrum_info_show_game(uint8_t panel) { if (panel == SPECTRUM_PANEL_CHAT) render_event('I'); }
 void spectrum_render_moves(const char *moves)
 { (void)moves; render_event('L'); }
 void spectrum_render_chat(const char *chat)
@@ -215,6 +217,26 @@ static void test_notice_lifetimes(void)
         assert(strcmp(rendered_notice, "Retry") == 0);
         assert(rendered_notice_kind == (kind ? 'E' : 'N'));
     }
+    for (kind = 0u; kind < 3u; ++kind) {
+        about_visible = 0u;
+        notice_renders = 0u;
+        notify_internal("Repaint", kind == 1u, kind == 2u, 0u);
+        assert(notice_renders == 1u);
+        spectrum_gui_draw_status();
+        assert(notice_renders == 2u);
+        assert(strcmp(rendered_notice, "Repaint") == 0);
+        assert(rendered_notice_kind == "NES"[kind]);
+#if NETCHESSZX_ABOUT_BLOCKS_UNDERLAY_RENDER
+        about_visible = 1u;
+        notify_internal("Under About", kind == 1u, kind == 2u, 0u);
+        assert(notice_renders == 2u);
+        spectrum_gui_draw_status();
+        assert(notice_renders == 3u);
+        assert(strcmp(rendered_notice, "Under About") == 0);
+        assert(rendered_notice_kind == "NES"[kind]);
+#endif
+    }
+    about_visible = 0u;
 }
 
 static void test_fixed_gui_state_initialization(void)

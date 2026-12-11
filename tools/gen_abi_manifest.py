@@ -13,9 +13,10 @@ sys.dont_write_bytecode = True
 
 from gen_overlay_defs import (
     OPTIONAL_SYMBOLS,
-    REQUIRED_SYMBOLS,
-    SPECTRANEXT_ONLY_SYMBOLS,
+    PORT_OPTIONAL_SYMBOLS,
+    overlay_symbol_enabled,
     parse_map,
+    required_overlay_symbols,
 )
 
 
@@ -118,7 +119,9 @@ def parse_api_header(
                     "return": normalize_type(ret_type),
                     "args": args,
                     "calling_convention": "fastcall"
-                    if "__z88dk_fastcall" in attrs
+                    if any(token in attrs for token in ("__z88dk_fastcall", "NETCHESSZX_FASTCALL"))
+                    else "callee"
+                    if any(token in attrs for token in ("__z88dk_callee", "NETCHESSZX_CALLEE"))
                     else "z88dk_c",
                 }
             )
@@ -232,20 +235,21 @@ def make_manifest(
     api = parse_api_header(api_header)
     context_header = api_header.with_name("overlay_context.h")
     lowram_header = context_header.parents[1] / "lowram_map.h"
-    defines = (
-        {"NETCHESSZX_NEXT", "NETCHESSZX_NEXT_BANKING"}
-        if target == "next" else set()
-    )
+    defines = {
+        "classic": set(),
+        "next": {"NETCHESSZX_NEXT", "NETCHESSZX_NEXT_BANKING"},
+        "spectranext": {"NETCHESSZX_SPECTRANEXT"},
+    }[target]
     context_values: dict[str, object] = {}
-    parse_constants(
-        lowram_header, "NETCHESSZX_LOWRAM_", context_values, defines
-    )
+    for header in (lowram_header, lowram_header.with_name("game_lowram.h")):
+        parse_constants(header, "NETCHESSZX_LOWRAM_", context_values, defines)
     api_by_asm = {entry["asm_name"]: entry for entry in api}
-    resident_symbols = symbol_entries(symbols, REQUIRED_SYMBOLS, True)
+    resident_symbols = symbol_entries(symbols, required_overlay_symbols(symbols), True)
+    optional = OPTIONAL_SYMBOLS + PORT_OPTIONAL_SYMBOLS if target == "spectranext" else OPTIONAL_SYMBOLS
     resident_symbols.extend(symbol_entries(
         symbols,
-        [name for name in OPTIONAL_SYMBOLS
-         if name not in SPECTRANEXT_ONLY_SYMBOLS],
+        [name for name in optional
+         if overlay_symbol_enabled(name, symbols)],
         False,
     ))
 
@@ -435,7 +439,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--overlay-api", type=Path, default=DEFAULT_API_HEADER)
     parser.add_argument("--overlay-header", type=Path, default=DEFAULT_OVERLAY_HEADER)
     parser.add_argument("--session-header", type=Path, default=DEFAULT_SESSION_HEADER)
-    parser.add_argument("--target", choices=("classic", "next"), required=True)
+    parser.add_argument("--target", choices=("classic", "next", "spectranext"), required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--write-baseline", type=Path)

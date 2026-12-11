@@ -21,3 +21,55 @@ build.
 The current Spectrum renderer uses 16x16 pixel board squares, so these sprites
 drop directly into the board path without rescaling. Compression is intentionally
 disabled until the visual set is validated on hardware.
+
+## Torneo pieces for the ULA 3D board
+
+The [Torneo set](spectrum/board3d_sets/torneo/) includes six editable
+Wavefront objects and the complete artwork for the Classic and SpectraNext
+3D prototype. The board and pieces share a camera elevated 42 degrees.
+The renderer uses two sprite sizes. The knight's muzzle, bishop's slit,
+rook's battlements, queen's crown and king's cross are drawn into both
+sizes at their final resolution. The squares have solid fills.
+
+Use this directory as the prototype's artwork source. Keep `floor.png`,
+`pieces.png` and `board3d.json` together so the anchors match the floor.
+Open `torneo.obj` alongside `torneo.mtl` to edit the six models.
+
+## Staunton pieces for the ULA 3D board
+
+[Staunton](spectrum/board3d_sets/staunton.png) is an original set for the
+Classic and SpectraNext 3D board prototype. The six master meshes have a
+turned plinth, a carved horse, an open diagonal cut in the mitre, curved
+battlements, a six-point coronet and a bevelled king's cross. The board
+sprites have individually drawn near and far silhouettes and one-bit shading.
+The [preview](../docs/assets/ula-staunton.png) shows a Z80-rendered position
+alongside the models and near sprites.
+
+The 256×192 RGBA interchange sheet has six columns (pawn, knight, bishop,
+rook, queen, king) and four rows (far white, far black, near white, near
+black). Opaque black covers the background; transparent pixels expose it.
+The PNG carries the foot offset in each cell. Preserve its size and spacing.
+
+```sh
+python3 tools/build_ula_3d_staunton.py --obj build/staunton/staunton.obj
+```
+
+This regenerates the sheet and exports six named objects in one Wavefront
+file with matching materials. To preview the set in a checkout containing
+`tools/ula_3d_sheet.py`, copy that checkout's `assets/spectrum/board3d`
+directory to a working directory, then run the importer on the copy.
+
+```sh
+python3 tools/ula_3d_sheet.py --source /path/to/board3d-copy import /path/to/staunton.png
+```
+
+## Provenance
+
+- BERRY (`BRRY` in the sources): `assets/spectrum/chess_pieces_16x16.asm` comes from
+  `chess_pieces_16x16_onebit.zip/pieces.png`, the "Chess Pieces 16×16 One-bit"
+  atlas by BerryArray.
+- SPICY (`SPCY`): `assets/spectrum/piece_sets/spicy/`, "Chess Pieces" by Spicy Game.
+- PIXEL (`PIXL`): `assets/spectrum/piece_sets/pixel/`, "Pixel Art Chess Pieces" by Ben Rosen.
+- `tools/build_piece_sets.py` converts the SPICY and PIXEL sources.
+
+Upstream links and terms are in `THIRD_PARTY_NOTICES.md`.

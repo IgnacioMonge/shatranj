@@ -17,7 +17,8 @@ Internet (MQTT).
 
 Abre **Preferencias** (botón del engranaje, o Ctrl+, / Cmd+,) para poner tu
 nombre, elegir tablero y piezas y configurar el motor Stockfish. Pulsa **?** o
-F1 en cualquier momento para abrir este manual.
+F1 en cualquier momento para abrir este manual. Elige el idioma en la parte
+superior de la ventana.
 
 ## Conectar
 
@@ -32,9 +33,13 @@ F1 en cualquier momento para abrir este manual.
 
 ### MQTT (Internet)
 
-- Los dos jugadores eligen `MQTT`, usan el mismo broker (por defecto
-  `broker.hivemq.com`, puerto 1883) y el mismo código de **sala** (`NC` y
-  cuatro dígitos hexadecimales, por ejemplo `NC1A2B`).
+- Los dos jugadores eligen `MQTT` y usan el mismo código de **sala**: `N`,
+  una letra de broker y cuatro dígitos hexadecimales, por ejemplo `NC1A2B`.
+  La letra elige el broker (puerto 1883): `C` `broker.hivemq.com`,
+  `D` `test.mosquitto.org`, `E` `broker.emqx.io`.
+- Si un broker cae, el anfitrión puede elegir otro en la lista del campo
+  **HOST**, y el código de sala cambia con él. Al teclear el código, el
+  invitado pasa a usar ese broker.
 - Uno entra como **Host** y el otro como **Guest**.
 
 Cuando el rival está listo, la barra inferior termina en `VS ZX`, `VS NXT`,
@@ -53,6 +58,11 @@ modos en ambos lados para jugar entre escritorio y Spectranext.
 - En tu turno, pulsa la pieza y después la casilla de destino. Si las ayudas
   están activadas, se resaltan los destinos legales. También puedes escribir
   una jugada como `e2e4` (o `e7e8q` para promocionar) en el cuadro de mensajes.
+- Al llevar un peón a la última fila con el ratón, aparecen cuatro piezas
+  junto a la casilla de destino. Pulsa una para enviar la jugada. Con
+  **Q/R/B/N** o las flechas puedes ver la pieza sobre el tablero y con **Enter**
+  puedes enviarla. **Esc** o el botón de cierre cancela la promoción. El ACK
+  del rival confirma la jugada.
 - El cuadro de mensajes envía chat a tu rival (hasta 42 caracteres). Enter
   envía la línea.
 - Comandos que se escriben en el cuadro de mensajes:
@@ -84,22 +94,66 @@ sincronizadas. En LOAD, el plazo cubre la aprobación, antes de transferir la
 posición. Un rival antiguo puede necesitar que su operador cierre una pregunta
 que no pueda retirar automáticamente.
 
-- `/save nombre` (o el botón de guardar) guarda la posición actual en
-  `Documentos/Shatranj/Saves` como archivo `.stj`.
+- `/save` (o el botón de guardar) guarda la posición en la primera ranura
+  libre; `/save nombre` la guarda como `nombre.stj` y pregunta antes de
+  sustituir un archivo existente. Las partidas con nombre se cargan con
+  `/load nombre`. Las partidas se guardan en `Documentos/Shatranj/Saves`.
 - `/load nombre` (o el botón de cargar) propone esa posición a tu rival. El
   rival debe aceptarla, y el anfitrión debe jugar con el mismo color que en la
-  partida guardada.
+  partida guardada. También abre los `.stj` copiados de un Spectrum.
 - Las estadísticas empiezan de nuevo desde la posición cargada.
+
+### Importar PGN y revisar una partida
+
+Sin una conexión o partida activa, pulsa **Review** y abre un archivo `.pgn`
+o `.stj`. La ventana es de solo lectura: **First**, **Previous**, **Next** y
+**Last** recorren las posiciones; también puedes usar las flechas izquierda y
+derecha, **Inicio** y **Fin**. Cierra la ventana para volver a la aplicación.
+La revisión no cambia el archivo ni envía jugadas al rival.
+
+PGN admite una partida de ajedrez ortodoxo desde la posición inicial y valida
+la legalidad de cada jugada. Omite comentarios y variantes de análisis; rechaza
+posiciones iniciales FEN y archivos con varias partidas. Los límites son 1 MiB
+y 32 767 medias jugadas. Un registro STJ1 o STJ2 completo del Spectrum permite
+recorrer la partida. STJ2 también puede mostrar los jugadores, el resultado,
+la duración y la nota privada de la posición actual. Qt guarda posiciones en
+STJ2 con los datos de partida. Sus guardados y los registros parciales se
+abren en la posición guardada.
 
 ## Preferencias
 
-Las preferencias se abren en su propia ventana. **Aceptar** aplica los cambios
-y **Cancelar** los descarta.
+**Aceptar** guarda las preferencias. **Cancelar** descarta los cambios en esos
+ajustes. Instalar, actualizar o desinstalar Stockfish modifica los archivos del
+equipo en ese momento.
 
 ### Tablero
 
 Textura del tablero, juego de piezas y ayudas de jugadas legales. Se pueden
 cambiar en cualquier momento, también durante la partida.
+
+La casilla **3D board** de la fila **View**, o el botón **3D** de la esquina
+superior derecha del tablero (**2D** en la vista 3D), muestra el tablero en
+perspectiva, como VIEW 3D en el Spectrum: la textura elegida en un marco del
+color del tablero, vista desde detrás de tu lado, y el juego de piezas elegido
+en piezas macizas con luz, brillos y sombras (california, mpchess y totoy
+conservan las formas del Next). Haz clic en una pieza o una casilla para mover. Un clic en la parte visible de una
+pieza elige esa pieza, aunque tape la casilla de detrás. Con el tablero
+enfocado, las flechas mueven un cursor discontinuo y Enter o Espacio juegan su
+casilla. El giro del tablero y las jugadas escritas funcionan igual que en 2D.
+
+Los botones de las esquinas del tablero están en el mismo sitio en 2D y en 3D:
+el giro abajo a la izquierda, la pantalla completa abajo a la derecha y los de
+vista desde la esquina superior derecha hacia la izquierda. En 3D, junto a
+**2D**, la estrella de cuatro puntas activa el movimiento de cámara: mientras
+está encendida, arrastra el tablero con cualquier botón del ratón para mover la
+cámara a su alrededor, más alta o más baja, y la rueda la acerca o la aleja; un
+clic sigue jugando. Apágala y la cámara no se mueve mientras juegas. La casa,
+que aparece cuando la cámara se ha movido, la devuelve detrás de tu lado.
+
+El botón de pantalla completa, o F11, muestra el tablero a pantalla completa en
+2D o en 3D: el tablero ocupa la pantalla y la lista de jugadas y el chat quedan
+en una franja a la derecha. F11 o Esc vuelven a la ventana normal. Con merida
+las piezas 3D son un juego Staunton clásico.
 
 ### Jugador
 
@@ -149,7 +203,9 @@ deshacer de tu rival, la pausa empieza de nuevo.
 Mientras juega Stockfish no puedes mover piezas tú, ni pedir deshacer,
 ofrecer tablas o abandonar: esos botones desaparecen y se rechazan
 `/takeback`, `/draw` y `/resign`. Sí puedes chatear y responder a las
-peticiones de tablas y de deshacer que envíe tu rival.
+peticiones de tablas y de deshacer que envíe tu rival. Si Stockfish se
+detiene (la etiqueta de turno muestra `STOCKFISH STOPPED`), `/resign` vuelve
+a estar disponible.
 
 ### Lo que ve tu rival
 
@@ -177,7 +233,7 @@ un cliente de escritorio:
   su pantalla de conexión, o dale tu IP local cuando sea el invitado.
 - **MQTT**: los dos lados usan el mismo broker y el mismo código de sala.
 
-El Spectrum promociona los peones a dama automáticamente. Los nombres, el chat
+Las promociones usan el mismo protocolo en escritorio y Spectrum. Los nombres, el chat
 y los avisos de Stockfish aparecen en la pantalla del Spectrum igual que en el
 escritorio.
 

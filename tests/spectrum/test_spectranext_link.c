@@ -49,6 +49,9 @@ const uint16_t netchesszx_mqtt_port = 1883u;
 char netchesszx_direct_host[NETCHESSZX_DIRECT_HOST_MAX + 1u] = "127.0.0.1";
 uint16_t netchesszx_direct_port = 5000u;
 uint8_t netchesszx_link_match;
+char netchesszx_match_code[NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE];
+uint8_t netchesszx_match_code_on;
+uint8_t netchesszx_setup_lobby;
 char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE];
 int8_t netchesszx_timezone = 0;
 int8_t netchesszx_timezone_last = 0;
@@ -100,7 +103,7 @@ static uint8_t udp_ready;
 /* MATCH host mocks: a call log ('i' name read, 'c' close, 'o' open,
    'M' MATCH start/poll, 'N' SET_NAME, 'X' MATCH cancel, 'L' MATCH leave)
    and the frame (wait_calls) of every mailbox send and status read. */
-#define MATCH_SENDS_MAX 6u
+#define MATCH_SENDS_MAX 10u
 static char match_log[24];
 static uint8_t match_log_len;
 static int16_t match_open_result;
@@ -146,8 +149,12 @@ static uint8_t picker_raced, picker_suppressed_key;
 static uint8_t picker_connecting, picker_notifications, picker_notice_clears;
 static const int16_t *join_replies;
 static uint8_t join_reply_count, join_reply_index;
+static const char *match_fake_code;   /* snapshot code the controller reports */
+static const char *picker_code;       /* text the last CONNECT/GET_PEER sent */
 static uint16_t join_cancel_frame;
 static int16_t join_select_result;
+static uint8_t select_connects;        /* every CONNECT, picker or not */
+static const char *picker_error;      /* last error notice text */
 
 static void check(int condition, const char *label)
 {
@@ -332,17 +339,21 @@ uint8_t spectrum_overlay_exec(uint8_t overlay_id, uint8_t entry_id)
         entry_id == SPECTRUM_OVL_DIRECT_CLOSE) {
         return direct_close_wait_ovl((uint8_t *)spectrum_overlay_context);
     }
-    if (overlay_id == SPECTRUM_OVL_DIRECT &&
+    if (overlay_id == SPECTRUM_OVL_LINK &&
         entry_id == SPECTRUM_OVL_DIRECT_LISTEN) {
         return direct_listen_ovl();
     }
-    if (overlay_id == SPECTRUM_OVL_DIRECT &&
+    if (overlay_id == SPECTRUM_OVL_LINK &&
         entry_id == SPECTRUM_OVL_DIRECT_CONNECT) {
         return direct_connect_ovl((uint8_t *)spectrum_overlay_context);
     }
-    if (overlay_id == SPECTRUM_OVL_DIRECT &&
+    if (overlay_id == SPECTRUM_OVL_LINK &&
         entry_id == SPECTRUM_OVL_DIRECT_WAIT_CONNECT) {
         return direct_wait_pc_connect_ovl();
+    }
+    if (overlay_id == SPECTRUM_OVL_LINK &&
+        entry_id == SPECTRUM_OVL_DIRECT_MATCH_SETUP) {
+        return direct_match_setup_ovl((uint8_t *)spectrum_overlay_context);
     }
     check(0, "unexpected overlay entry");
     return 0u;
@@ -456,9 +467,11 @@ int16_t spxmatch_send(uint8_t socket, uint8_t command, uint8_t action,
 
     match_log_add(command == SPXMATCH_CMD_SET_NAME
                       ? 'N'
-                      : (action == SPXMATCH_CANCEL
-                             ? 'X'
-                             : (action == SPXMATCH_LEAVE ? 'L' : 'M')));
+                      : (command == SPXMATCH_CMD_CODE
+                             ? 'C'
+                             : (action == SPXMATCH_CANCEL
+                                    ? 'X'
+                                    : (action == SPXMATCH_LEAVE ? 'L' : 'M'))));
     if (n < MATCH_SENDS_MAX) {
         match_send_socket[n] = socket;
         match_send_command[n] = command;
@@ -476,7 +489,15 @@ int16_t spxmatch_send(uint8_t socket, uint8_t command, uint8_t action,
 
 int16_t spxmatch_status(void)
 {
-    if (join_replies && match_phase == MATCH_PHASE_POLL)
+    /* The picker's CONNECT reply stays in the mailbox: the join's wait
+       reads it first, like the SDK, which rereads the completed reply. */
+    if (!join_replies && picker_command == SPXMATCH_CMD_CONNECT &&
+        match_phase == MATCH_PHASE_POLL)
+        return spxmatch_read(&match_snapshot);
+    /* A cancel from POLL first reads the pending poll reply. */
+    if (join_replies && (match_phase == MATCH_PHASE_POLL ||
+                         (match_phase == MATCH_PHASE_CANCEL_WAIT &&
+                          join_reply_index != 0u)))
         return spxmatch_read(&match_snapshot);
     ++match_status_calls;
     if (match_status_pos >= match_status_len) {
@@ -488,10 +509,25 @@ int16_t spxmatch_status(void)
 
 void spectrum_gui_notify_persistent(const char *text)
 {
-    check(strcmp(text, "CONNECTING") == 0 || *text == 0,
+    check(strcmp(text, NETCHESSZX_UI_PHASE_CONNECTING) == 0 || *text == 0,
           "picker uses persistent CONNECTING or clears the notice");
     picker_connecting = *text != 0;
     if (picker_connecting) ++picker_notifications;
+}
+void spectrum_gui_notify(const char *text, uint8_t is_error)
+{
+    check(is_error == 1u, "the picker reports a refused CONNECT as an error");
+    picker_error = text;
+    picker_connecting = 0;
+}
+/* Setup's resident cursor alias, as screen_dispatch.inc maps it. */
+uint8_t netchesszx_setup_nav_key_alias(uint8_t key)
+{
+    if (key == '5' || key == 'o') return 0x83u;
+    if (key == '6' || key == 'a') return 0x82u;
+    if (key == '7' || key == 'q') return 0x81u;
+    if (key == '8' || key == 'p') return 0x84u;
+    return key;
 }
 void match_picker_frame(void) { ++picker_frames; }
 void match_picker_clear(void)
@@ -529,13 +565,16 @@ void spectrum_input_suppress_until_release(uint8_t key)
     picker_suppressed_key = key;
 }
 int16_t spxmatch_select(uint8_t socket, uint8_t command, uint8_t index,
-                        uint16_t revision)
+                        uint16_t revision, const char *code)
 {
     (void)socket;
     picker_command = command;
+    picker_code = code;
     picker_index = index;
     picker_revision = revision;
     if (command == SPXMATCH_CMD_CONNECT) {
+        ++select_connects;
+        check(code == netchesszx_match_code, "CONNECT sends the typed joining code");
         if (!picker_mode) return join_select_result;
         check(picker_connecting && picker_notifications == picker_connects + 1,
               "CONNECTING is visible before sending each CONNECT");
@@ -565,7 +604,12 @@ int16_t spxmatch_select(uint8_t socket, uint8_t command, uint8_t index,
 int16_t spxmatch_read(struct spxmatch_snapshot *out)
 {
     uint8_t i;
+    /* Host flow: a failed status reply reads nothing, like the SDK. */
+    if (!join_replies && !picker_mode && match_status_pos &&
+        match_status_script[match_status_pos - 1u] < 0)
+        return match_status_script[match_status_pos - 1u];
     memset(out, 0, sizeof *out);
+    if (match_fake_code) strcpy(out->code, match_fake_code);
     if (join_replies) {
         uint8_t index = join_reply_index;
         if (index + 1u < join_reply_count) ++join_reply_index;
@@ -650,6 +694,7 @@ int16_t spxmatch_read(struct spxmatch_snapshot *out)
             check(picker_revision == out->revision, "new host uses current revision");
             strcpy(out->device, wait_calls < 50 ? "OLD" : "ARRIVED");
             strcpy(out->name, "HOST (W)");
+            out->requires_code = picker_mode == 9;  /* listed: a code is typed */
         }
         return 1;
     }
@@ -702,18 +747,14 @@ int16_t spxinfo_string(uint8_t id, char *out, uint8_t capacity)
     match_info_cap = capacity;
     if (id == SPXINFO_STRING_SERIAL || id == SPXINFO_STRING_MATCH_INITIATOR ||
         id == SPXINFO_STRING_MATCH_NAME) {
+        /* The name or the initiator goes to the first slot; the serial it
+           is compared with, to the second. */
         char *expected_out = direct_serial_arg;
 
-        if (id == SPXINFO_STRING_MATCH_INITIATOR ||
-            (id == SPXINFO_STRING_SERIAL &&
-             netchesszx_session_role == NETCHESSZX_SESSION_ROLE_HOST)) {
+        if (id == SPXINFO_STRING_SERIAL) {
             expected_out += SPXINFO_STRING_SIZE;
         }
-        /* The name read compares the serial in the second slot. */
-        check((out == expected_out ||
-               (id == SPXINFO_STRING_SERIAL &&
-                out == direct_serial_arg + SPXINFO_STRING_SIZE)) &&
-                  capacity == SPXINFO_STRING_SIZE,
+        check(out == expected_out && capacity == SPXINFO_STRING_SIZE,
               "MATCH information reads use the existing scratch slots");
     }
     if (match_info_result != SPXN_OK &&
@@ -951,14 +992,18 @@ static void test_direct_drain_and_accept(void)
 /* The app may load GUI_LOG and STATUS, both overwriting overlay context. */
 static uint8_t test_pick_and_join(void)
 {
-    uint8_t connects = picker_connects;
+    uint8_t connects = select_connects;
     uint8_t result = spectrum_net_select_host();
 
-    check(picker_connects == connects, "selection sends no CONNECT before game panels");
     if (result != 1u) return result;
+    check(select_connects > connects,
+          "the picker sends CONNECT before the game panels replace it");
+    connects = select_connects;
     memset((void *)spectrum_overlay_context, 0xa5, SPECTRUM_OVERLAY_CONTEXT_SIZE);
-    spectrum_gui_notify_persistent("CONNECTING");
-    return spectrum_net_join_host();
+    spectrum_gui_notify_persistent(NETCHESSZX_UI_PHASE_CONNECTING);
+    result = spectrum_net_join_host();
+    check(select_connects == connects, "the join only waits on the picker's CONNECT");
+    return result;
 }
 
 static void test_direct_match_guest_connects(void)
@@ -1178,45 +1223,62 @@ static void test_preflight_status(void)
           "preflight maps Spectranext 60 Hz timing");
 }
 
+/* The room's second letter names the broker the connect resolves. */
+static void test_mqtt_room_letter_picks_broker(void)
+{
+    strcpy(netchesszx_mqtt_code, "ND0000");
+    check(strcmp(mqtt_broker_host_ovl(), "test.mosquitto.org") == 0,
+          "room letter D resolves test.mosquitto.org");
+    netchesszx_mqtt_code[1] = 'E';
+    check(strcmp(mqtt_broker_host_ovl(), "broker.emqx.io") == 0,
+          "room letter E resolves broker.emqx.io");
+    netchesszx_mqtt_code[1] = 'C';
+    check(mqtt_broker_host_ovl() == netchesszx_mqtt_host,
+          "room letter C resolves the build's MQTT_HOST");
+    strcpy(netchesszx_mqtt_code, "NC0000");
+}
+
 static void test_mqtt_oversized_discard_above_buffer_capacity(void)
 {
-    static uint8_t payload[225u];
-    static const int16_t polls[] = {
-        SPXN_POLLIN, SPXN_POLLIN, SPXN_POLLIN, SPXN_POLLIN, SPXN_POLLIN
-    };
+    static uint8_t payload[16385u];
+    static const uint16_t lengths[] = { 300u, 16383u };
+    static const int16_t polls[] = { SPXN_POLLIN };
+    uint16_t left;
+    uint8_t i;
 
-    memset(payload, 'X', 223u);
-    payload[223u] = 0xd0u;
-    payload[224u] = 0u;
-    mqtt_reset_session_state();
-    MQTT_STREAM[0u] = 0x30u;
-    MQTT_STREAM[1u] = 0xdfu;
-    MQTT_STREAM[2u] = 0x01u;
-    mqtt_stream_len = 3u;
-    mqtt_stream_active = MQTT_STREAM_ACTIVE;
-    check(mqtt_take_stream_packet() == 0 && mqtt_discard_remaining == 223u,
-          "MQTT oversized packet starts a 223-byte discard");
+    for (i = 0u; i < 2u; ++i) {
+        memset(payload, 'X', lengths[i]);
+        payload[0u] = 0u;
+        payload[1u] = 1u;
+        payload[2u] = 'a';
+        payload[lengths[i]] = 0xd0u;
+        payload[lengths[i] + 1u] = 0u;
+        mqtt_reset_session_state();
+        MQTT_STREAM[0u] = 0x31u;
+        MQTT_STREAM[1u] = (uint8_t)(0x80u | (lengths[i] & 0x7fu));
+        MQTT_STREAM[2u] = (uint8_t)(lengths[i] >> 7);
+        mqtt_stream_len = 3u;
+        mqtt_stream_active = MQTT_STREAM_ACTIVE;
+        check(mqtt_take_stream_packet() == 0 && mqtt_discard_remaining == lengths[i],
+              "MQTT oversized packet tracks a two-byte RemainingLength");
+        close_calls = 0u;
+        set_socket_script(payload, (uint16_t)(lengths[i] + 2u), polls, 1u);
+        left = lengths[i];
+        while (left != 0u) {
+            uint8_t count = left > 64u ? 64u : (uint8_t)left;
 
-    close_calls = 0u;
-    set_socket_script(payload, sizeof(payload), polls, 5u);
-    check(mqtt_drain_uart_budget(64u) == 1u &&
-              mqtt_discard_remaining == 159u,
-          "MQTT oversized discard passes the stream capacity boundary");
-    check(mqtt_drain_uart_budget(64u) == 1u &&
-              mqtt_discard_remaining == 95u,
-          "MQTT oversized discard drains its second chunk");
-    check(mqtt_drain_uart_budget(64u) == 1u &&
-              mqtt_discard_remaining == 31u,
-          "MQTT oversized discard drains its third chunk");
-    check(mqtt_drain_uart_budget(64u) == 1u &&
-              mqtt_discard_remaining == 0u,
-          "MQTT oversized discard reaches the packet boundary");
-    check(mqtt_drain_uart_budget(64u) == 1u && mqtt_stream_len == 2u &&
-              close_calls == 0u,
-          "MQTT oversized discard preserves the following packet");
-    check(mqtt_take_stream_packet() == 2 && MQTT_STREAM[0u] == 0xd0u &&
-              MQTT_STREAM[1u] == 0u,
-          "MQTT oversized discard resumes at the following packet");
+            poll_script_pos = 0u;
+            left = (uint16_t)(left - count);
+            check(mqtt_drain_uart_budget(64u) == 1u &&
+                      mqtt_discard_remaining == left && mqtt_stream_len == 0u,
+                  "MQTT oversized discard preserves bounded stream storage");
+        }
+        poll_script_pos = 0u;
+        check(mqtt_drain_uart_budget(64u) == 1u && mqtt_stream_len == 2u &&
+                  close_calls == 0u, "MQTT oversized discard preserves following packet");
+        check(mqtt_take_stream_packet() == 2 && MQTT_STREAM[0u] == 0xd0u &&
+                  MQTT_STREAM[1u] == 0u, "MQTT oversized discard resumes at PINGRESP");
+    }
 }
 
 static void test_direct_nul_and_send(void)
@@ -1496,7 +1558,13 @@ static void match_reset(const char *name, uint8_t color,
     match_ticks = 0xaau;
     match_socket = 0xaau;
     strcpy(match_saved_name, "STALE");
+    match_saved_name[0] = (char)0xfe; /* TIME_CONFIG init contract. */
     netchesszx_link_match = 1u;
+    netchesszx_match_code_on = 0u;
+    netchesszx_setup_lobby = 0u;
+    netchesszx_match_code[0] = '\0';
+    match_fake_code = 0;
+    picker_code = 0;
     netchesszx_session_role = NETCHESSZX_SESSION_ROLE_HOST;
     strcpy(netchesszx_player_name, name);
     netchesszx_host_color = color;
@@ -1508,9 +1576,9 @@ static void test_match_host_registers(void)
     check(direct_listen_ovl() == 1u && strcmp(match_log, "iicoM") == 0 &&
               connect_calls == 0u && listen_calls == 0u,
           "MATCH host registers without ROM CONNECT or LISTEN");
-    check(match_phase == 1u && match_ticks == 0u && match_socket == 2u &&
+    check(match_phase == MATCH_PHASE_START && match_ticks == 0u && match_socket == 2u &&
               active_link == 0xffu,
-          "MATCH host keeps the socket index and starts in phase 1");
+          "MATCH host keeps the socket index and starts in START");
     check(match_info_id == SPXINFO_STRING_SERIAL &&
               match_info_out == direct_serial_arg + SPXINFO_STRING_SIZE &&
               match_info_cap == SPXINFO_STRING_SIZE &&
@@ -1562,7 +1630,7 @@ static void test_match_host_names(void)
     for (i = 0u; i < (uint8_t)(sizeof(cases) / sizeof(cases[0])); ++i) {
         match_reset(cases[i].name, cases[i].color, start_reply, 1u);
         (void)direct_listen_ovl();
-        check(direct_wait_pc_connect_ovl() == 0u && match_phase == 2u &&
+        check(direct_wait_pc_connect_ovl() == 0u && match_phase == MATCH_PHASE_NAME &&
                   match_send_count == 2u && match_send_socket[1] == 2u &&
                   match_send_command[1] == SPXMATCH_CMD_SET_NAME &&
                   match_send_action[1] == 0u && !match_send_null[1] &&
@@ -1580,18 +1648,29 @@ static void test_match_host_polls_then_connects(void)
 
     match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 4u);
     (void)direct_listen_ovl();
-    check(direct_wait_pc_connect_ovl() == 1u && match_phase == 5u &&
+    check(direct_wait_pc_connect_ovl() == 1u && match_phase == MATCH_PHASE_PAIRED &&
               active_link == 0u,
           "MATCH host continues as the connected host on stage 3");
-    check(match_send_count == 3u &&
+    check(match_send_count == 4u &&
               match_send_command[2] == SPXMATCH_CMD_MATCH &&
               match_send_action[2] == SPXMATCH_POLL && match_send_null[2] &&
               match_send_frame[2] - match_status_frame[1] == 50u &&
               match_status_frame[2] == match_send_frame[2] + 1u,
           "MATCH host polls 50 frames after the name reply, not before");
-    check(strcmp(match_log, "iicoMNM") == 0 && close_calls == 1u &&
+    check(strcmp(match_log, "iicoMNMN") == 0 && close_calls == 1u &&
               poll_calls == 0u && recv_calls == 0u && send_all_calls == 0u,
           "MATCH host never touches the stream before pairing");
+    check(match_send_socket[3] == 2u &&
+              match_send_command[3] == SPXMATCH_CMD_SET_NAME &&
+              strcmp(match_send_text[3], "CARTNAME") == 0 &&
+              match_send_frame[3] == match_status_frame[3],
+          "MATCH host restores the cartridge name as soon as it pairs");
+
+    match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 4u);
+    match_info_result = SPXN_EROM;
+    (void)direct_listen_ovl();
+    check(direct_wait_pc_connect_ovl() == 1u && strcmp(match_log, "icoMNM") == 0,
+          "MATCH host without a saved name sends no SET_NAME on pairing");
     netchesszx_link_match = 0u;
 }
 
@@ -1609,7 +1688,7 @@ static void test_match_host_name_reply_is_not_a_stage(void)
         replies[1] = name_replies[i];
         match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 2u);
         (void)direct_listen_ovl();
-        check(direct_wait_pc_connect_ovl() == 0u && match_phase == 4u &&
+        check(direct_wait_pc_connect_ovl() == 0u && match_phase == MATCH_PHASE_POLL &&
                   active_link == 0xffu && strcmp(match_log, "iicoMNM") == 0,
               i == 0u ? "a SET_NAME reply of 3 does not connect the host"
                       : "a rejected SET_NAME does not re-register the host");
@@ -1621,6 +1700,232 @@ static void test_match_host_name_reply_is_not_a_stage(void)
                         "SET_NAME reply of 3"
                       : "MATCH host polls at the normal pace after a "
                         "rejected SET_NAME");
+    }
+    netchesszx_link_match = 0u;
+}
+
+/* CODE ON: the host asks for a code after SET_NAME, ignores that reply like
+   NAME's (a firmware without command 20 stays public), keeps the first
+   reported code (here the failed CODE reply reads nothing, the next poll
+   does) and ends the wait batch once so STATUS repaints. */
+static void test_match_host_code(void)
+{
+    static const int16_t replies[] = { 0, 0, SPXN_EROM, 1, 1 };
+    static const int16_t replies_off[] = { 0, 0, 1, 1 };
+    uint16_t start;
+
+    match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 5u);
+    netchesszx_match_code_on = 1u;
+    match_fake_code = "7Q2X";
+    (void)direct_listen_ovl();
+    check(strcmp(netchesszx_match_code, "") == 0,
+          "listening clears the previous registration's code");
+    start = wait_calls;
+    check(direct_wait_pc_connect_ovl() == 0u &&
+              (uint16_t)(wait_calls - start) < WAIT_LONG &&
+              match_phase == MATCH_PHASE_PAUSE && active_link == 0xffu,
+          "a new code ends the wait batch early and keeps the lobby");
+    check(strcmp(match_log, "iicoMNCM") == 0 && match_send_count == 4u &&
+              match_send_command[2] == SPXMATCH_CMD_CODE &&
+              match_send_action[2] == SPXMATCH_CODE_ON && match_send_null[2] &&
+              match_send_command[3] == SPXMATCH_CMD_MATCH &&
+              match_send_action[3] == SPXMATCH_POLL,
+          "CODE ON follows SET_NAME and a failed CODE reply still polls");
+    check(strcmp(netchesszx_match_code, "7Q2X") == 0,
+          "the host keeps the code the poll reports");
+    start = wait_calls;
+    check(direct_wait_pc_connect_ovl() == 0u &&
+              (uint16_t)(wait_calls - start) == WAIT_LONG &&
+              strcmp(match_log, "iicoMNCMMM") == 0 &&
+              strcmp(netchesszx_match_code, "7Q2X") == 0,
+          "an unchanged code polls at the normal pace for the whole batch");
+
+    /* A MATCH start clears the controller's code: CODE OFF never sees one. */
+    match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies_off, 4u);
+    (void)direct_listen_ovl();
+    check(direct_wait_pc_connect_ovl() == 0u &&
+              strcmp(match_log, "iicoMNMMM") == 0 &&
+              netchesszx_match_code[0] == '\0',
+          "CODE OFF sends no CODE command and polls without a code");
+    netchesszx_link_match = 0u;
+}
+
+static void test_match_setup_code(void)
+{
+    static const int16_t replies[] = {
+        0, 0, SPXN_EROM, 1, SPXMATCH_BUSY, 1, SPXMATCH_BUSY, 1
+    };
+    uint8_t ticks = 0u;
+    uint8_t sends;
+    uint16_t start;
+    uint16_t polls;
+
+    match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 8u);
+    start = wait_calls;
+    polls = key_polls;
+    netchesszx_match_code_on = 1u;
+    match_fake_code = "7Q2X";
+    check(direct_listen_ovl() == 1u && strcmp(match_log, "iicoM") == 0 &&
+              match_phase == MATCH_PHASE_START,
+          "Setup's CODE ON registers the lobby through the listen entry");
+    sends = (uint8_t)poll_calls;
+    netchesszx_transport = NETCHESSZX_TRANSPORT_DIRECT;
+    spectrum_net_background_drain();
+    check(active_link == 0xffu && (uint8_t)poll_calls == sends,
+          "the per-frame drain never polls the unpaired lobby socket");
+    while (netchesszx_match_code[0] == '\0' && ++ticks < 100u) {
+        spectrum_net_match_setup(1u);
+    }
+    check(ticks < 100u && strcmp(match_log, "iicoMNCM") == 0 &&
+              strcmp(netchesszx_match_code, "7Q2X") == 0 &&
+              match_phase == MATCH_PHASE_PAUSE && wait_calls == start &&
+              key_polls == polls,
+          "one registration step per call, no frame wait and no key poll, "
+          "until the code arrives");
+    sends = match_send_count;
+    start = wait_calls;
+    ticks = 0u;
+    check(spectrum_net_match_setup(0u) && netchesszx_match_code[0] == '\0' &&
+              strcmp(match_log, "iicoMNCM") == 0,
+          "CODE OFF drops the code and leaves a busy mailbox to the next frame");
+    /* JOIN edits the same bytes while the close goes on. */
+    strcpy(netchesszx_match_code, "AB12");
+    check(spectrum_net_match_setup(0u) && strcmp(match_log, "iicoMNCMN") == 0,
+          "the answered reply lets the name go back; the next is busy");
+    check(spectrum_net_match_setup(0u) && strcmp(match_log, "iicoMNCMNX") == 0,
+          "the name reply lets the cancel go out");
+    while (spectrum_net_match_setup(0u) && ++ticks < 255u) {
+    }
+    check(ticks == MATCH_REPLY_FRAMES - 2u &&
+              strcmp(match_log, "iicoMNCMNXc") == 0 &&
+              match_phase == MATCH_PHASE_IDLE && wait_calls == start,
+          "an unanswered cancel closes after 250 polls, none waiting a frame");
+    check(strcmp(netchesszx_match_code, "AB12") == 0,
+          "close steps keep a JOIN code typed after the close started");
+    check(!spectrum_net_match_setup(0u) &&
+              strcmp(match_log, "iicoMNCMNXcc") == 0 &&
+              match_send_count == sends + 2u,
+          "cancelling an idle lobby only closes again");
+    {
+        /* Setup keeps polling after the code: a guest pairs there. */
+        static const int16_t paired[] = { 0, 0, 1, 3 };
+        uint16_t status;
+
+        match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, paired, 4u);
+        netchesszx_match_code_on = 1u;
+        match_fake_code = "7Q2X";
+        ticks = 0u;
+        (void)direct_listen_ovl();
+        while (netchesszx_match_code[0] == '\0' && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        ticks = 0u;
+        while (match_phase == MATCH_PHASE_PAUSE && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        check(ticks == DIRECT_REARM_FRAMES &&
+                  strcmp(match_log, "iicoMNCM") == 0 &&
+                  match_phase == MATCH_PHASE_POLL,
+              "the shown code keeps the lobby polling once a second");
+        {
+            static const uint8_t hello[] = "HELLO 1\n";
+            static const int16_t pollin[] = { SPXN_POLLIN };
+            char line[16];
+
+            set_socket_script(hello, sizeof(hello) - 1u, pollin, 1u);
+            check(spectrum_net_match_setup(1u) &&
+                      match_phase == MATCH_PHASE_PAIRED &&
+                      active_link == 0xffu,
+                  "a guest pairing in Setup stays guarded until START");
+            spectrum_net_background_drain();
+            check(poll_calls == 0u && recv_calls == 0u,
+                  "Setup idle drain does not consume the paired guest HELLO");
+            status = match_status_calls;
+            sends = match_send_count;
+            check(spectrum_net_match_setup(1u) && spectrum_net_match_setup(1u) &&
+                      match_status_calls == status && match_send_count == sends &&
+                      spectrum_net_wait_pc_connect() == 1u &&
+                      active_link == 0u && wait_calls == start &&
+                      direct_read_net(line, sizeof(line)) == 0 &&
+                      strcmp(line, "HELLO 1") == 0,
+                  "START activates the paired stream without losing HELLO");
+        }
+        check(!spectrum_net_match_setup(0u) &&
+                  strcmp(match_log, "iicoMNCMNc") == 0 &&
+                  match_phase == MATCH_PHASE_IDLE && active_link == 0xffu,
+              "cancelling a paired lobby from Setup closes and resets active_link");
+    }
+    {
+        /* The picker lists only marked names: Setup's lobby holds the code
+           without one, and START marks it and keeps the code. */
+        static const int16_t quiet[] = { 0, 0, 1, 1, 1, 1, 1 };
+
+        match_reset("IGNACIO", NETCHESSZX_COLOR_BLACK, quiet, 7u);
+        netchesszx_match_code_on = 1u;
+        netchesszx_setup_lobby = NETCHESSZX_SETUP_LOBBY_QUIET;
+        match_fake_code = "7Q2X";
+        ticks = 0u;
+        (void)direct_listen_ovl();
+        while (netchesszx_match_code[0] == '\0' && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        check(strcmp(match_log, "iicoMNC") == 0 &&
+                  strcmp(match_send_text[1], "IGNACIO") == 0 &&
+                  strcmp(netchesszx_match_code, "7Q2X") == 0,
+              "Setup's lobby shows the code under a name no picker lists");
+        ticks = 0u;
+        while (match_phase != MATCH_PHASE_POLL && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        (void)spectrum_net_match_setup(1u);
+        check(netchesszx_setup_lobby == NETCHESSZX_SETUP_LOBBY_QUIET &&
+                  strcmp(match_log, "iicoMNCM") == 0 &&
+                  match_phase == MATCH_PHASE_PAUSE,
+              "polling in Setup never names it again");
+        netchesszx_setup_lobby = NETCHESSZX_SETUP_LOBBY_ANNOUNCE;
+        match_fake_code = "9999";
+        ticks = 0u;
+        while (match_phase != MATCH_PHASE_POLL && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        check(netchesszx_setup_lobby == NETCHESSZX_SETUP_LOBBY_ANNOUNCE &&
+                  strcmp(match_log, "iicoMNCMM") == 0,
+              "START waits for an answered poll");
+        spectrum_net_match_setup(1u);
+        check(netchesszx_setup_lobby == 0u &&
+                  strcmp(match_log, "iicoMNCMMN") == 0 &&
+                  strcmp(match_send_text[5], "IGNACIO (B)") == 0,
+              "START adds the mark");
+        spectrum_net_match_setup(1u);
+        spectrum_net_match_setup(1u);
+        check(strcmp(match_log, "iicoMNCMMNC") == 0 &&
+                  match_send_command[6] == SPXMATCH_CMD_CODE &&
+                  match_send_action[6] == 1u &&
+                  strcmp(netchesszx_match_code, "7Q2X") == 0 &&
+                  match_phase == MATCH_PHASE_PAUSE,
+              "CODE goes again for the refresh, and the shown code stays");
+    }
+    {
+        /* A failed registration in Setup comes back quiet. */
+        static const int16_t failed[] = { 0, 0, 1, SPXMATCH_STAGE_ERROR, 1, 0 };
+
+        match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, failed, 6u);
+        netchesszx_match_code_on = 1u;
+        netchesszx_setup_lobby = NETCHESSZX_SETUP_LOBBY_QUIET;
+        match_fake_code = "7Q2X";
+        ticks = 0u;
+        (void)direct_listen_ovl();
+        while (netchesszx_match_code[0] == '\0' && ++ticks < 100u) {
+            spectrum_net_match_setup(1u);
+        }
+        ticks = 0u;
+        while (match_send_count < 7u && ++ticks < 200u) {
+            spectrum_net_match_setup(1u);
+        }
+        check(match_send_count == 7u &&
+                  match_send_command[6] == SPXMATCH_CMD_SET_NAME &&
+                  strcmp(match_send_text[6], "IGNACIO") == 0,
+              "a registration repeated in Setup stays out of the picker");
     }
     netchesszx_link_match = 0u;
 }
@@ -1642,15 +1947,17 @@ static void test_match_host_reregisters(void)
         match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 4u);
         (void)direct_listen_ovl();
         close_calls = 0u;
-        sprintf(label, "MATCH host cancels, closes and re-registers %s",
-                labels[i]);
+        strcpy(netchesszx_match_code, "7Q2X");
+        sprintf(label, "MATCH host cancels, closes, forgets the code and "
+                "re-registers %s", labels[i]);
         check(direct_wait_pc_connect_ovl() == SPECTRUM_LINK_FAILED &&
                   match_phase == 0u && close_calls == 1u &&
+                  netchesszx_match_code[0] == '\0' &&
                   strcmp(match_log, "iicoMNMXc") == 0,
               label);
         sprintf(label, "MATCH host registers again on the next wait %s",
                 labels[i]);
-        check(direct_wait_pc_connect_ovl() == 0u && match_phase == 1u &&
+        check(direct_wait_pc_connect_ovl() == 0u && match_phase == MATCH_PHASE_START &&
                   close_calls == 2u &&
                   strcmp(match_log, "iicoMNMXccoM") == 0,
               label);
@@ -1677,8 +1984,7 @@ static void test_match_host_reregisters(void)
     netchesszx_link_match = 0u;
 }
 
-/* Controller rule: a paired match is left through MATCH before the next
-   registration closes and reopens the socket. */
+/* The next registration closes the paired socket and keeps the saved name. */
 static void test_match_host_closes_after_pair(void)
 {
     static const int16_t replies[] = {
@@ -1687,23 +1993,85 @@ static void test_match_host_closes_after_pair(void)
 
     match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 5u);
     (void)direct_listen_ovl();
-    check(direct_wait_pc_connect_ovl() == 1u && match_phase == 5u,
+    check(direct_wait_pc_connect_ovl() == 1u && match_phase == MATCH_PHASE_PAIRED,
           "MATCH host marks a paired session");
     match_log_len = 0u;
     match_log[0] = '\0';
     match_send_count = 0u;
     match_open_result = 1;
-    check(direct_listen_ovl() == 1u && strcmp(match_log, "ciicoM") == 0,
+    check(direct_listen_ovl() == 1u && strcmp(match_log, "coM") == 0,
           "the next MATCH listen closes before it registers again");
     check(match_send_count == 1u && match_send_socket[0] == 1u &&
               match_send_command[0] == SPXMATCH_CMD_MATCH &&
-              match_send_action[0] == SPXMATCH_POLL && match_phase == 1u,
+              match_send_action[0] == SPXMATCH_POLL && match_phase == MATCH_PHASE_START,
           "MATCH closes the paired socket, then starts anew without LEAVE");
 
     match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, 0, 0u);
     match_phase = 0u;
     check(direct_listen_ovl() == 1u && strcmp(match_log, "iicoM") == 0,
           "a MATCH listen in phase IDLE sends no leave");
+    netchesszx_link_match = 0u;
+}
+
+static void test_match_host_relisten_restores_original_name(void)
+{
+    static const int16_t replies[] = {
+        0, 1, SPXMATCH_STAGE_CONNECTED, 0, 0, SPXMATCH_STAGE_CANCELLED
+    };
+    static const struct {
+        const char *name;
+        const char *original;
+        const char *restored;
+    } cases[] = {
+        { "", "0123456789ABCDEF", "" },
+        { "PLAYER", "CARTRIDGE", "CARTRIDGE" },
+        { "PLAYER", 0, 0 }
+    };
+    uint8_t i;
+    uint8_t closed;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        for (closed = 0u; closed != 3u; ++closed) {
+            match_reset(cases[i].name, NETCHESSZX_COLOR_WHITE, replies, 6u);
+            match_info_name = cases[i].original;
+            if (!cases[i].original) match_info_result = SPXN_EROM;
+            check(spectrum_net_listen() == 1u &&
+                      direct_wait_pc_connect_ovl() == 1u,
+                  "MATCH name regression reaches a paired game");
+            /* Firmware now exposes the name published by Shatranj. */
+            match_info_name = cases[i].name[0] ? "PLAYER (W)" : "HOST (W)";
+            match_info_result = SPXN_OK;
+            if (closed) spectrum_net_close_direct(0u);
+            match_send_count = 0u;
+            if (closed == 2u) {
+                match_open_result = SPXN_EROM;
+                check(spectrum_net_listen() == 0u,
+                      "MATCH name regression retries a failed lobby open");
+                match_open_result = 2;
+            }
+            check(spectrum_net_listen() == 1u,
+                  "MATCH name regression reopens the host lobby");
+            key_cancel_at = key_polls + 1u;
+            check(direct_wait_pc_connect_ovl() == SPECTRUM_LINK_CANCELLED,
+                  "MATCH name regression cancels the second lobby");
+            if (cases[i].restored) {
+                check(match_send_count == 3u &&
+                          match_send_command[1] == SPXMATCH_CMD_SET_NAME &&
+                          strcmp(match_send_text[1], cases[i].restored) == 0,
+                      "MATCH second-lobby cancel restores the original name");
+            } else {
+                check(match_send_count == 2u &&
+                          match_send_command[1] == SPXMATCH_CMD_MATCH &&
+                          match_send_action[1] == SPXMATCH_CANCEL,
+                      "MATCH second-lobby cancel preserves an unknown name");
+            }
+            match_saved_name[0] = (char)0xfe; /* Re-enter Setup. */
+            match_info_name = "NEWCARTRIDGE";
+            check(spectrum_net_listen() == 1u &&
+                      strcmp(match_saved_name, "NEWCARTRIDGE") == 0,
+                  "a new Setup captures the cartridge name again");
+        }
+    }
     netchesszx_link_match = 0u;
 }
 
@@ -1764,7 +2132,7 @@ static void test_match_host_cancel_no_saved_name(void)
 
     match_reset("IGNACIO", NETCHESSZX_COLOR_WHITE, replies, 2u);
     match_info_result = SPXN_EROM;
-    check(direct_listen_ovl() == 1u && match_phase == 1u,
+    check(direct_listen_ovl() == 1u && match_phase == MATCH_PHASE_START,
           "MATCH host still hosts without operation 21");
     key_cancel_at = 1u;
     check(direct_wait_pc_connect_ovl() == SPECTRUM_LINK_CANCELLED &&
@@ -1947,7 +2315,7 @@ static void test_match_guest_no_strings(void)
     match_guest_reset("SERIAL-A", "SERIAL-B");
     match_info_result = SPXN_EROM;
     match_info_only_id = SPXINFO_STRING_MATCH_INITIATOR;
-    check(direct_connect_ovl(connect_ctx) == 1u && strcmp(match_log, "ii") == 0 &&
+    check(direct_connect_ovl(connect_ctx) == 1u && strcmp(match_log, "i") == 0 &&
               close_calls == 0u,
           "MATCH guest skips the check without an initiator");
     netchesszx_link_match = 0u;
@@ -2188,13 +2556,18 @@ static void test_match_picker(void)
         picker_move_count = 0;
         picker_raced = picker_suppressed_key = 0;
         picker_connecting = picker_notifications = picker_notice_clears = 0;
-        if (mode == 2 || mode == 6 || mode == 9 || mode == 15 || mode == 16)
+        picker_error = 0;
+        /* The picker opens the lobby like a host; the typed code survives. */
+        strcpy(netchesszx_match_code, "7Q2X");
+        if (mode == 2 || mode == 6 || mode == 15 || mode == 16)
             expected = 0;
         else if (mode == 12 || mode == 17 || mode == 18)
             expected = SPECTRUM_LINK_NOT_HOST;
         else if (mode >= 7 && mode <= 11)
             expected = 1;
         check(test_pick_and_join() == expected, "picker joins selected host or cancels cleanly");
+        check(strcmp(netchesszx_match_code, "7Q2X") == 0,
+              "the picker keeps the guest's typed code");
         check(picker_frames == 1, "picker frame is painted only once");
         if (mode == 19) {
             check(picker_move_frame == 5 && picker_move_count == 1 && picker_cursor[1] &&
@@ -2206,8 +2579,8 @@ static void test_match_picker(void)
             if (mode == 15)
                 check(wait_calls == 300, "asynchronous poll timeout stays bounded at 250 frames");
             if (mode == 18)
-                check(picker_connecting && wait_calls == 55,
-                      "activation shows CONNECTING before draining an outstanding poll");
+                check(!picker_connecting && wait_calls == 55,
+                      "activation drains an outstanding poll first; its pairing sends no CONNECT");
         } else if (mode >= 13) {
             unsigned key_frame = mode == 13 ? 3 : 52;
             printf("picker latency mode %u: key=%u cursor=%u delta=%u frames\n",
@@ -2225,11 +2598,11 @@ static void test_match_picker(void)
                   "last host is visible and initial selection is first host");
         } else if (mode == 2) {
             check(picker_connects == 1 && picker_clears == 3 && picker_rows == 4,
-                  "sparse peers and removal repaint only changed lists; stale CONNECT exits");
+                  "sparse peers and removal repaint only changed lists; a refused public host exits");
             check(picker_text[1][0] == 0 && picker_cursor[0],
                   "shrinking lists erase old rows");
-            check(match_phase == MATCH_PHASE_IDLE,
-                  "stale CONNECT closes the lobby instead of silently retrying");
+            check(match_phase == MATCH_PHASE_IDLE && picker_error == 0,
+                  "a refused public host closes the lobby for CONNECTION FAILED, without WRONG CODE");
         } else if (mode == 3) {
             check(picker_clears == 1 && picker_rows == 1 && picker_connects == 0 &&
                       strcmp(picker_text[0], "NO HOSTS AVAILABLE") == 0,
@@ -2249,16 +2622,20 @@ static void test_match_picker(void)
             check(picker_suppressed_key == (mode == 10 ? 13 : 32),
                   "queued activation suppresses its own key");
         } else if (mode >= 7) {
-            check(picker_connects == 1 && picker_cursor[0] &&
+            check(picker_connects == (mode == 9 ? 2 : 1) && picker_cursor[0] &&
                       picker_clears == (mode == 8 ? 3 : 2),
                   "empty-to-populated list selects first host and joins on activation");
             check(picker_suppressed_key == (mode == 8 ? 32 : 13),
                   "ENTER and SPACE suppress their own held key");
-            check(picker_connecting && wait_calls == (mode == 8 ? 115 : (mode == 9 ? 60 : 65)),
+            check(picker_connecting && wait_calls == (mode == 8 ? 115 : (mode == 9 ? 75 : 65)),
                   "persistent CONNECTING covers the controller wait");
             if (mode == 9)
-                check(match_phase == MATCH_PHASE_IDLE,
-                      "rejected CONNECT closes even without a new revision");
+                check(match_phase == MATCH_PHASE_PAIRED && picker_error &&
+                          strcmp(picker_error, NETCHESSZX_UI_ERROR_WRONG_CODE) == 0,
+                      "a protected host's refusal shows WRONG CODE in the same list; "
+                      "a fresh activation joins");
+            else
+                check(picker_error == 0, "an accepted CONNECT shows no error");
         } else {
             check(picker_clears == 0 && picker_connects == 0 && close_calls == 3 &&
                       match_phase == MATCH_PHASE_IDLE,
@@ -2272,7 +2649,13 @@ static void test_match_picker(void)
     match_snapshot.requires_code = 1;
     {
         char line[29];
+        netchesszx_match_code[0] = '\0';
         check(!match_picker_label(line, MATCH_SNAPSHOT), "protected peers are not public Shatranj hosts");
+        strcpy(netchesszx_match_code, "7Q2X");
+        check(match_picker_label(line, MATCH_SNAPSHOT) &&
+                  strcmp(line + 1, "HOST                 *WHITE") == 0,
+              "a typed code lists protected hosts with a marker");
+        netchesszx_match_code[0] = '\0';
         match_snapshot.requires_code = 0;
         strcpy(match_snapshot.name, "HOST (W) tail");
         check(!match_picker_label(line, MATCH_SNAPSHOT), "host suffix must be exact");
@@ -2288,60 +2671,60 @@ static void test_match_picker(void)
     netchesszx_link_match = 0;
 }
 
+/* The join starts after the picker's CONNECT answered 2 or 3: each script
+   begins with that reply, which the join rereads from the mailbox. */
 static void test_match_join_outcomes(void)
 {
     static const int16_t ready[] = { 0, 0 };
+    static const int16_t paired[] = { 3 };
     static const int16_t connecting[] = { 2, SPXMATCH_BUSY, 2, 3 };
     static const int16_t failed_pair[] = { 2, 5 };
     static const int16_t stalled_pair[] = { 2, SPXMATCH_BUSY };
-    static const int16_t terminal[] = { 1, 4, 5, SPXN_EROM, SPXMATCH_BUSY };
+    static const int16_t aborted_pair[] = { 2, 1 };
+    static const struct {
+        const int16_t *replies;
+        uint8_t count, cancel, expected;
+    } cases[] = {
+        { paired, 1, 0, 1 },
+        { connecting, 4, 0, 1 },
+        { connecting, 4, 1, SPECTRUM_LINK_CANCELLED },
+        { failed_pair, 2, 0, SPECTRUM_LINK_FAILED },
+        { stalled_pair, 2, 0, 0 },
+        { aborted_pair, 2, 0, 0 },
+    };
     uint8_t i;
 
-    for (i = 0; i < 11; ++i) {
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         uint16_t frames = picker_frames, clears = picker_clears;
+        uint8_t connects;
         match_reset("GUEST", NETCHESSZX_COLOR_WHITE, ready, 2);
         netchesszx_session_role = NETCHESSZX_SESSION_ROLE_JOIN;
+        strcpy(netchesszx_match_code, "7Q2X");
         match_info_initiator = match_info_serial;
         picker_mode = 0;
         spectrum_input_pending_event = 0;
         join_reply_index = 0;
-        join_replies = i == 0 || i >= 6 ? connecting : terminal + i - 1;
-        join_reply_count = i == 0 || i >= 6 ? 4 : 1;
-        join_cancel_frame = i == 6 || i == 7 ? 1 : 0;
-        if (i == 7) {
-            join_replies = terminal + 4;
-            join_reply_count = 1;
-        }
-        join_select_result = i == 8 ? SPXN_EROM : SPXN_OK;
-        if (i == 9) {
-            join_replies = failed_pair;
-            join_reply_count = 2;
-        }
-        if (i == 10) {
-            join_replies = stalled_pair;
-            join_reply_count = 2;
-        }
+        join_replies = cases[i].replies;
+        join_reply_count = cases[i].count;
+        join_cancel_frame = cases[i].cancel;
         match_saved_name[0] = MATCH_NAME_KEEP;
-        MATCH_PICK_PENDING = 0;
-        MATCH_PICK_SLOT = 7;
-        MATCH_PICK_REV_LO = (char)0xcd;
-        MATCH_PICK_REV_HI = (char)0xab;
-        check(spectrum_net_join_host() ==
-                  (i == 0 ? 1 : (i == 9 ? SPECTRUM_LINK_FAILED :
-                   (i == 6 || i == 7 ? SPECTRUM_LINK_CANCELLED : 0))),
-              "join handles success, rejection, controller error, timeout and BREAK");
-        check(picker_index == 7 && picker_revision == 0xabcd,
-              "join uses the selected slot and full 16-bit revision");
+        match_ticks = 0u;
+        connects = select_connects;
+        check(spectrum_net_join_host() == cases[i].expected,
+              "join handles pairing, controller error, timeout, drop and BREAK");
+        check(select_connects == connects && strcmp(netchesszx_match_code, "7Q2X") == 0,
+              "join sends no CONNECT and preserves the typed code");
         check(picker_frames == frames && picker_clears == clears,
               "join never repaints the picker over the game panels");
-        check(i == 0 ? match_phase == MATCH_PHASE_PAIRED :
+        check(cases[i].expected == 1 ? match_phase == MATCH_PHASE_PAIRED :
                        match_phase == MATCH_PHASE_IDLE && close_calls == 1,
               "failed or cancelled join closes once; success preserves the stream");
-        if (i == 5)
-            check(wait_calls == MATCH_REPLY_FRAMES, "busy join has a bounded timeout");
-        if (i == 10)
+        if (cases[i].replies == stalled_pair)
             check(wait_calls == WAIT_LONG + MATCH_REPLY_FRAMES - 1u,
                   "a stalled pairing exhausts one wait budget and closes");
+        if (cases[i].replies == aborted_pair)
+            check(wait_calls < WAIT_LONG,
+                  "a CONNECTING join that drops back to LOBBY exits without waiting 300 frames");
         check(spectrum_overlay_context[SPECTRUM_OVL_CTX_DIRECT_UNMARK] == 0,
               "join clears its overlay action before ordinary DIRECT use");
     }
@@ -2355,6 +2738,7 @@ static void test_match_join_outcomes(void)
 int main(void)
 {
     test_preflight_status();
+    test_mqtt_room_letter_picks_broker();
     test_mqtt_oversized_discard_above_buffer_capacity();
     test_direct_drain_and_accept();
     test_direct_match_guest_connects();
@@ -2378,8 +2762,11 @@ int main(void)
     test_match_host_names();
     test_match_host_polls_then_connects();
     test_match_host_name_reply_is_not_a_stage();
+    test_match_host_code();
+    test_match_setup_code();
     test_match_host_reregisters();
     test_match_host_closes_after_pair();
+    test_match_host_relisten_restores_original_name();
     test_match_host_cancel_busy();
     test_match_host_cancel_timeout();
     test_match_host_cancel_no_saved_name();

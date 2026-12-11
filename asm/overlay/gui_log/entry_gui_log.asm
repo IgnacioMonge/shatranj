@@ -14,35 +14,41 @@ PUBLIC _gui_log_parse_ply
 PUBLIC _clear_move_line
 PUBLIC _scroll_move_lines
 PUBLIC _move_line_at
+IFDEF NETCHESSZX_NEXT
+EXTERN _spectrum_render_chat_at
+ELSE
+PUBLIC _spectrum_render_move_at
+ENDIF
 
 EXTERN _gui_log_add_move_ovl
 EXTERN _gui_log_remove_last_move_ovl
 EXTERN _chat_line_count
-EXTERN _spectrum_render_chat_at
 EXTERN _spectrum_gui_notify
 EXTERN _spectrum_gui_notify_persistent
-EXTERN _spectrum_gui_notify_success
-IFDEF NETCHESSZX_SPECTRANEXT
+EXTERN _notify_internal
 EXTERN _gui_log_animate_board_ovl
 EXTERN _gui_log_morph_board_ovl
 EXTERN _gui_log_restore_side_panels_ovl
+IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _gui_log_apply_move_ovl
 ENDIF
 IFDEF NETCHESSZX_NEXT_BANKING
 EXTERN _spectrum_render_chat_scroll
 ENDIF
+EXTERN _spectrum_audio_cue
+EXTERN _netchesszx_local_color
+audio_cue_offer EQU 4        ; AUDIO_CUE_OFFER
+audio_cue_chat EQU 5         ; AUDIO_CUE_CHAT
 
 chat_clock_line_src EQU 0x5e92
 chat_rows EQU 9              ; NETCHESSZX_CHAT_ROWS
 chat_slot EQU 28             ; NETCHESSZX_CHAT_SLOT_SIZE
 ; lowram_map.h asserts the chat log ends where the clock text starts.
 chat_lines EQU chat_clock_line_src - chat_rows * chat_slot
-IFDEF NETCHESSZX_NEXT_BANKING
-gui_log_msg_scratch EQU 0x3c78
-ELSE
-gui_log_msg_scratch EQU 0x672b
-ENDIF
-gui_log_msg_count EQU 51     ; SPECTRUM_GUI_MSG_COUNT
+move_lines EQU chat_lines - 7 * 32
+INCLUDE "asm/app/overlay_layout.inc"
+gui_log_msg_scratch EQU OVL_SCRATCH
+gui_log_msg_count EQU 65     ; SPECTRUM_GUI_MSG_COUNT
 
     DEFB 8
     DW _gui_log_add_move_ovl_entry
@@ -56,45 +62,32 @@ gui_log_msg_count EQU 51     ; SPECTRUM_GUI_MSG_COUNT
 
 DEFC _gui_log_add_move_ovl_entry = _gui_log_add_move_ovl
 
-DEFC _gui_log_add_chat_ovl_entry = _gui_log_add_chat_ovl
-
 DEFC _gui_log_notify_msg_ovl_entry = _gui_log_notify_msg_ovl
 
 DEFC _gui_log_remove_last_move_ovl_entry = _gui_log_remove_last_move_ovl
 
-_gui_log_animate_board_ovl_entry:
+DEFC _gui_log_animate_board_ovl_entry = _gui_log_animate_board_ovl
+DEFC _gui_log_morph_board_ovl_entry = _gui_log_morph_board_ovl
+DEFC _gui_log_restore_side_panels_ovl_entry = _gui_log_restore_side_panels_ovl
 IFDEF NETCHESSZX_SPECTRANEXT
-    jp _gui_log_animate_board_ovl
-ELSE
-    ld hl, 1
-    ret
-ENDIF
-
-_gui_log_morph_board_ovl_entry:
-IFDEF NETCHESSZX_SPECTRANEXT
-    jp _gui_log_morph_board_ovl
-ELSE
-    ld hl, 1
-    ret
-ENDIF
-
-_gui_log_restore_side_panels_ovl_entry:
-IFDEF NETCHESSZX_SPECTRANEXT
-    jp _gui_log_restore_side_panels_ovl
-ELSE
-    ld hl, 1
-    ret
-ENDIF
-
 _gui_log_apply_move_ovl_entry:
-IFDEF NETCHESSZX_SPECTRANEXT
     jp _gui_log_apply_move_ovl
 ELSE
+_gui_log_apply_move_ovl_entry:
     ld hl, 1
     ret
 ENDIF
 
 _gui_log_notify_msg_ovl:
+    ; The peer's Y/N requests ring OFFER, each time the prompt is shown.
+    ld a, (hl)
+    push hl
+    ld hl, gui_log_offer_ids
+    ld bc, gui_log_offer_ids_end - gui_log_offer_ids
+    cpir
+    ld l, audio_cue_offer
+    call z, _spectrum_audio_cue
+    pop hl
     ld a, (hl)
     cp gui_log_msg_count
     jr nc, gui_log_notify_bad_id
@@ -172,13 +165,29 @@ gui_log_notify_wait:
     call _spectrum_gui_notify_persistent
     jr gui_log_notify_done
 gui_log_notify_success:
-    call _spectrum_gui_notify_success
+    ; notify_internal(text, 0, 1, 250)
+    ld a, 250
+    push af
+    inc sp
+    ld de, 0x0100
+    push de
+    push hl
+    call _notify_internal
+    pop hl
+    pop de
+    inc sp
 gui_log_notify_done:
     ld l, 1
     ret
 gui_log_notify_bad_id:
     ld l, 0
     ret
+
+; SPECTRUM_GUI_MSG_* ids of the peer's requests and the resume offer.
+gui_log_offer_ids:
+    DEFB 10, 11, 17, 22, 32, 47
+gui_log_offer_ids_end:
+DEFC _gui_log_add_chat_ovl_entry = _gui_log_add_chat_ovl
 
 ; Word-wraps ctx text into chat rows: row 0 holds who, the clock and text
 ; from column 7, later rows text from column 1; text stops before column 25
@@ -195,6 +204,21 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ei
 ENDIF
 ENDIF
+    ; A chat line from the peer (who is its plain side letter; events carry
+    ; bit 7, local lines our letter, notes 'C') rings CHAT first.
+    ld a, (_netchesszx_local_color)
+    or a
+    ld a, 'B'
+    jr z, gui_log_chat_peer
+    ld a, 'W'
+gui_log_chat_peer:
+    cp (hl)
+    jr nz, gui_log_chat_add
+    push hl
+    ld l, audio_cue_chat
+    call _spectrum_audio_cue
+    pop hl
+gui_log_chat_add:
     ld c, (hl)              ; who
     inc hl
     ld e, (hl)
@@ -382,9 +406,9 @@ _gui_log_parse_ply:
 glpp_loop:
     ld a, (bc)
     sub '0'
-    jr c, glpp_done
+    ret c
     cp 10
-    jr nc, glpp_done
+    ret nc
     inc bc
     add hl, hl
     ld d, h
@@ -396,8 +420,6 @@ glpp_loop:
     ld d, 0
     add hl, de
     jr glpp_loop
-glpp_done:
-    ret
 
 _clear_move_line:
     ld a, ' '
@@ -418,33 +440,30 @@ _scroll_move_lines:
     ret
 
 _move_line_at:
-    ld a, 32
-    ld hl, 4
-    add hl, sp
-    ld b, (hl)
-    ld hl, 2
-    add hl, sp
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    ex de, hl
-    ld e, a
-    ld d, 0
-line_at_loop:
-    ld a, b
-    or a
-    ret z
+    ld h, 0
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    ld de, move_lines
     add hl, de
-    djnz line_at_loop
     ret
 
-IFNDEF NETCHESSZX_NEXT_BANKING
 INCLUDE "ui_layout.inc"
+EXTERN tmp_scan
+IFNDEF NETCHESSZX_NEXT_BANKING
 EXTERN compute_pixel_base
 EXTERN pixel_down_hl
-EXTERN tmp_scan
 EXTERN piece_scan
 INCLUDE "asm/ula/log_scroll.inc"
+ENDIF
+IFNDEF NETCHESSZX_NEXT
+EXTERN move_ptr
+EXTERN render_skip_clear
+EXTERN clear_right_pixel_band_abs
+EXTERN render_current_log_line
+INCLUDE "asm/overlay/gui_log/log_at.inc"
 ENDIF
 
 gui_log_msg_blob:
@@ -477,7 +496,7 @@ gui_log_msg_blob:
     DEFB "No", 0x9e, 0x96, "to tak", 0x96, "back", 0
     DEFB 0x89, "s", 0x9f, 0x8a, 0
     DEFB 0x89, "lo", 0x9d, 0x8a, 0
-    DEFB "S", 0x9f, 0x96, "f", 0x91, 0x8a, 0
+    DEFB "Writ", 0x96, "f", 0x91, 0x8a, 0
     DEFB 0x94, 0x87, "f", 0x91, 0x8a, 0
     DEFB 0x94, 0x87, "un", 0x9f, 0x91, "able", 0
     DEFB 0x8c, 0x98, "NTS LOAD Y/N", 0
@@ -499,6 +518,20 @@ gui_log_msg_blob:
     DEFB 0x8d, "FF", 0
     DEFB 0x8d, "N", 0
     DEFB 0x84, 0x98, "ITING ", 0x8c, 0
+    DEFB "A", 0x9c, "WS=MOVE ENTER/SPC=CHANGE", 0
+    DEFB "Set lo", 0x87, "f", 0x91, 0x8a, 0
+    DEFB "FILE I/O FAILED", 0
+    DEFB "Recovery f", 0x91, 0x8a, 0
+    DEFB "NEWER SAVE VERSION", 0
+    DEFB "NOTE LIMIT", 0
+    DEFB "NOTE SAVED", 0
+    DEFB "NOTE NOT SAVED", 0
+    DEFB "Typ", 0x96, "move/cmd/chat", 0
+    DEFB 0x85, "host", 0
+    DEFB "WAITING ", 0x8e, "SIGN ACK", 0
+    DEFB "S", 0x8f, " f", 0x91, 0x8a, 0
+    DEFB "SOUND OFF", 0
+    DEFB "Save note", 0x81, 0
 
 gui_log_msg_dictionary:
     DEFB "pponen", 't' | 0x80

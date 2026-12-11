@@ -37,6 +37,9 @@ PUBLIC tmp_row
 PUBLIC tmp_col
 PUBLIC tmp_char
 PUBLIC tmp_scan
+; The font lives in the slot-1 asset area, mapped while overlays run.
+PUBLIC font_packed
+PUBLIC font_lut
 PUBLIC draw_char64_pixels_at_tmp
 PUBLIC _spectrum_render_moves
 PUBLIC _spectrum_render_move_at
@@ -147,23 +150,17 @@ white_turn_msg EQU NETCHESSZX_ASSET_BASE + 625
 black_turn_msg EQU NETCHESSZX_ASSET_BASE + 639
 white_check_msg EQU NETCHESSZX_ASSET_BASE + 653
 black_check_msg EQU NETCHESSZX_ASSET_BASE + 665
-menu_cursor_masks EQU NETCHESSZX_ASSET_BASE + 677
-tab_label_file EQU NETCHESSZX_ASSET_BASE + 701
-tab_label_link EQU NETCHESSZX_ASSET_BASE + 706
-tab_label_game EQU NETCHESSZX_ASSET_BASE + 712
-tab_label_flip EQU NETCHESSZX_ASSET_BASE + 718
-tab_label_theme EQU NETCHESSZX_ASSET_BASE + 723
-tab_label_about EQU NETCHESSZX_ASSET_BASE + 729
-moves_white_msg EQU NETCHESSZX_ASSET_BASE + 735
-moves_black_msg EQU NETCHESSZX_ASSET_BASE + 741
-banner_info_top_msg EQU NETCHESSZX_ASSET_BASE + 747
-board_theme_mark_inks EQU NETCHESSZX_ASSET_BASE + 781
-board_theme_light_attrs EQU NETCHESSZX_ASSET_BASE + 786
-board_theme_dark_attrs EQU NETCHESSZX_ASSET_BASE + 791
-version_banner_msg EQU NETCHESSZX_ASSET_BASE + 796
-taboption_labels EQU NETCHESSZX_ASSET_BASE + 812
-taboption_transitions EQU NETCHESSZX_ASSET_BASE + 867
-taboption_actions EQU NETCHESSZX_ASSET_BASE + 878
+dat_spare_low EQU NETCHESSZX_ASSET_BASE + 677
+taboption_game_labels EQU NETCHESSZX_ASSET_BASE + 685
+moves_white_msg EQU NETCHESSZX_ASSET_BASE + 720
+moves_black_msg EQU NETCHESSZX_ASSET_BASE + 726
+banner_info_top_msg EQU NETCHESSZX_ASSET_BASE + 732
+board_theme_mark_inks EQU NETCHESSZX_ASSET_BASE + 766
+board_theme_light_attrs EQU NETCHESSZX_ASSET_BASE + 771
+board_theme_dark_attrs EQU NETCHESSZX_ASSET_BASE + 776
+version_banner_msg EQU NETCHESSZX_ASSET_BASE + 781
+taboption_game_sub_labels EQU NETCHESSZX_ASSET_BASE + 797
+dat_spare_high EQU NETCHESSZX_ASSET_BASE + 867
 piece_sprites_16x16 EQU NETCHESSZX_ASSET_BASE + 889
 
 INCLUDE "ui_layout.inc"
@@ -193,8 +190,8 @@ NETCHESSZX_MOVE_LINES_BASE EQU 0x5cb6
 NETCHESSZX_CHAT_LINES_BASE EQU 0x5d96
 
 IFDEF NETCHESSZX_NEXT_EXTENSION
+EXTERN next3d_mode, next3d_cache, next3d_cache_dirty
 EXTERN board_ptr
-EXTERN status_ptr
 EXTERN notice_ptr
 EXTERN text_ptr
 EXTERN move_ptr
@@ -204,13 +201,12 @@ EXTERN piece_row
 EXTERN piece_col
 EXTERN piece_char
 EXTERN piece_scan
-EXTERN scaled_row
-EXTERN scaled_col
 EXTERN conn_attr
 EXTERN sprite_ptr
 EXTERN mark_mode
 INCLUDE "asm/platform/input_state_extern.inc"
 EXTERN render_skip_clear
+EXTERN ikkle_tall
 EXTERN tmp_attr
 EXTERN tmp_char
 EXTERN tmp_col
@@ -220,13 +216,13 @@ EXTERN piece_slot_squares
 EXTERN marker_slot_squares
 EXTERN marker_slot_flags
 EXTERN compute_square_bc
-EXTERN draw_icon_sprite_at_tmp
 EXTERN square_parity
+EXTERN taboption_find_tab
+EXTERN taboption_menu_ptr
 ELSE
 SECTION bss_user
 
 board_ptr:    DEFS 2
-status_ptr:   DEFS 2
 notice_ptr:   DEFS 2
 text_ptr:     DEFS 2
 move_ptr:     DEFS 2
@@ -243,13 +239,12 @@ piece_row:    DEFS 1
 piece_col:    DEFS 1
 piece_char:   DEFS 1
 piece_scan:   DEFS 1
-scaled_row:   DEFS 1
-scaled_col:   DEFS 1
 conn_attr:    DEFS 1
 sprite_ptr:   DEFS 2
 mark_mode:    DEFS 1
 INCLUDE "asm/platform/input_state.inc"
 render_skip_clear: DEFS 1
+ikkle_tall:   DEFS 1
 piece_slot_squares: DEFS 32
 marker_slot_squares: DEFS 32
 marker_slot_flags: DEFS 32
@@ -260,7 +255,7 @@ SECTION code_user
 INCLUDE "asm/platform/input_queue.inc"
 
 IFDEF NETCHESSZX_NEXT_RESIDENT
-EXTERN next_extension_restore
+EXTERN next_ext_call
 INCLUDE "asm/next/extension_bank_layout.asm"
 INCLUDE "asm/next/screen_extension_stubs_top.asm"
 ELSE
@@ -276,6 +271,11 @@ _spectrum_render_square:
     jp draw_one_board_square
 
 _spectrum_render_square_attr:
+IFDEF NETCHESSZX_NEXT_RESIDENT
+    ld a, (next3d_mode)
+    or a
+    jp nz, _spectrum_render_square_mark
+ENDIF
     call read_square_spec
     ld d, a
     call compute_square_bc
@@ -287,7 +287,6 @@ INCLUDE "asm/next/board_hints_view.inc"
 INCLUDE "asm/app/board_hints_show.inc"
 
 INCLUDE "asm/app/screen_dispatch.inc"
-INCLUDE "asm/ula/log_view.inc"
 
 ENDIF
 
@@ -297,13 +296,19 @@ ELSE
 
 INCLUDE "asm/ula/panel_draw.inc"
 INCLUDE "asm/ula/board_coords.inc"
+; The log panel renderer runs from the extension bank behind resident stubs.
+INCLUDE "asm/ula/log_view.inc"
 INCLUDE "asm/next/board_draw.inc"
+IFNDEF NETCHESSZX_NEXT_EXTENSION
 INCLUDE "asm/ula/scaled_text.inc"
+ENDIF
 INCLUDE "asm/ula/text.inc"
 INCLUDE "asm/ula/panel_primitives.inc"
 INCLUDE "asm/next/board_theme.inc"
 INCLUDE "asm/ula/address.inc"
+IFNDEF NETCHESSZX_NEXT_EXTENSION
 INCLUDE "asm/ula/badge.inc"
+ENDIF
 INCLUDE "asm/next/board_mark.inc"
 
 ENDIF

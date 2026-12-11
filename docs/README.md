@@ -28,7 +28,7 @@ make client        # Package the desktop client
 make full-check    # Host tests, module boundaries, ABI and size limits
 ```
 
-`full-check` already rebuilds Classic and Next. For release packages, use
+`full-check` already includes Classic and Next. For release packages, use
 `make release-check`: the same gate with the release compiler optimization
 budget. Keep the Classic TAP, OVL and DAT from the same build together.
 
@@ -59,5 +59,6 @@ passed to Make when building preconfigured Spectrum packages.
 - [Wire protocol](wire-contract.md): Direct TCP and MQTT messages and compatibility.
 - [ABI checks](abi-guard.md): Classic and Next overlay contracts.
 - [Size checks](size-report.md): memory budgets and baseline comparison.
+- [1.5 Move by Move](releases/1.5.md): release notes.
 - [1.4 Open Match](releases/1.4.md): release notes.
 - [Changelog](../CHANGELOG.md): released and upcoming changes.

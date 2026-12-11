@@ -68,14 +68,13 @@ rsh_inks_ready:
     ld a, (hl)
     or c
     ld (tmp_attr), a
-    ld a, (mark_mode)
-    or a
-    jr nz, rsh_next_mark
     call next_marker_set_hint_current_square
-    jr rsh_next_marker_done
-rsh_next_mark:
-    call next_marker_set_mark_current_square
 rsh_next_marker_done:
+IFDEF NETCHESSZX_NEXT_RESIDENT
+    ld a, (next3d_mode)
+    or a
+    ret nz
+ENDIF
 
 render_square_hint_loaded:
     call compute_square_bc

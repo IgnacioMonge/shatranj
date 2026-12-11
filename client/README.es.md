@@ -2,7 +2,7 @@
 
 [English](README.md) · [Documentación del proyecto](../docs/README.es.md)
 
-Cliente de escritorio Qt para Shatranj 1.4. Windows, macOS y Linux utilizan la
+Cliente de escritorio Qt para Shatranj 1.5. Windows, macOS y Linux utilizan la
 misma implementación y admiten ambos transportes:
 
 - **Direct TCP**: el anfitrión escucha a un invitado; el invitado conecta con
@@ -16,10 +16,20 @@ el uso y la compilación del adaptador Qt; no duplica esa gramática normativa.
 
 ## Uso del cliente Qt
 
-El manual completo, en español e inglés, se distribuye con el cliente:
-pulsa **?** o F1 en el programa, o lee
-[`manual.es.md`](../assets/pc-client/manual/manual.es.md). Incluye las
-Preferencias y el juego con el motor Stockfish. Lo que sigue es un resumen.
+Pulsa **?** o **F1** para abrir el manual completo sin conexión. Arriba puedes
+elegir español, inglés, francés, alemán, chino simplificado o japonés.
+Al cambiar de idioma conservas el apartado seleccionado en el índice.
+[Leer el manual en español](../assets/pc-client/manual/manual.es.md).
+
+Pulsa **F11** para ampliar el tablero. La lista de jugadas y el chat quedan
+a su lado. El botón **3D**, arriba a la derecha, cambia la perspectiva.
+Activa la estrella para girar la cámara arrastrando o acercarte con la
+rueda. La casita recupera la vista inicial. F11 o Esc sale de pantalla completa.
+
+Para repasar una partida, desconéctate y elige **Review**. Abre un PGN o un
+STJ del Spectrum con historial completo y usa las flechas o Inicio/Fin.
+STJ2 también puede mostrar notas privadas escritas en el Spectrum. Qt guarda
+la posición actual y los datos de partida. [Notas de la versión 1.5](../docs/releases/1.5.es.md).
 
 El conmutador **Game stats** (el icono de barras entre Load game y **Log**)
 muestra las estadísticas sobre el tablero, durante la partida y tras mate,
@@ -47,8 +57,11 @@ restaurar inicia una muestra parcial.
    Cualquiera de los dos peers enlazados puede iniciar el intercambio explícito
    de restore; el rival debe aceptarlo antes de enviar o aplicar el snapshot, y
    el color del anfitrión guardado debe coincidir con los asientos actuales. El
-   estado retenido de MQTT no sustituye al protocolo de restore. Qt pregunta la
-   pieza de promoción; los clientes Spectrum promocionan actualmente a dama.
+   estado retenido de MQTT no sustituye al protocolo de restore. Cuando un
+   peón llega a la última fila, el tablero muestra las cuatro piezas junto
+   a la casilla de destino. Pulsa una pieza para enviar la jugada o elígela
+   con Q/R/B/N o las flechas y confirma con Enter. Esc o el botón de cierre
+   cancela la promoción.
 
 El cliente recuerda los ajustes de conexión y direcciones Direct recientes,
 muestra relojes de turno/partida/movimiento y ofrece un registro RX/TX. Cuando
@@ -59,17 +72,22 @@ contra un anfitrión Spectrum, consulta
 
 ## Arquitectura
 
-```text
-common C portable -> core de escritorio -> UI Widgets común -> aplicación/paquete
-```
+Los targets reutilizables `shatranj-common-core` y `shatranj-desktop-core`
+poseen protocolo/sesión, tramas TCP/MQTT y temporización sin enlazar reglas
+ni códecs de guardado de ajedrez. `shatranj-desktop-widgets` ofrece entrada de
+comandos, tema y decoración nativa de ventana independientes del juego.
 
-La capa común posee las reglas de ajedrez, parseo y construcción de protocolo,
-gramática MQTT, reducers de sesión y formato wire de las partidas guardadas.
-El core de escritorio adapta esos contratos a TCP/MQTT, temporización,
-persistencia y helpers Qt. El target Widgets común posee la presentación y se
-compila una sola vez para la aplicación y su test de integración; el ejecutable
-final contiene el punto de entrada y el empaquetado del sistema. Los límites de
-CMake evitan forks por plataforma.
+`shatranj-common` y `shatranj-desktop-game` poseen ajedrez, guardado, revisión
+PGN, preferencias y helpers de Stockfish. `shatranj-client-ui` los compone en
+la ventana, tablero y diálogos de Shatranj, compilados una sola vez para la
+aplicación y sus pruebas de integración. El ejecutable contiene el punto de
+entrada y el empaquetado. Todas las plataformas usan los mismos fuentes y
+límites de compilación.
+
+Cada juego utiliza los callbacks de sesión existentes. El
+[contrato Qt Core/Game](../docs/qt-game-ports.md) describe esos puertos, los
+límites wire conservados y una prueba de juego contador que enlaza solo el
+núcleo.
 
 ## Compilar y probar
 

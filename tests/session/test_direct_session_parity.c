@@ -1,10 +1,21 @@
 #define NETCHESSZX_HOST_SESSION_TEST 1
+#define NETCHESSZX_JOURNAL_HOOK 1
 
 #include "direct_parity.h"
 #include "spectrum/overlay/overlay.h"
 
 volatile uint8_t
     netchesszx_host_overlay_context[SPECTRUM_OVERLAY_CONTEXT_SIZE];
+uint8_t spectrum_journal_pend, spectrum_journal_warning;
+uint8_t spectrum_stj_info_load[33];
+static uint8_t host_stj_info_clears, host_stj_info_arms;
+void spectrum_stj_info_clear(void) { ++host_stj_info_clears; }
+void spectrum_stj_info_arm(void) { ++host_stj_info_arms; }
+#ifdef NETCHESSZX_NEXT
+uint8_t net_uart_flow_supported(void) { return 0u; }
+void net_uart_flow_enable(void) {}
+void net_uart_flow_disable(void) {}
+#endif
 
 #ifdef NETCHESSZX_SPECTRANEXT
 #include "../spectrum/spectranext_api_fixture.h"
@@ -18,10 +29,32 @@ volatile uint8_t
 #include "../spectrum/editor_fixture.h"
 #include "../../src/spectrum/app/app.c"
 #include "../spectrum/setup_fixture.h"
+/* These session transcripts inject active-mode frames, not AT transactions. */
+#define DIRECT_PASSIVE_RX 0
 #include "../../src/spectrum/overlay/direct_ovl.c"
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+
+/* note_store's journal append (asm/spectrum/journal.asm). The record is
+   encoded in place in the input line, so keep a copy before it is cleared. */
+uint8_t spectrum_stj_info[NETCHESSZX_STJ_INFO_SIZE];
+static uint8_t host_note_calls, host_note_ok = 1u, host_note_offset;
+static char host_note_line[NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE];
+static uint8_t host_chat_calls;
+static char host_last_chat_who;
+static char host_last_chat_text[NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE];
+uint8_t spectrum_journal_note(char *record)
+{
+    ++host_note_calls;
+    host_note_offset = (uint8_t)(record - local_input);
+    memcpy(host_note_line, local_input, sizeof host_note_line);
+    return host_note_ok;
+}
+uint8_t spectrum_saveload_result(void)
+{
+    return spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT];
+}
 
 typedef char direct_parity_nack_sync_capacity_check[
     sizeof("NACK 65535 SYNC") == 16u &&
@@ -80,7 +113,26 @@ uint8_t spectrum_gui_board_pieces_visible;
 static uint8_t host_board_flipped;
 static uint8_t host_side_panels_visible;
 static uint8_t host_about_visible;
+static unsigned host_coord_clears;
+#ifdef NETCHESSZX_ULA_3D
+uint8_t spectrum_next_3d_start_view;
+#endif
+#ifdef NETCHESSZX_NEXT_BANKING
+uint8_t next3d_mode;
+#endif
+#ifdef NETCHESSZX_BOARD_3D
+static uint8_t host_ula3d_suspended;
+static unsigned host_ula3d_redraws;
+static char host_ula3d_redrawn_board[64];
+#endif
+static unsigned host_stats_renders;
+static uint8_t host_stats_render_page;
+static uint16_t host_stats_render_trace_count;
+static uint8_t host_stats_render_fail;
 static uint8_t host_fileui_visible;
+static uint8_t host_fileui_enabled, host_fileui_action;
+static uint8_t host_fileui_refresh_ok = 1u;
+static unsigned host_fileui_keys, host_fileui_refreshes;
 static uint8_t host_menu_key_calls;
 static uint8_t host_menu_visible;
 static uint8_t host_status_phase;
@@ -97,6 +149,9 @@ static unsigned host_recovery_cursor_marks;
 static uint8_t host_recovery_write_ok;
 static uint8_t host_recovery_saved[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 static uint8_t host_manual_saves;
+static uint8_t host_manual_save_ok = 1u, host_manual_entry;
+static char host_manual_name[13];
+static unsigned host_log_resets;
 static char host_manual_saved[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 static uint8_t host_restore_apply_pending;
 static uint8_t host_restore_marker_seen;
@@ -127,6 +182,9 @@ uint8_t direct_rx_head;
 uint8_t direct_rx_payload_len;
 #ifdef NETCHESSZX_SPECTRANEXT
 uint8_t netchesszx_link_match;
+char netchesszx_match_code[NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_SIZE];
+uint8_t netchesszx_match_code_on;
+uint8_t netchesszx_setup_lobby;
 uint8_t direct_rx_discard;
 uint8_t spxn_direct_pending_cursor;
 uint8_t spxn_direct_pending_length;
@@ -192,9 +250,9 @@ int16_t spxmatch_read(struct spxmatch_snapshot *out)
     (void)out; host_failed = 1u; return SPXN_EROM;
 }
 int16_t spxmatch_select(uint8_t socket, uint8_t command, uint8_t index,
-                        uint16_t revision)
+                        uint16_t revision, const char *code)
 {
-    (void)socket; (void)command; (void)index; (void)revision;
+    (void)socket; (void)command; (void)index; (void)revision; (void)code;
     host_failed = 1u; return SPXN_EROM;
 }
 int16_t spxinfo_string(uint8_t id, char *out, uint8_t capacity)
@@ -244,6 +302,20 @@ void spectrum_net_close_direct(uint8_t wait_frames) NETCHESSZX_FASTCALL
     host_spxn_close_wait_frames = wait_frames;
     spectrum_overlay_context[SPECTRUM_OVL_CTX_DIRECT_CLOSE_WAIT] = wait_frames;
     (void)spectrum_overlay_exec(SPECTRUM_OVL_DIRECT, SPECTRUM_OVL_DIRECT_CLOSE);
+}
+
+/* Setup never turns CODE on here: no lobby to register or drive. */
+uint8_t spectrum_net_listen(void)
+{
+    host_failed = 1u;
+    return 0u;
+}
+
+uint8_t spectrum_net_match_setup(uint8_t want) NETCHESSZX_FASTCALL
+{
+    (void)want;
+    host_failed = 1u;
+    return 0u;
 }
 
 int16_t spxn_poll(void)
@@ -656,7 +728,7 @@ static void host_empty_transport_poll(void)
 
 static uint16_t host_timeout_frames(uint16_t frames_at_50_hz)
 {
-    if (frames_at_50_hz == 126u) {
+    if (frames_at_50_hz == 125u || frames_at_50_hz == 126u) {
         return (uint16_t)(NETCHESSZX_SESSION_DIRECT_REPLY_POLLS *
                           NETCHESSZX_SESSION_DIRECT_EMPTY_POLL_FRAMES);
     }
@@ -991,6 +1063,8 @@ void spectrum_net_runtime_wait_frame(void) {}
 uint8_t spectrum_net_preflight_run(uint8_t quiet) NETCHESSZX_FASTCALL
 {
     (void)quiet;
+    check(host_last_notice[0] == '\0',
+          "preflight clears the previous error before transport starts");
     host_failed = 1u;
     return 0u;
 }
@@ -1408,20 +1482,35 @@ static void check_text_helper_contract(void)
     }
 }
 
-void netchesszx_input_edit_render_overlay(void) {}
-void netchesszx_input_edit_begin_empty_overlay(void)
+#define spectrum_gui_about_visible_state host_about_visible
+#define spectrum_board_view_flipped host_board_flipped
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wint-to-pointer-cast"
+#include "../../src/spectrum/overlay/input_edit_ovl.c"
+#pragma GCC diagnostic pop
+#undef spectrum_gui_about_visible_state
+#undef spectrum_board_view_flipped
+
+static char host_preview[64];
+void spectrum_render_square(const char *spec)
 {
-    local_input[0] = '\0';
-    local_input_len = 0u;
-    local_input_cursor = 0u;
-    local_input_mode = 1u;
+    check((uint8_t)spec[0] < 8u && (uint8_t)spec[1] < 8u, "preview square bounds");
+    host_preview[(uint8_t)spec[0] * 8u + (uint8_t)spec[1]] = spec[2];
 }
+void spectrum_render_input(const char *text) { (void)text; }
+void spectrum_render_input_cell(const char *spec) { (void)spec; }
+void netchesszx_input_edit_render_overlay(void) { (void)input_edit_render_ovl(0); }
+void netchesszx_input_edit_begin_overlay(uint8_t mode)
+{
+    uint8_t ctx[8] = {0};
+
+    ctx[SPECTRUM_OVL_CTX_INPUT_KEY] = mode;
+    (void)input_edit_begin_empty_ovl(ctx);
+}
+void spectrum_editor_note_counter(void) {}
 void netchesszx_input_edit_stop_clear_overlay(void)
 {
-    local_input[0] = '\0';
-    local_input_len = 0u;
-    local_input_cursor = 0u;
-    local_input_mode = 0u;
+    (void)input_edit_stop_clear_ovl(0);
 }
 static void check_input_editor_driver(void)
 {
@@ -1429,7 +1518,7 @@ static void check_input_editor_driver(void)
     local_input_len = 3u;
     local_input_cursor = 2u;
     local_input[0] = 'x';
-    netchesszx_input_edit_begin_empty_overlay();
+    netchesszx_input_edit_begin_overlay(1u);
     check(local_input_mode == 1u && local_input_len == 0u &&
               local_input_cursor == 0u && local_input[0] == '\0',
           "host input editor begin invariants");
@@ -1454,7 +1543,12 @@ static void check_input_editor_driver(void)
     check(!spectrum_editor_append_hot('d') && strcmp(local_input, "abc") == 0,
           "mid-line input remains in cold editor");
 }
-void netchesszx_input_edit_key_overlay(uint8_t key) { (void)key; }
+void netchesszx_input_edit_key_overlay(uint8_t key)
+{
+    uint8_t ctx[SPECTRUM_OVERLAY_CONTEXT_SIZE] = {0};
+    ctx[SPECTRUM_OVL_CTX_INPUT_KEY] = key;
+    (void)input_edit_key_ovl(ctx);
+}
 void netchesszx_input_edit_history_add_overlay(const char *text) { (void)text; }
 
 uint8_t spectrum_gui_status_phase(uint8_t phase)
@@ -1490,7 +1584,6 @@ void spectrum_gui_moves_header(void)
     }
     strcpy(host_peer_name_seen, netchesszx_peer_name);
 }
-void spectrum_gui_set_status_error(const char *text) { (void)text; }
 void spectrum_app_shift_clock(int8_t hour_delta) { (void)hour_delta; }
 void spectrum_app_game_timer_start(void)
 {
@@ -1577,6 +1670,17 @@ void spectrum_gui_set_connected(uint8_t connected)
     }
     host_connected_state = connected;
 }
+static const char *host_active_rx_payload(void)
+{
+    const DirectParityStep *step;
+
+    if (host_scenario == 0 || host_step_pos == 0u ||
+        host_step_pos > host_scenario->step_count) {
+        return 0;
+    }
+    step = &host_scenario->steps[host_step_pos - 1u];
+    return step->type == DIRECT_PARITY_IN_RX ? (const char *)step->payload : 0;
+}
 void spectrum_gui_notify(const char *text, uint8_t is_error)
 {
     snprintf(host_last_notice, sizeof host_last_notice, "%s", text);
@@ -1586,6 +1690,11 @@ void spectrum_gui_notify(const char *text, uint8_t is_error)
     } else if (strcmp(text, "RESET cancelled: no response") == 0 ||
                strcmp(text, "DRAW cancelled: no response") == 0 ||
                strcmp(text, "TAKEBACK cancelled: no response") == 0) {
+        /* A late NACK clears the ply; expiry keeps it for the resend. */
+        if (text[0] == 'T' &&
+            netchesszx_session_view()->takeback_pending_ply == 0u) {
+            host_local_takeback_pending = 0u;
+        }
         (void)host_trace_push(
             DIRECT_PARITY_OBS_CONTROL_RESULT,
             DIRECT_PARITY_LINK_NONE,
@@ -1594,6 +1703,7 @@ void spectrum_gui_notify(const char *text, uint8_t is_error)
                            : DIRECT_PARITY_REQUEST_DRAW,
             DIRECT_PARITY_RESULT_CANCELLED,
             host_timeout_active ? 0 :
+            text[0] == 'T' ? host_active_rx_payload() :
             text[0] == 'R' ? "NACK RESET" : "NACK DRAW");
     } else if (strcmp(text, "RESET request withdrawn") == 0 ||
                strcmp(text, "DRAW request withdrawn") == 0 ||
@@ -1625,6 +1735,34 @@ void spectrum_gui_notify_msg(uint16_t packed)
     uint8_t kind = SPECTRUM_GUI_MSG_KIND(packed);
 
     host_last_msg_id = msg_id;
+    switch (msg_id) {
+    case SPECTRUM_GUI_MSG_RECOVERY_FAILED:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 "Recovery failed");
+        break;
+    case SPECTRUM_GUI_MSG_NEWER_SAVE_VERSION:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 "NEWER SAVE VERSION");
+        break;
+    case SPECTRUM_GUI_MSG_NOTE_LIMIT:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 "NOTE LIMIT");
+        break;
+    case SPECTRUM_GUI_MSG_NOTE_SAVED:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 "NOTE SAVED");
+        break;
+    case SPECTRUM_GUI_MSG_NOTE_NOT_SAVED:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 "NOTE NOT SAVED");
+        break;
+    case SPECTRUM_GUI_MSG_NOTE_CONFIRM:
+        snprintf(host_last_notice, sizeof host_last_notice, "%s",
+                 NETCHESSZX_UI_SPECTRUM_CONFIRM_NOTE);
+        break;
+    default:
+        break;
+    }
 
     if (kind > SPECTRUM_GUI_MSG_KIND_SUCCESS) {
         host_failed = 1u;
@@ -1710,10 +1848,16 @@ void spectrum_gui_set_board_pieces_visible(uint8_t visible)
 void spectrum_gui_hide_board_pieces(void) { host_pieces_visible = 0u; }
 void spectrum_gui_draw_board(void) {}
 void spectrum_gui_redraw_board_view(void) {}
-void spectrum_gui_restore_board_area(void) { host_about_visible = 0u; }
-void spectrum_gui_restore_game_center(void)
+void spectrum_gui_restore_board_area(void)
 {
     host_about_visible = 0u;
+#ifdef NETCHESSZX_BOARD_3D
+    host_ula3d_suspended = 0u;
+#endif
+}
+void spectrum_gui_restore_game_center(void)
+{
+    spectrum_gui_restore_board_area();
     host_side_panels_visible = 1u;
 }
 static uint8_t host_animate_calls;
@@ -1730,8 +1874,17 @@ uint8_t spectrum_gui_side_panels_visible(void)
 }
 void spectrum_gui_redraw_board_squares(void)
 {
+#ifdef NETCHESSZX_BOARD_3D
+    ++host_ula3d_redraws;
+    if (!host_about_visible) {
+        memcpy(host_ula3d_redrawn_board, spectrum_board_cells(),
+               sizeof host_ula3d_redrawn_board);
+    }
+#endif
 #ifdef NETCHESSZX_NEXT_BANKING
-    if (host_restore_apply_pending && !host_next_sprites_reset_seen) {
+    /* 2D frees the piece sprites first; 3D paints only its cache. */
+    if (host_restore_apply_pending && !next3d_mode &&
+        !host_next_sprites_reset_seen) {
         host_failed = 1u;
     }
 #endif
@@ -1741,9 +1894,21 @@ void spectrum_render_about_off(void) {}
 void spectrum_next_sprites_hide_all(void)
 {
     host_next_sprites_reset_seen = 1u;
+    /* The resident stub suspends the 3D board (next3d_suspend) first. */
+    if (next3d_mode) {
+        host_ula3d_suspended = 1u;
+    }
 }
 #endif
-void spectrum_gui_reset_logs(void) {}
+#ifdef NETCHESSZX_ULA_3D
+void spectrum_board3d_suspend(void)
+{
+    if (spectrum_next_3d_start_view) {
+        host_ula3d_suspended = 1u;
+    }
+}
+#endif
+void spectrum_gui_reset_logs(void) { ++host_log_resets; }
 void spectrum_gui_reset_moves(void) {}
 void spectrum_gui_add_move(const char *ply, const char *move)
 {
@@ -1757,6 +1922,7 @@ void spectrum_gui_add_move(const char *ply, const char *move)
     }
 }
 void spectrum_gui_prepare_move_row(void) {}
+void spectrum_gui_mark_last_move(char suffix) { (void)suffix; }
 void spectrum_gui_remove_last_move(uint16_t ply)
 {
     if (ply == 0u || netchesszx_session_state.game_ply != ply - 1u) {
@@ -1783,6 +1949,12 @@ void spectrum_gui_add_chat(char who, const char *text)
              strcmp(text, NETCHESSZX_UI_EVENT_OPPONENT_RESIGN) != 0)) {
             host_failed = 1u;
         }
+        return;
+    }
+    ++host_chat_calls;
+    host_last_chat_who = who;
+    snprintf(host_last_chat_text, sizeof host_last_chat_text, "%s", text);
+    if (who == 'C') {
         return;
     }
     (void)host_trace_push(
@@ -1833,8 +2005,8 @@ void netchesszx_host_session_observe_move_rejection(const char *reason)
 void spectrum_gui_set_input(const char *text) { (void)text; }
 void spectrum_gui_redraw_square(uint8_t row, uint8_t col)
 {
-    (void)row;
-    (void)col;
+    uint8_t cell = (uint8_t)(row * 8u + col);
+    host_preview[host_board_flipped ? 63u - cell : cell] = spectrum_board_cells()[cell];
     ++host_redraw_square_calls;
 }
 void spectrum_gui_mark_cursor(uint8_t row, uint8_t col, uint8_t selected)
@@ -1844,7 +2016,10 @@ void spectrum_gui_mark_cursor(uint8_t row, uint8_t col, uint8_t selected)
     (void)col;
     (void)selected;
 }
-void spectrum_gui_clear_cursor_coords(void) {}
+void spectrum_gui_clear_cursor_coords(void)
+{
+    ++host_coord_clears;
+}
 uint8_t spectrum_gui_show_about(void)
 {
     host_failed = 1u;
@@ -1858,7 +2033,10 @@ uint8_t spectrum_gui_show_board_page(uint8_t page)
 }
 uint8_t spectrum_render_game_stats(void)
 {
-    return 1u;
+    ++host_stats_renders;
+    host_stats_render_page = host_about_visible;
+    host_stats_render_trace_count = host_trace ? host_trace->count : 0u;
+    return (uint8_t)!host_stats_render_fail;
 }
 uint8_t spectrum_render_chlog(void) { return 0u; }
 uint8_t spectrum_gui_fileui_visible(void) { return host_fileui_visible; }
@@ -1877,7 +2055,7 @@ void spectrum_info_show_setup(void) {}
 void spectrum_info_clear_tail(uint8_t row) { (void)row; }
 void spectrum_info_line(const char *line) { (void)line; }
 
-void netchesszx_setup_render_edit_line(uint8_t row)
+void netchesszx_setup_render_edit_line(uint16_t row)
 {
     (void)row;
 }
@@ -1930,19 +2108,29 @@ uint8_t spectrum_fileui_open_render(void)
     host_failed = 1u;
     return 0u;
 }
+uint8_t spectrum_fileui_erase_completed(void) { host_failed = 1u; return 0u; }
 uint8_t spectrum_fileui_rerender(void)
 {
+    if (host_fileui_enabled) {
+        ++host_fileui_refreshes;
+        return host_fileui_refresh_ok;
+    }
     host_failed = 1u;
     return 0u;
 }
 uint8_t spectrum_fileui_send_key(uint8_t key)
 {
     (void)key;
+    if (host_fileui_enabled) {
+        ++host_fileui_keys;
+        return host_fileui_action;
+    }
     host_failed = 1u;
     return SPECTRUM_FILEUI_ACT_NONE;
 }
 const char *spectrum_fileui_selected_name(void)
 {
+    if (host_fileui_enabled) { return local_input; }
     host_failed = 1u;
     return "";
 }
@@ -1983,6 +2171,9 @@ void spectrum_recovery_retire(void)
         !netchesszx_session_view()->game_over);
 }
 #endif
+#ifdef NETCHESSZX_JOURNAL_HOOK
+static uint8_t host_load_result;
+#endif
 uint8_t spectrum_saveload_run(uint8_t entry, const char *name, const char *buf)
 {
     if (entry & SPECTRUM_RECOVERY_DISPATCH) {
@@ -2007,11 +2198,20 @@ uint8_t spectrum_saveload_run(uint8_t entry, const char *name, const char *buf)
         host_failed = 1u;
         return 0u;
     }
-    if (entry == SPECTRUM_SAVELOAD_SAVE && buf != 0) {
+    if ((entry == SPECTRUM_SAVELOAD_SAVE || entry == SPECTRUM_SAVELOAD_OVERWRITE) && buf != 0) {
+        host_manual_entry = entry;
+        snprintf(host_manual_name, sizeof host_manual_name, "%s", name);
         memcpy(host_manual_saved, buf, sizeof host_manual_saved);
         ++host_manual_saves;
-        return 1u;
+        return host_manual_save_ok;
     }
+#ifdef NETCHESSZX_JOURNAL_HOOK
+    if (entry == SPECTRUM_OVL_SAVELOAD_LOAD_NCZS && host_load_result != 0u) {
+        spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT] =
+            host_load_result;
+        return 0u;
+    }
+#endif
     if (entry != SPECTRUM_OVL_SAVELOAD_LOAD_NCZS ||
         host_restore_file_payload == 0 || buf == 0) {
         host_failed = 1u;
@@ -2575,6 +2775,82 @@ static void check_non_chat_input_liveness_status(void)
           "menu ASSET cycles and loads the next piece set");
     netchesszx_piece_set_index = old_piece_set;
 
+    host_last_notice[0] = '\0';
+    check(process_local_key(SPECTRUM_GUI_KEY_MENU_NOTE) == 1u &&
+              local_input_mode == SPECTRUM_EDITOR_NOTE &&
+              strcmp(local_input, SPECTRUM_EDITOR_NOTE_PROMPT) == 0,
+          "menu NOTE opens the COMMENT prompt");
+    check(process_local_key(13u) == 1u && !local_input_mode &&
+              host_last_notice[0] == '\0',
+          "blank NOTE closes without storing");
+    check(process_local_key(SPECTRUM_GUI_KEY_MENU_NOTE) == 1u &&
+              process_local_key('o') == 1u && process_local_key('k') == 1u &&
+              strcmp(local_input, "COMMENT: ok") == 0,
+          "NOTE text types through the resident hot path");
+    {
+        static const uint8_t ok_record[] = {2u, 0x81u, 'o', 'k' | 0x80};
+        static const uint8_t erase_record[] = {0u, 0x81u};
+        const char *typed = "/comment hi";
+        uint8_t notes = host_note_calls;
+        uint8_t active = netchesszx_session_state.game_status_active;
+        uint8_t chats;
+
+        netchesszx_session_state.game_status_active = 1u;
+        check(process_local_key(13u) == 1u && !local_input_mode &&
+                  host_note_calls == notes &&
+                  strcmp(host_last_notice, "Save note? Y/N") == 0,
+              "NOTE submit asks before it stores");
+        check(process_local_key('x') == 1u && process_local_key(13u) == 1u &&
+                  host_note_calls == notes && !local_input_mode,
+              "the note prompt takes only Y or N");
+        check(process_local_key('y') == 1u &&
+                  host_note_calls == (uint8_t)(notes + 1u) &&
+                  memcmp(host_note_line + 7, ok_record, sizeof ok_record) == 0 &&
+                  strcmp(host_last_notice, "NOTE SAVED") == 0,
+              "Y on the note prompt reaches the note store, never chat");
+        check(process_local_key(SPECTRUM_GUI_KEY_MENU_NOTE) == 1u &&
+                  process_local_key('n') == 1u && process_local_key('o') == 1u &&
+                  process_local_key(13u) == 1u &&
+                  strcmp(host_last_notice, "Save note? Y/N") == 0 &&
+                  process_local_key('n') == 1u &&
+                  host_note_calls == (uint8_t)(notes + 1u) &&
+                  process_local_key('y') == 1u &&
+                  host_note_calls == (uint8_t)(notes + 1u),
+              "N on the note prompt drops the note");
+        chats = host_chat_calls;
+        check(process_local_key(13u) == 1u && local_input_mode,
+              "the line editor opens after a dropped note");
+        while (*typed != '\0') {
+            (void)process_local_key((uint8_t)*typed++);
+        }
+        check(strcmp(local_input, "/comment hi") == 0 &&
+                  process_local_key(13u) == 1u && !local_input_mode &&
+                  host_note_calls == (uint8_t)(notes + 1u) &&
+                  strcmp(host_last_notice, "Save note? Y/N") == 0,
+              "/comment asks before it stores");
+        check(process_local_key('y') == 1u &&
+                  host_note_calls == (uint8_t)(notes + 2u) &&
+                  host_chat_calls == (uint8_t)(chats + 1u) &&
+                  strcmp(host_last_chat_text, "COMMENT: hi") == 0,
+              "Y stores the typed note and mirrors it locally");
+        typed = "/comment";
+        (void)process_local_key(13u);
+        while (*typed != '\0') {
+            (void)process_local_key((uint8_t)*typed++);
+        }
+        check(process_local_key(13u) == 1u &&
+                  strcmp(host_last_notice, "Save note? Y/N") == 0 &&
+                  process_local_key('y') == 1u &&
+                  host_note_calls == (uint8_t)(notes + 3u) &&
+                  memcmp(host_note_line + 6, erase_record, sizeof erase_record) == 0 &&
+                  host_chat_calls == (uint8_t)(chats + 1u),
+              "Y on the bare word stores the empty note (delete)");
+        netchesszx_session_state.game_status_active = active;
+    }
+    check(process_local_key(SPECTRUM_GUI_KEY_MENU_NOTE) == 1u &&
+              process_local_key(KEY_CANCEL) == 1u && !local_input_mode,
+          "BREAK cancels the NOTE prompt");
+
     check(process_local_key(SPECTRUM_GUI_KEY_MENU_DRAW) == 1u &&
               confirm_action == CONFIRM_DRAW_SEND,
           "menu DRAW reuses the local command policy");
@@ -2597,6 +2873,182 @@ static void check_about_dismisses_before_confirmation(void)
 
     confirm_action = CONFIRM_NONE;
     netchesszx_session_state.takeback_pending_ply = 0u;
+}
+
+static void check_file_overwrite_confirmation(void)
+{
+    static const uint8_t ignored[] = {13u, ' ', 's', KEY_DOWN,
+        SPECTRUM_GUI_KEY_MENU, SPECTRUM_GUI_KEY_MENU_FILE};
+    static const uint8_t cancelled[] = {'n', 'N', KEY_CANCEL};
+    DirectParityTrace trace = { 0 };
+    netchesszx_session_ping_t ping;
+    char payload[] = "MOVE 1 e2e4";
+    char expected[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+    uint8_t saves = host_manual_saves;
+    uint8_t cursor;
+    unsigned i;
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_game_started();
+    spectrum_board_reset();
+    host_failed = host_active_link_down = host_about_visible = 0u;
+    host_fail_length = 0u;
+    host_fileui_enabled = host_fileui_visible = host_fileui_refresh_ok = 1u;
+    host_fileui_action = SPECTRUM_FILEUI_ACT_OVERWRITE;
+    host_fileui_keys = host_fileui_refreshes = 0u;
+    local_input_mode = 0u;
+    local_turn = 0u;
+    confirm_action = CONFIRM_NONE;
+    strcpy(local_input, "016C9123");
+    cursor = spectrum_ux_cursor_position();
+    check(process_local_key('s') && confirm_action == CONFIRM_FILE_OVERWRITE &&
+              strcmp(host_last_notice, "Overwrite GAME 1? Y/N") == 0 &&
+              host_manual_saves == saves,
+          "S on an occupied slot asks before overwrite");
+    for (i = 0u; i != sizeof ignored; ++i) {
+        check(process_local_key(ignored[i]) && confirm_action == CONFIRM_FILE_OVERWRITE &&
+                  host_manual_saves == saves && host_fileui_keys == 1u &&
+                  strcmp(local_input, "016C9123") == 0,
+              "overwrite waits for explicit Y and preserves selected basename");
+    }
+    host_trace = &trace;
+    netchesszx_session_ping_reset(&ping);
+    check(session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, payload, &ping) ==
+              SESSION_DISPATCH_HANDLED && netchesszx_session_view()->game_ply == 0u &&
+              trace.count != 0u &&
+              strcmp(trace.observations[trace.count - 1u].payload, "NACK 1 BUSY") == 0 &&
+              strcmp(local_input, "016C9123") == 0 &&
+              strcmp(host_last_notice, "Overwrite GAME 1? Y/N") == 0,
+          "remote MOVE stays BUSY and preserves the overwrite target and prompt");
+    host_trace = 0;
+    for (i = 0u; i != sizeof cancelled; ++i) {
+        check(process_local_key(cancelled[i]) && confirm_action == CONFIRM_NONE &&
+                  host_fileui_visible && host_fileui_refreshes == 0u &&
+                  host_manual_saves == saves && spectrum_ux_cursor_position() == cursor &&
+                  strcmp(local_input, "016C9123") == 0,
+              "N and BREAK cancel overwrite in place");
+        if (i + 1u != sizeof cancelled) { (void)process_local_key('s'); }
+    }
+    strcpy(local_input, "106C9123");
+    check(process_local_key('S') &&
+              strcmp(host_last_notice, "Overwrite GAME 10? Y/N") == 0,
+          "overwrite prompt names selected GAME 10");
+    check(spectrum_recovery_capture(saveload_flags(), expected),
+          "overwrite payload reference captures");
+    check(process_local_key('Y') && confirm_action == CONFIRM_NONE &&
+              host_manual_saves == (uint8_t)(saves + 1u) &&
+              host_manual_entry == SPECTRUM_SAVELOAD_OVERWRITE &&
+              strcmp(host_manual_name, "106C9123") == 0 &&
+              memcmp(host_manual_saved, expected, sizeof expected) == 0 &&
+              host_fileui_visible && host_fileui_refreshes == 1u,
+          "explicit Y overwrites the selected basename through the usual capture");
+    host_manual_save_ok = 0u;
+    check(process_local_key('s') && process_local_key('y') &&
+              confirm_action == CONFIRM_NONE && host_fileui_visible &&
+              host_fileui_refreshes == 2u && host_last_msg_id == SPECTRUM_GUI_MSG_SAVE_FAIL,
+          "failed overwrite reports SAVE failure and refreshes in place");
+    host_manual_save_ok = 1u;
+    host_fileui_action = SPECTRUM_FILEUI_ACT_SAVE;
+    strcpy(local_input, "02");
+    check(process_local_key('s') && host_manual_entry == SPECTRUM_SAVELOAD_SAVE &&
+              strcmp(host_manual_name, "02") == 0 && confirm_action == CONFIRM_NONE &&
+              host_last_msg_id == SPECTRUM_GUI_MSG_SAVE_OK,
+          "S on a free slot keeps the normal SAVE path");
+    netchesszx_session_state.game_over = 1u;
+    host_fileui_action = SPECTRUM_FILEUI_ACT_OVERWRITE;
+    strcpy(local_input, "036C9123");
+    check(process_local_key('s') && confirm_action == CONFIRM_FILE_OVERWRITE &&
+              process_local_key('s') && confirm_action == CONFIRM_FILE_OVERWRITE &&
+              !host_about_visible && process_local_key(KEY_CANCEL) && host_fileui_visible,
+          "game-over statistics and BREAK cannot escape the overwrite modal");
+    check(!host_failed, "overwrite uses only the expected FILE and save ports");
+    host_fileui_enabled = host_fileui_visible = 0u;
+    netchesszx_session_disconnected();
+    netchesszx_session_peer_clear();
+    edit_stop_clear();
+}
+
+static void check_live_game_stats(void)
+{
+    DirectParityTrace trace = { 0 };
+    netchesszx_session_ping_t ping;
+    char payload[] = "MOVE 1 e2e4";
+    char ply[6], move[GAME_MOVE_TEXT_LEN + 1u], notation[GAME_MOVE_TEXT_LEN + 2u];
+    uint8_t result;
+    uint8_t before[TURN_STATS_SIZE];
+    unsigned marks;
+
+    host_trace = &trace;
+    host_failed = 0u;
+    host_fail_length = 0u;
+    host_active_link_down = 0u;
+    host_about_visible = 0u;
+    host_stats_renders = 0u;
+    host_stats_render_fail = 0u;
+    local_input_mode = 0u;
+    local_turn = 0u;
+    confirm_action = CONFIRM_NONE;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_session_peer_mark_ready();
+    check(process_local_key(SPECTRUM_GUI_KEY_MENU_STATS) && !host_about_visible,
+          "STATS before START leaves the board visible");
+    netchesszx_session_game_started();
+    spectrum_board_reset();
+    spectrum_time_game_timer_start();
+    memset(spectrum_game_stats, 0xa5, sizeof before);
+    memcpy(before, spectrum_game_stats, sizeof before);
+    check(process_local_key(SPECTRUM_GUI_KEY_MENU_STATS) &&
+              host_about_visible == 3u && host_stats_renders == 1u &&
+              host_stats_render_page == 0u &&
+              memcmp(before, spectrum_game_stats, sizeof before) == 0,
+          "TabOption STATS opens a live read-only page");
+    marks = host_cursor_marks;
+    netchesszx_session_ping_reset(&ping);
+    SESSION_MOVE_EVENT(NETCHESSZX_SESSION_EVENT_MOVE, payload, ply, move,
+                       notation, &ping, result);
+    check(result == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_view()->game_ply == 1u &&
+              spectrum_board_cell(4u, 4u) == 'P' &&
+              host_about_visible == 3u && host_stats_renders == 2u &&
+              host_stats_render_page == 3u && local_turn,
+          "a remote MOVE commits and refreshes STATS without closing it");
+    check(host_cursor_marks == marks && spectrum_time_view()->game_timer_active,
+          "STATS keeps clocks running and the board cursor hidden");
+    check(host_stats_render_trace_count >= 1u &&
+              strcmp(trace.observations[host_stats_render_trace_count - 1u].payload,
+                     "ACK 1") == 0,
+          "the remote MOVE is ACKed before statistics refresh");
+    check(process_local_key('x') && !host_about_visible &&
+              spectrum_board_cell(4u, 4u) == 'P',
+          "closing STATS returns to the committed board");
+    game_stats_open();
+    (void)apply_takeback_snapshot();
+    check(host_about_visible == 3u && host_stats_renders == 4u &&
+              netchesszx_session_view()->game_ply == 0u,
+          "TAKEBACK refreshes the open statistics page");
+    end_game_over(msg_draw_agreed);
+    check(host_about_visible == 3u && host_stats_renders == 5u &&
+              netchesszx_session_view()->game_over &&
+              !spectrum_time_view()->game_timer_active,
+          "OVER refreshes the result without closing statistics");
+    host_stats_render_fail = 1u;
+    game_stats_refresh();
+    check(!host_about_visible &&
+              strcmp(host_last_notice, spectrum_app_overlay_load_error) == 0,
+          "a failed statistics refresh restores the board and reports the error");
+    host_stats_render_fail = 0u;
+    host_trace = 0;
+    host_failed = 0u;
+    netchesszx_session_disconnected();
+    netchesszx_session_peer_clear();
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
 }
 
 static void check_game_stats_keys(void)
@@ -2913,6 +3365,116 @@ static void check_restore_orientation(void)
     }
 }
 
+#ifdef NETCHESSZX_BOARD_3D
+/* The 3D bridges' square paints preserve a panel's suspension; only the
+   whole-board paint used when closing that panel releases it. On the Next a
+   2D apply still drops its sprites, which suspends the 3D board when on. */
+static void check_restore_ula_presentation(void)
+{
+    netchesszx_save_meta_t session_app_meta = { 0 };
+    uint8_t mode;
+    uint8_t flipped;
+    uint8_t remote;
+    uint8_t panel;
+
+    session_app_meta.flags = NETCHESSZX_SAVE_FLAG_ACTIVE;
+    for (mode = 0u; mode <= 1u; ++mode) {
+#ifdef NETCHESSZX_ULA_3D
+        spectrum_next_3d_start_view = mode;
+#else
+        next3d_mode = mode;
+#endif
+        for (flipped = 0u; flipped <= 1u; ++flipped) {
+            for (remote = 0u; remote <= 1u; ++remote) {
+                for (panel = 0u; panel <= 1u; ++panel) {
+                    unsigned coord_clears;
+
+                    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                                 NETCHESSZX_COLOR_WHITE);
+                    netchesszx_session_state.game_status_active = 1u;
+                    spectrum_board_reset();
+                    spectrum_board_snapshot_save(&restore_snapshot);
+                    check(spectrum_board_apply_trusted_move("e2e4"),
+                          "ULA restore fixture changes the live position");
+                    host_about_visible = host_ula3d_suspended = 0u;
+                    host_board_flipped = flipped;
+                    host_recovery_write_ok = 1u;
+                    host_restore_control_pending = host_restore_apply_pending = 0u;
+                    if (panel) {
+                        game_stats_open();
+                    }
+                    coord_clears = host_coord_clears;
+                    host_ula3d_redraws = 0u;
+                    memset(host_ula3d_redrawn_board, '?',
+                           sizeof host_ula3d_redrawn_board);
+                    if (remote) {
+                        SESSION_APP_RESTORE_APPLY();
+                    } else {
+                        session_app_meta.view_flags = (uint8_t)!flipped;
+                        SESSION_APP_APPLY_LOADED(&session_app_meta);
+                    }
+                    check(host_ula3d_suspended == (uint8_t)(mode && panel),
+                          "LOAD/RESTORE keeps ULA board visible or its panel suspended");
+                    check(host_board_flipped == (remote ? flipped : !flipped),
+                          "ULA remote restore keeps orientation; LOAD applies saved view");
+                    check(memcmp(spectrum_board_cells(), restore_snapshot.cells,
+                                 sizeof restore_snapshot.cells) == 0,
+                          "ULA LOAD/RESTORE applies the decoded board");
+                    check(host_ula3d_redraws != 0u,
+                          "ULA LOAD/RESTORE requests the square redraw");
+                    if (!panel) {
+                        check(memcmp(host_ula3d_redrawn_board, restore_snapshot.cells,
+                                     sizeof restore_snapshot.cells) == 0,
+                              "ULA square redraw observes the restored position");
+                    }
+                    check(host_coord_clears > coord_clears,
+                          "ULA LOAD/RESTORE clears stale cursor coordinates");
+                    if (panel) {
+                        check(host_about_visible == 3u,
+                              "LOAD/RESTORE leaves the statistics panel open");
+                        about_restore_game();
+                        check(!host_about_visible && !host_ula3d_suspended,
+                              "closing the panel resumes the restored ULA board");
+                    }
+                }
+            }
+        }
+    }
+#ifdef NETCHESSZX_ULA_3D
+    spectrum_next_3d_start_view = 0u;
+#else
+    next3d_mode = 0u;
+#endif
+}
+#endif
+
+/* A disconnect in the local turn drops the cursor: the repaint that empties
+   the squares leaves the lit file and rank (2D labels, 3D band) alone. */
+static void check_disconnect_clears_cursor(void)
+{
+    unsigned coord_clears;
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    spectrum_board_reset();
+    netchesszx_session_state.game_status_active = 1u;
+    netchesszx_session_state.pending_local_ply = 0u;
+    local_turn = 1u;
+    host_board_flipped = 0u;
+    cursor_home(0x0406u);
+    cursor_show();
+    spectrum_ux_board_activate();
+    check(spectrum_ux_selected_position() == spectrum_ux_cursor_position(),
+          "disconnect fixture selects the cursor piece");
+    coord_clears = host_coord_clears;
+    handle_opponent_disconnected();
+    check(host_coord_clears > coord_clears,
+          "disconnect in the local turn clears the cursor coordinates");
+}
+
 static void check_load_preserves_pending_wire(void)
 {
     uint8_t before[NETCHESSZX_SAVE_WIRE_B64_SIZE];
@@ -3013,6 +3575,79 @@ static void check_restore_board_lost(void)
     check(strcmp(host_last_notice, msg_connection_lost) == 0,
           "the next lost link is named as a lost link again");
 }
+
+static void check_received_restore_board_lost(void)
+{
+    netchesszx_save_meta_t session_app_meta = { 0 };
+    spectrum_board_snapshot_t before, after;
+    char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+    char frame[NETCHESSZX_SAVE_RESTORE_FRAME_MAX + 1u];
+    DirectParityTrace trace = { 0 };
+    uint8_t writes = host_recovery_writes;
+    unsigned logs;
+    uint8_t info_clears, info_arms;
+    uint8_t i;
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    spectrum_board_reset();
+    spectrum_board_snapshot_save(&restore_snapshot);
+    spectrum_board_snapshot_save(&before);
+    session_app_meta.ply = 8u;
+    session_app_meta.flags = NETCHESSZX_SAVE_FLAG_ACTIVE;
+    session_app_meta.host_color = NETCHESSZX_SAVE_HOST_WHITE;
+    check(spectrum_restore_build_b64(&restore_snapshot, &session_app_meta, wire),
+          "received board-lost RESTORE fixture encodes");
+    netchesszx_session_state.game_ply = 3u;
+    netchesszx_session_state.restore_rx_mask = RESTORE_RX_RECEIVE;
+    spectrum_journal_pend = 0x81u;
+    spectrum_journal_warning = 1u;
+    logs = host_log_resets;
+    info_clears = host_stj_info_clears;
+    info_arms = host_stj_info_arms;
+    spectrum_board_host_fail = 1u;
+    check(!SESSION_APP_RESTORE_APPLY(), "received RESTORE reports missing BOARD");
+    spectrum_board_snapshot_save(&after);
+    check(spectrum_journal_pend == 0x81u && spectrum_journal_warning == 1u &&
+              netchesszx_session_view()->game_ply == 3u &&
+              memcmp(&before, &after, sizeof before) == 0 &&
+              host_recovery_writes == writes && host_log_resets == logs &&
+              host_stj_info_clears == info_clears &&
+              host_stj_info_arms == info_arms,
+          "failed received RESTORE preserves board, journal, INFO, ply, logs and checkpoint");
+
+    host_trace = &trace;
+    NETCHESSZX_SAVE_BUILD_RESTORE_FRAME(frame, wire, 0u);
+    check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RS, frame) ==
+              SESSION_DISPATCH_HANDLED,
+          "received RESTORE waits for its second chunk");
+    NETCHESSZX_SAVE_BUILD_RESTORE_FRAME(frame, wire, 1u);
+    check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RS, frame) ==
+              SESSION_DISPATCH_EXIT &&
+              strcmp(host_last_notice, spectrum_app_overlay_load_error) == 0 &&
+              spectrum_journal_pend == 0x81u && host_recovery_writes == writes &&
+              netchesszx_session_view()->restore_rx_mask == 0u,
+          "received RESTORE BOARD failure disconnects without RA or a journal switch");
+    for (i = 0u; i < trace.count; ++i) {
+        check(strcmp(trace.observations[i].payload, "RA") != 0,
+              "failed received RESTORE never acknowledges application");
+    }
+    host_trace = 0;
+    spectrum_board_host_fail = 0u;
+
+    netchesszx_session_state.restore_rx_mask = RESTORE_RX_RECEIVE;
+    info_clears = host_stj_info_clears;
+    info_arms = host_stj_info_arms;
+    check(SESSION_APP_RESTORE_APPLY() && spectrum_journal_pend == 0xc0u &&
+              spectrum_journal_warning == 0u,
+          "successful received RESTORE marks partial history before arming it");
+    check(host_stj_info_clears == info_clears + 1u &&
+              host_stj_info_arms == info_arms + 1u,
+          "received RESTORE drops staged STJ2 INFO before the apply arms it");
+    netchesszx_session_state.restore_rx_mask = 0u;
+}
 #endif
 
 static void check_recovery_app_contract(void)
@@ -3099,7 +3734,8 @@ static void check_recovery_app_contract(void)
           "recovery fixture encodes");
     host_recovery_payload = (const uint8_t *)recovery_b64;
     host_recovery_available = 1u;
-    netchesszx_session_peer_clear();
+    /* The app says READY_GO only after marking the peer ready. */
+    netchesszx_session_peer_mark_ready();
     recovery_state = 0u;
     confirm_action = CONFIRM_NONE;
     ready_notice(SPECTRUM_GUI_MSG_OPPONENT_READY_WAIT);
@@ -3111,22 +3747,29 @@ static void check_recovery_app_contract(void)
               host_last_msg_id == SPECTRUM_GUI_MSG_RESUME_OFFER &&
               host_recovery_writes == 4u,
           "host readiness offers the newest checkpoint before any start");
+    host_recovery_retires = 0u;
     check(process_local_key('n') == 1u && confirm_action == CONFIRM_NONE &&
               host_last_msg_id == SPECTRUM_GUI_MSG_OPPONENT_READY_GO &&
               netchesszx_session_view()->game_ply == 1u &&
-              host_recovery_writes == 4u,
-          "declining the offer keeps the game state and every checkpoint");
+              host_recovery_writes == 4u && host_recovery_retires == 1u,
+          "declining the offer keeps the game state and retires the offer");
     ready_notice(SPECTRUM_GUI_MSG_OPPONENT_READY_GO);
     check(process_local_key('x') == 1u && confirm_action == CONFIRM_RESUME,
           "the offer waits for an explicit Y or N");
-    check(process_local_key('y') == 1u && confirm_action == CONFIRM_NONE,
-          "accepting the offer consumes the confirmation");
+    check(process_local_key('y') == 1u && confirm_action == CONFIRM_NONE &&
+              netchesszx_session_view()->restore_rx_mask == RESTORE_TX_PENDING,
+          "accepting the offer consumes the confirmation and asks the guest");
+    netchesszx_session_state.restore_rx_mask = RESTORE_TX_AWAIT_ACK;
+    check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RA,
+                                       (char *)NETCHESS_PROTO_RESTORE_RA) ==
+              SESSION_DISPATCH_HANDLED,
+          "guest consent to the resume is handled");
     check(netchesszx_session_view()->game_ply == 7u &&
               host_recovery_writes == 5u &&
               spectrum_restore_decode((const char *)host_recovery_saved,
                                       &snapshot, &meta) &&
               meta.ply == 7u,
-          "accepted resume applies and checkpoints through LOAD policy");
+          "accepted resume applies and checkpoints once the guest agrees");
     host_recovery_available = 0u;
     ready_notice(SPECTRUM_GUI_MSG_OPPONENT_READY_GO);
     check(confirm_action == CONFIRM_NONE &&
@@ -3213,7 +3856,7 @@ static void check_recovery_app_contract(void)
     host_recovery_write_ok = 0u;
     recovery_checkpoint();
     recovery_notify();
-    check(strcmp(host_last_notice, msg_recovery_failed) == 0,
+    check(strcmp(host_last_notice, "Recovery failed") == 0,
           "failed checkpoint reports through the resident notice path");
     host_recovery_write_ok = 1u;
     {
@@ -3361,9 +4004,9 @@ static void check_board_input_adapter(void)
                   "application cursor reset clears selection");
         }
         spectrum_board_reset();
-        check(spectrum_ux_selectable(side ? 1u : 6u, 4u) &&
-              !spectrum_ux_selectable(side ? 6u : 1u, 4u) &&
-              !spectrum_ux_selectable(4u, 4u), "application owns cell selection policy");
+        check(spectrum_ux_selectable(side ? 0x0401u : 0x0406u) &&
+              !spectrum_ux_selectable(side ? 0x0406u : 0x0401u) &&
+              !spectrum_ux_selectable(0x0404u), "application owns cell selection policy");
         spectrum_ux_selection_notice(0x0404u);
         check(strcmp(host_last_notice, "Empty e4") == 0, "empty square notice preserved");
         spectrum_ux_selection_notice(side ? 0x0401u : 0x0406u);
@@ -3373,24 +4016,93 @@ static void check_board_input_adapter(void)
         check(strcmp(host_last_notice, side ? "You play BLACK" : "You play WHITE") == 0,
               "opponent square notice preserved");
 
-        memset(cells, '.', sizeof cells);
-        cells[4] = 'k';
-        cells[60] = 'K';
-        cells[side ? 48u : 8u] = side ? 'p' : 'P';
-        spectrum_board_test_set(cells, (uint8_t)side, 0u, -1);
-        memset(&netchesszx_session_state, 0, sizeof netchesszx_session_state);
-        netchesszx_session_peer_mark_ready();
-        netchesszx_session_state.game_status_active = 1u;
-        local_turn = 1u;
-        memset(&trace, 0, sizeof trace);
-        host_trace = &trace;
-        host_fail_length = 0u;
-        check(spectrum_ux_move_intent(side ? 6u : 1u, side ? 7u : 0u) == UX_MOVE_ACCEPTED,
-              "coordinate intent enters productive session path");
-        check(strcmp(netchesszx_session_state.pending_local_move,
-                     side ? "a2a1q" : "a7a8q") == 0, "automatic queen promotion preserved");
-        check(memcmp(spectrum_board_cells(), cells, sizeof cells) == 0,
-              "coordinate intent waits for peer ACK before domain mutation");
+        for (variant = 0u; variant < 8u; ++variant) {
+            uint8_t capture = (uint8_t)(variant >= 4u);
+            uint8_t source = side ? 48u : 8u;
+            uint8_t dest = (uint8_t)((side ? 56u : 0u) + capture);
+            uint8_t choice = (uint8_t)(variant & 3u);
+            uint8_t step;
+            char expected[] = "a7a8q";
+            char promoted = side ? "qrbn"[choice] : "QRBN"[choice];
+            memset(cells, '.', sizeof cells);
+            cells[4] = 'k';
+            cells[60] = 'K';
+            cells[source] = side ? 'p' : 'P';
+            if (capture) cells[dest] = side ? 'R' : 'r';
+            spectrum_board_test_set(cells, (uint8_t)side, 0u, -1);
+            memset(&netchesszx_session_state, 0, sizeof netchesszx_session_state);
+            netchesszx_session_peer_mark_ready();
+            netchesszx_session_state.game_status_active = 1u;
+            local_turn = 1u;
+            memset(&trace, 0, sizeof trace);
+            host_trace = &trace;
+            host_fail_length = 0u;
+            confirm_action = CONFIRM_NONE;
+            netchesszx_input_edit_stop_clear_overlay();
+            host_menu_visible = host_fileui_visible = host_about_visible = 0u;
+            host_board_flipped = capture;
+            cursor_home(side ? 6u : 1u);
+            check(process_local_key(32u), "promotion source selected through board input");
+            cursor_move((side != capture) ? KEY_DOWN : KEY_UP);
+            if (capture) cursor_move(KEY_LEFT);
+            check(process_local_key(32u) && local_input_mode == SPECTRUM_EDITOR_PREVIEW,
+                  "promotion destination starts preview through board input");
+            for (step = 0u; step < choice; ++step) {
+                check(process_local_key('p'), "navigation aliases cycle the promoted piece");
+            }
+            check(host_preview[capture ? 63u - source : source] == '.' &&
+                  host_preview[capture ? 63u - dest : dest] == promoted,
+                  "promotion preview respects colour, capture and board orientation");
+            check(trace.count == 0u && netchesszx_session_state.pending_local_ply == 0u &&
+                  memcmp(spectrum_board_cells(), cells, sizeof cells) == 0,
+                  "preview neither sends nor mutates the game");
+            if (variant == 7u) {
+                unsigned interruption;
+                for (interruption = 0u; interruption < 3u; ++interruption) {
+                    if (interruption == 0u) {
+                        check(process_local_key(KEY_CANCEL), "BREAK cancels promotion");
+                    } else if (interruption == 1u) {
+                        check(process_local_key(SPECTRUM_GUI_KEY_MENU) && host_menu_visible,
+                              "menu cancels promotion before opening");
+                        spectrum_gui_hide_menu();
+                    } else {
+                        check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_DRAW,
+                                                           (char *)"DRAW") == SESSION_DISPATCH_HANDLED,
+                              "peer draw request arrives during promotion");
+                        check(process_local_key(0u) && confirm_action,
+                              "idle input cancels preview for the peer prompt");
+                    }
+                    check(!local_input_mode && netchesszx_session_state.pending_local_ply == 0u &&
+                          memcmp(spectrum_board_cells(), cells, sizeof cells) == 0 &&
+                          host_preview[63u - source] == cells[source] &&
+                          host_preview[63u - dest] == cells[dest],
+                          "cancel restores pawn and captured piece without sending a move");
+                    if (interruption == 2u) {
+                        check(process_local_key('n') && !confirm_action,
+                              "peer prompt remains usable after cancelling preview");
+                    }
+                    check(spectrum_ux_move_intent(side ? 6u : 1u,
+                                                  (uint16_t)(0x0100u | (side ? 7u : 0u))) == UX_MOVE_EDITING,
+                          "promotion can be retried after cancellation");
+                    check(process_local_key('o') && local_input[4] == 'n',
+                          "retry starts at queen and cycles backwards to knight");
+                }
+            }
+            check(process_local_key(13u) && !local_input_mode,
+                  "ENTER submits the selected promotion and closes preview");
+            if (side) { expected[1] = '2'; expected[3] = '1'; }
+            expected[2] += capture;
+            expected[4] = "qrbn"[choice];
+            check(strcmp(netchesszx_session_state.pending_local_move, expected) == 0,
+                  "selected promotion uses the existing wire move");
+            check(memcmp(spectrum_board_cells(), cells, sizeof cells) == 0,
+                  "coordinate intent waits for peer ACK before domain mutation");
+            check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_ACK_MOVE,
+                                               (char *)"ACK 1") == SESSION_DISPATCH_HANDLED_LIVE,
+                  "promotion peer ACK accepted");
+            check(spectrum_board_cells()[source] == '.' && spectrum_board_cells()[dest] == promoted,
+                  "peer ACK commits the selected piece");
+            }
         host_trace = 0;
     }
     memset(&netchesszx_session_state, 0, sizeof netchesszx_session_state);
@@ -3399,6 +4111,118 @@ static void check_board_input_adapter(void)
     local_turn = 0u;
 }
 
+static void check_preflight_retry_clears_notice(void)
+{
+    uint8_t quiet;
+
+    for (quiet = 0u; quiet < 2u; ++quiet) {
+        notify_error(msg_preflight_failed);
+        check(strcmp(host_last_notice, msg_preflight_failed) == 0,
+              "failed preflight leaves an error notice");
+        check(!connection_preflight_run(quiet),
+              "clearing the notice preserves the failed preflight result");
+        check(preflight_retry_msg == msg_preflight_failed,
+              "failed retry keeps the normal error reporting");
+    }
+    host_failed = 0u;
+}
+
+/* docs/save-format-stj2.md 3.4: "/comment" notes are encoded in place and
+   handed to the journal append, never sent as chat. */
+static void check_note_store(void)
+{
+    static const uint8_t abc[] = {3u, 0x81u, 'a', 'b' | 0x80, 'c', 0xa0u};
+    static const uint8_t erase[] = {0u, 0x81u};
+    uint8_t i;
+
+    netchesszx_session_state.game_status_active = 1u;
+    netchesszx_session_state.game_over = 0u;
+    memset(spectrum_stj_info, 0, sizeof spectrum_stj_info);
+    host_note_calls = 0u;
+    host_note_ok = 1u;
+    host_chat_calls = 0u;
+    host_last_chat_who = '\0';
+    host_last_chat_text[0] = '\0';
+
+    strcpy(local_input, "/comment abc");
+    note_store(local_input + 9);
+    check(host_note_calls == 1u && host_note_offset == 7u &&
+              memcmp(host_note_line + 7, abc, sizeof abc) == 0 &&
+              spectrum_stj_info[NETCHESSZX_STJ_INFO_NOTES] == 1u &&
+              host_chat_calls == 1u && host_last_chat_who == 'C' &&
+              strcmp(host_last_chat_text, "COMMENT: abc") == 0 &&
+              strcmp(host_last_notice, "NOTE SAVED") == 0,
+          "a note becomes 0x81LL plus text words, shows locally in CHAT and is counted");
+
+    strcpy(local_input, "/comment");
+    note_store(local_input + 8);
+    check(host_note_calls == 2u &&
+              memcmp(host_note_line + 6, erase, sizeof erase) == 0 &&
+              spectrum_stj_info[NETCHESSZX_STJ_INFO_NOTES] == 2u &&
+              host_chat_calls == 1u,
+          "an empty note is the start word alone (delete)");
+
+    strcpy(local_input, "/comment ");
+    for (i = 0u; i < 33u; ++i) {
+        strcat(local_input, "x");
+    }
+    note_store(local_input + 9);
+    check(host_note_calls == 3u && (uint8_t)host_note_line[7] == 32u &&
+              (uint8_t)host_note_line[9 + 31] == ('x' | 0x80) &&
+              host_chat_calls == 2u && host_last_chat_who == 'C' &&
+              strncmp(host_last_chat_text, "COMMENT: ", 9) == 0 &&
+              strlen(host_last_chat_text) == 41u,
+          "a typed note keeps its first 32 characters and mirrors locally");
+
+    host_note_ok = 0u;
+    strcpy(local_input, "/comment lost");
+    note_store(local_input + 9);
+    check(host_note_calls == 4u &&
+              spectrum_stj_info[NETCHESSZX_STJ_INFO_NOTES] == 3u &&
+              host_chat_calls == 2u &&
+              strcmp(host_last_notice, "NOTE NOT SAVED") == 0,
+          "a failed append is reported and not counted");
+    host_note_ok = 1u;
+
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_NOTES] = NETCHESSZX_STJ_NOTES_MAX;
+    strcpy(local_input, "/comment full");
+    note_store(local_input + 9);
+    check(host_note_calls == 4u && host_chat_calls == 2u &&
+              strcmp(host_last_notice, "NOTE LIMIT") == 0,
+          "the 65th note is refused before any I/O");
+
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_NOTES] = 0u;
+    netchesszx_session_state.game_status_active = 0u;
+    strcpy(local_input, "/comment idle");
+    note_store(local_input + 9);
+    check(host_note_calls == 4u && host_chat_calls == 2u &&
+              strcmp(host_last_notice, "NOTE NOT SAVED") == 0,
+          "outside a game there is no history to note");
+    local_input[0] = '\0';
+    host_failed = 0u;
+}
+
+#ifdef NETCHESSZX_JOURNAL_HOOK
+/* An STJ of a version above 2 gets its own notice, not "Load failed". */
+static void check_load_newer_version(void)
+{
+    memset(&netchesszx_session_state, 0, sizeof netchesszx_session_state);
+    host_last_notice[0] = '\0';
+    host_failed = 0u;
+    host_load_result = SPECTRUM_OVL_SAVELOAD_ERR_NEWER;
+    local_load_game("STJ3");
+    check(!host_failed && strcmp(host_last_notice, "NEWER SAVE VERSION") == 0,
+          "a newer save version is named, not reported as a damaged file");
+    host_load_result = SPECTRUM_OVL_SAVELOAD_ERR_DATA;
+    host_last_msg_id = 0xffu;
+    local_load_game("BAD");
+    check(host_last_msg_id == SPECTRUM_GUI_MSG_LOAD_FAIL,
+          "a damaged file keeps the generic LOAD failure");
+    host_load_result = 0u;
+    host_failed = 0u;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     DirectParityTrace reference;
@@ -3406,6 +4230,11 @@ int main(int argc, char **argv)
     uint8_t i;
     uint8_t ran = 0u;
 
+    check_preflight_retry_clears_notice();
+    check_note_store();
+#ifdef NETCHESSZX_JOURNAL_HOOK
+    check_load_newer_version();
+#endif
     check_restore_host_color_guard();
 #ifdef NETCHESSZX_NEXT
     check_direct_recovery_budget_rearmed();
@@ -3413,6 +4242,9 @@ int main(int argc, char **argv)
     check_restore_codec_contract();
     check_loaded_timers_survive_application();
     check_restore_orientation();
+#ifdef NETCHESSZX_BOARD_3D
+    check_restore_ula_presentation();
+#endif
     check_load_preserves_pending_wire();
 #ifdef NETCHESSZX_RECOVERY
     check_recovery_app_contract();
@@ -3421,6 +4253,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef SPECTRUM_BOARD_RESTORE_CAN_FAIL
     check_restore_board_lost();
+    check_received_restore_board_lost();
     check_takeback_board_lost();
 #endif
 #endif
@@ -3438,6 +4271,8 @@ int main(int argc, char **argv)
     check_chat_editor_during_pending_control();
     check_non_chat_input_liveness_status();
     check_about_dismisses_before_confirmation();
+    check_file_overwrite_confirmation();
+    check_live_game_stats();
     check_game_stats_keys();
 #ifdef NETCHESSZX_SPECTRANEXT
     check_direct_setup_socket_close();
@@ -3446,6 +4281,7 @@ int main(int argc, char **argv)
     check_mqtt_peer_loss_blocks_taboption();
     check_mqtt_peer_identity_reset();
     check_direct_guest_disconnect_forgets_side();
+    check_disconnect_clears_cursor();
     for (i = 0u; i < direct_parity_scenario_count; ++i) {
         const DirectParityScenario *scenario = &direct_parity_scenarios[i];
 

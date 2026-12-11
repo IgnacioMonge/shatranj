@@ -1,6 +1,6 @@
 #include "chess_helpers.h"
 #include "common/chess/rules_compact.h"
-#include <QHostAddress>
+#include <QList>
 
 namespace ChessHelpers {
 
@@ -103,23 +103,6 @@ bool isMoveSyntaxOk(const QString &move)
     if (!moveCoreSyntaxOk(move)) return false;
     if (move.size() == 4) return true;
     return isPromotionPiece(move.at(4));
-}
-
-bool isMqttRoomSyntaxOk(const QString &room)
-{
-    if (room.size() != 6 || !room.startsWith(QStringLiteral("NC"))) return false;
-    for (const QChar ch : room.sliced(2)) {
-        const ushort c = ch.unicode();
-        if ((c >= 'A' && c <= 'F') || (c >= '0' && c <= '9')) continue;
-        return false;
-    }
-    return true;
-}
-
-bool isDirectIpSyntaxOk(const QString &host)
-{
-    QHostAddress address;
-    return address.setAddress(host) && address.protocol() == QAbstractSocket::IPv4Protocol && !address.isNull();
 }
 
 QString fenFromCompact(const CompactRulesState &state, int fullmove)

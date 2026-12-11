@@ -15,15 +15,60 @@
 #error RECOVERY operations must match the overlay entry ABI
 #endif
 
+#ifdef NETCHESSZX_JOURNAL_HOOK
+#if SPECTRUM_SAVELOAD_ERR_NEWER != SPECTRUM_OVL_SAVELOAD_ERR_NEWER
+#error SAVELOAD result codes must match the overlay context ABI
+#endif
+uint8_t spectrum_saveload_result(void)
+{
+    return spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT];
+}
+#endif
+
 uint8_t spectrum_saveload_run(uint8_t entry, const char *name,
-                              const char *buf)
+                              const char *buf) NETCHESSZX_CALLEE
 {
     volatile uint8_t *ctx = spectrum_overlay_context;
     uint16_t name_ptr = (uint16_t)name;
     uint16_t buf_ptr = (uint16_t)buf;
     uint8_t overlay = SPECTRUM_OVL_SAVELOAD;
 
-    if (entry & 0x80u) {
+    if (entry == SPECTRUM_SAVELOAD_OVERWRITE) {
+#ifndef ATLAS_PGN_TEXT
+        return 0u;
+#else
+        char slot[3];
+        char stamped[9];
+        uint16_t stamp_ptr = (uint16_t)stamped;
+
+        if (!spectrum_saveload_run(SPECTRUM_STORAGE_PREPARE, name, buf)) {
+            return 0u;
+        }
+        slot[0] = name[0];
+        slot[1] = name[1];
+        slot[2] = '\0';
+        SPECTRUM_OVL_CTX_SET16(5u, 6u, stamp_ptr);
+        if (!spectrum_saveload_run(SPECTRUM_SAVELOAD_STAGE, slot, buf)) {
+            (void)spectrum_saveload_repair();
+            return 0u;
+        }
+#ifdef NETCHESSZX_SPECTRANEXT
+        if (!spectrum_saveload_write(name, buf)) { return 0u; }
+#endif
+        return spectrum_saveload_run(SPECTRUM_STORAGE_PUBLISH, name, stamped);
+#endif
+    }
+
+    if (entry >= SPECTRUM_STORAGE_PREPARE && entry <= SPECTRUM_STORAGE_REPAIR) {
+#ifndef ATLAS_PGN_TEXT
+        return (uint8_t)(entry == SPECTRUM_STORAGE_REPAIR);
+#else
+        overlay = SPECTRUM_OVL_PGN_TEXT;
+        entry -= SPECTRUM_STORAGE_PREPARE - 1u;
+#endif
+    }
+
+    else if (entry & 0x80u) {
         entry &= 0x7fu;
         overlay = SPECTRUM_OVL_CONFIG;
     }
@@ -36,8 +81,9 @@ uint8_t spectrum_saveload_run(uint8_t entry, const char *name,
 #endif
 #if !defined(NETCHESSZX_NEXT) && !defined(NETCHESSZX_NEXT_BANKING) && \
     !defined(NETCHESSZX_SPECTRANEXT)
-    else if (entry < 2u) {
+    else if (entry < 2u || entry == SPECTRUM_SAVELOAD_STAGE) {
         overlay = SPECTRUM_OVL_JOURNAL;
+        if (entry == SPECTRUM_SAVELOAD_STAGE) { entry = 2u; }
     }
 #endif
 
