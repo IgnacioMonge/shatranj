@@ -7,6 +7,8 @@ are documented here.
 
 ## [Unreleased]
 
+## [1.5] - 2026-12-11 - Move by Move
+
 ### Added
 
 - 3D boards on every client. Classic and Spectranext draw a 3D board on the
@@ -691,7 +693,8 @@ Initial public release of Shatranj for ZX Spectrum 48K and Windows.
 - Direct TCP requires a reachable host; MQTT is the alternative when direct
   routing is unavailable.
 
-[Unreleased]: https://github.com/IgnacioMonge/netchesszx/compare/v1.4...main
+[Unreleased]: https://github.com/IgnacioMonge/shatranj/compare/v1.5...main
+[1.5]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.5
 [1.4]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4
 [1.3]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.3
 [1.2]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.2
