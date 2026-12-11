@@ -1401,12 +1401,17 @@ bool runEngineInstallerHardeningCase()
             return false;
         }
 
-        // Connection refused (offline/network error) must fail instead of pickPinned().
-        QTcpServer closedPicker;
-        if (!closedPicker.listen(QHostAddress::LocalHost, 0)) return false;
-        const quint16 closedPort = closedPicker.serverPort();
-        closedPicker.close();
-        if (!runLatest(QUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(closedPort)),
+        // A dropped connection (network error) must fail instead of pickPinned().
+        // Not a closed port: macOS CI runners never refuse it, so connect hangs.
+        QTcpServer dropServer;
+        if (!dropServer.listen(QHostAddress::LocalHost, 0)) return false;
+        QObject::connect(&dropServer, &QTcpServer::newConnection, [&dropServer]() {
+            while (QTcpSocket *socket = dropServer.nextPendingConnection()) {
+                socket->abort();
+                socket->deleteLater();
+            }
+        });
+        if (!runLatest(QUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(dropServer.serverPort())),
                        QByteArray(), found, error, asset)) {
             std::fputs("FAIL: network error checkLatest timed out\n", stderr);
             return false;
