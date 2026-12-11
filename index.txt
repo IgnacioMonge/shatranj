@@ -1,5 +1,5 @@
 type=file name=boot.zx size=55
-type=file name=SHATRANJ.tap size=42361
-type=file name=SHATRANJ.OVL size=43323
-type=file name=SHATRANJ.DAT size=7513
-type=file name=package.json size=687
+type=file name=SHATRANJ.tap size=42690
+type=file name=SHATRANJ.OVL size=65512
+type=file name=SHATRANJ.DAT size=10585
+type=file name=package.json size=688

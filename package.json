@@ -7,21 +7,21 @@
     },
     {
       "name": "SHATRANJ.tap",
-      "sha256": "6b6e27692d89a7693fa5367f03e27164a65ac536c84fd2d0943f8a963d58c82f",
-      "size": 42361
+      "sha256": "baee79226491aac616a28e6430b0c677d7a840ef1a21f64ccf12bcf9535fef1b",
+      "size": 42690
     },
     {
       "name": "SHATRANJ.OVL",
-      "sha256": "da3719033cd6b599c60ea67f1584ab5a42e3bed649f2e085847e46faf4cc35c5",
-      "size": 43323
+      "sha256": "c5ccffdf75e5f5b30bf068b3f3f84bda94af9377761bbbecf90401127fc0f79b",
+      "size": 65512
     },
     {
       "name": "SHATRANJ.DAT",
-      "sha256": "8d89337d722f96d13ce022e48bccb9e553b3bfe3a5ea6f2353bb7332cc31b81e",
-      "size": 7513
+      "sha256": "91c2b4b6503b1881e197fb00cea6667b5752df955d4c38978061cbd47121f6a3",
+      "size": 10585
     }
   ],
   "minimum_firmware": "1.0",
   "resource": "Shatranj direct HTTPS",
-  "version": "1.4"
+  "version": "1.5"
 }
