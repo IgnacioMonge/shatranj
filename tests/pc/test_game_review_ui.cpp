@@ -129,7 +129,12 @@ int main(int argc, char **argv)
     dialog.show();
     dialog.activateWindow();
     next->setFocus();
-    QApplication::processEvents();
+    // Window shortcuts fire only once the window manager activates the dialog.
+    QElapsedTimer activation;
+    activation.start();
+    do {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+    } while (!dialog.isActiveWindow() && activation.elapsed() < 2000);
     key(dialog, Qt::Key_Home);
     key(dialog, Qt::Key_Left);
     check(dialog.currentIndex() == 0, "Home/left clamp");

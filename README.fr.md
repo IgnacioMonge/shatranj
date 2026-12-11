@@ -56,7 +56,7 @@ peu pratique. Vous n’avez besoin ni d’un compte ni d’un serveur central de
   </picture>
 </p>
 
-- **La 3D sur tous les écrans.** Classic (avec 128 Kio de RAM divMMC) et Spectranext dessinent les pièces CLASSIC, ISOMET et SCULPT. Sur Next, CALIF, MPCHESS et TOTOY ont leurs propres modèles 3D. Sur ordinateur, faites pivoter la caméra et zoomez. Changez VIEW dans Setup ou en cours de partie.
+- **La 3D sur tous les écrans.** Classic et Spectranext dessinent les pièces CLASSIC, ISOMET et SCULPT. Sur Next, CALIF, MPCHESS et TOTOY ont leurs propres modèles 3D. Sur ordinateur, faites pivoter la caméra et zoomez. Changez VIEW dans Setup ou en cours de partie.
 - **Revoir une partie hors ligne.** Parcourez un PGN ou une partie Spectrum enregistrée, coup par coup, sur Spectrum ou sur ordinateur. Sur Spectrum, **GOTO** saute à un coup, **AUTO** rejoue la partie et **F** marque un favori.
 - **Notes privées.** Sur Spectrum, **OFFER → NOTE** attache une note à la position. Elle est enregistrée avec la partie et réapparaît quand vous la revoyez sur Spectrum ou sur ordinateur.
 - **Promotion en n’importe quelle pièce sur Spectrum.** Prévisualisez dame, tour, fou ou cavalier sur la case, puis confirmez.

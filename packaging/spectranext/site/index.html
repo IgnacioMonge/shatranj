@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shatranj for Spectranext</title>
-<meta name="description" content="Shatranj @VERSION@ @CODENAME@: online chess for the ZX Spectrum family. Play on Spectranext straight from the web or install it on the cartridge.">
+<title>Shatranj for SpectraNext</title>
+<meta name="description" content="Shatranj @VERSION@ @CODENAME@: online chess for the ZX Spectrum family. Play on SpectraNext straight from the web or install it on the cartridge.">
 <meta name="theme-color" content="#07090d">
 <meta property="og:title" content="Shatranj @VERSION@ · @CODENAME@">
-<meta property="og:description" content="Online chess across ZX Spectrum Classic, Next, Spectranext, Windows, macOS, and Linux.">
+<meta property="og:description" content="Online chess across ZX Spectrum Classic, Next, SpectraNext, Windows, macOS, and Linux.">
 <meta property="og:image" content="img/hero.jpg">
 <link rel="icon" type="image/png" href="img/icon.png">
 <style>
@@ -36,7 +36,12 @@
       var(--bg);
     -webkit-font-smoothing: antialiased;
   }
-  [data-lang="en"] [lang="es"], [data-lang="es"] [lang="en"] { display: none !important; }
+  [data-lang="en"] [lang]:not([lang="en"]),
+  [data-lang="es"] [lang]:not([lang="es"]),
+  [data-lang="fr"] [lang]:not([lang="fr"]),
+  [data-lang="de"] [lang]:not([lang="de"]),
+  [data-lang="zh-CN"] [lang]:not([lang="zh-CN"]),
+  [data-lang="ja"] [lang]:not([lang="ja"]) { display: none !important; }
   a { color: var(--cyan); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .wrap { width: min(1080px, 100% - 32px); margin: 0 auto; }
@@ -54,7 +59,7 @@
                 linear-gradient(0deg, var(--bg), transparent 45%);
   }
   .hero .wrap { position: relative; z-index: 1; padding: 28px 0 64px; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
   .badge {
     display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
     font: 600 13px/1 var(--mono); letter-spacing: 0.04em; color: var(--text);
@@ -64,9 +69,10 @@
   .lang { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
   .lang button {
     font: 600 12px/1 var(--mono); color: var(--muted); background: transparent; border: 0;
-    padding: 8px 12px; cursor: pointer;
+    padding: 8px 10px; cursor: pointer;
   }
   .lang button[aria-pressed="true"] { color: var(--bg); background: var(--text); }
+  h1 { margin: 0; }
   .logo { display: block; width: min(520px, 88%); height: auto; margin: 56px 0 18px; filter: drop-shadow(0 6px 30px rgba(0, 0, 0, 0.6)); }
   .stripes { display: flex; width: 168px; height: 8px; transform: skewX(-35deg); margin: 0 0 22px 6px; }
   .stripes span { flex: 1; }
@@ -116,7 +122,9 @@
   }
   .note b { color: #fff; }
 
-  .shots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  /* The builder marks panoramic screenshots "wide": they take a whole row. */
+  .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 14px; align-items: start; }
+  .shots .wide { grid-column: 1 / -1; }
   figure { margin: 0; }
   .shot {
     display: block; width: 100%; height: auto; border-radius: 12px;
@@ -127,12 +135,12 @@
   .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   .feature { padding: 20px; border-radius: 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); }
   .feature .ico { font-size: 22px; line-height: 1; }
-  .feature h4 { margin: 10px 0 4px; font-size: 16.5px; }
+  .feature h3 { margin: 10px 0 4px; font-size: 16.5px; }
   .feature p { margin: 0; color: var(--muted); font-size: 14.5px; }
 
   .platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   .platform { padding: 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
-  .platform h4 { margin: 0 0 4px; font-size: 16.5px; }
+  .platform h3 { margin: 0 0 4px; font-size: 16.5px; }
   .platform p { margin: 0 0 12px; color: var(--muted); font-size: 14.5px; }
   .platform .files { font: 600 13px/1.5 var(--mono); color: var(--text); }
 
@@ -141,8 +149,7 @@
   footer nav { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 
   @media (max-width: 860px) {
-    .cards, .features, .platforms { grid-template-columns: 1fr; }
-    .shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cards, .features, .platforms, .shots { grid-template-columns: 1fr; }
     .logo { margin-top: 40px; }
   }
   @media (prefers-reduced-motion: no-preference) {
@@ -159,41 +166,81 @@
       <div class="lang" role="group" aria-label="Language">
         <button type="button" data-set-lang="en" aria-pressed="true">EN</button>
         <button type="button" data-set-lang="es" aria-pressed="false">ES</button>
+        <button type="button" data-set-lang="fr" aria-pressed="false">FR</button>
+        <button type="button" data-set-lang="de" aria-pressed="false">DE</button>
+        <button type="button" data-set-lang="zh-CN" aria-pressed="false">中文</button>
+        <button type="button" data-set-lang="ja" aria-pressed="false">日本語</button>
       </div>
     </div>
-    <img class="logo" src="img/logo.png" width="1342" height="497" alt="Shatranj">
+    <h1><img class="logo" src="img/logo.png" width="1342" height="497" alt="Shatranj"></h1>
     <div class="stripes" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
     <p class="tagline" lang="en">Online chess for the ZX Spectrum family and modern desktops.</p>
     <p class="tagline" lang="es">Ajedrez en línea para la familia ZX Spectrum y los escritorios actuales.</p>
-    <p class="sub" lang="en">Play on Spectranext straight from this page's address, or install it on the
-      cartridge. Every Shatranj client plays every other one: Classic, Next, Spectranext, Windows, macOS,
-      and Linux, over Direct TCP or MQTT.</p>
-    <p class="sub" lang="es">Juega en Spectranext directamente desde la dirección de esta página o instálalo en
-      el cartucho. Todos los clientes de Shatranj juegan entre sí: Classic, Next, Spectranext, Windows, macOS
-      y Linux, por Direct TCP o MQTT.</p>
+    <p class="tagline" lang="fr">Les échecs en ligne pour la famille ZX Spectrum et les ordinateurs actuels.</p>
+    <p class="tagline" lang="de">Online-Schach für die ZX-Spectrum-Familie und aktuelle Desktop-Rechner.</p>
+    <p class="tagline" lang="zh-CN">面向 ZX Spectrum 系列和现代桌面电脑的在线国际象棋。</p>
+    <p class="tagline" lang="ja">ZX Spectrum ファミリーと現代のデスクトップで遊べるオンラインチェス。</p>
+    <p class="sub" lang="en">Play on SpectraNext straight from this page's address, or install it on the
+      cartridge. Every Shatranj client plays every other one: Classic, Next, SpectraNext, Windows, macOS,
+      and Linux, over DIRECT or MQTT.</p>
+    <p class="sub" lang="es">Juega en SpectraNext directamente desde la dirección de esta página o instálalo en
+      el cartucho. Todos los clientes de Shatranj juegan entre sí: Classic, Next, SpectraNext, Windows, macOS
+      y Linux, por DIRECT o MQTT.</p>
+    <p class="sub" lang="fr">Jouez sur SpectraNext directement depuis l’adresse de cette page, ou installez le
+      jeu sur la cartouche. Tous les clients Shatranj jouent entre eux : Classic, Next, SpectraNext, Windows,
+      macOS et Linux, via DIRECT ou MQTT.</p>
+    <p class="sub" lang="de">Spiele auf dem SpectraNext direkt über die Adresse dieser Seite oder installiere das
+      Spiel auf der Cartridge. Jeder Shatranj-Client spielt gegen jeden anderen: Classic, Next, SpectraNext,
+      Windows, macOS und Linux, über DIRECT oder MQTT.</p>
+    <p class="sub" lang="zh-CN">在 SpectraNext 上可以直接通过本页地址启动，也可以安装到卡带。所有 Shatranj
+      客户端都能互相对弈：Classic、Next、SpectraNext、Windows、macOS 和 Linux，通过 DIRECT 或 MQTT 连接。</p>
+    <p class="sub" lang="ja">SpectraNext ではこのページのアドレスからそのまま起動するか、カートリッジにインストールできます。
+      Classic、Next、SpectraNext、Windows、macOS、Linux のどの Shatranj クライアントも、DIRECT または MQTT で互いに対局できます。</p>
     <div class="cta">
-      <a class="btn primary" href="#spectranext"><span lang="en">Play on Spectranext</span><span lang="es">Jugar en Spectranext</span> →</a>
-      <a class="btn" href="https://github.com/IgnacioMonge/shatranj/releases/latest"><span lang="en">Downloads for other platforms</span><span lang="es">Descargas para otras plataformas</span></a>
+      <a class="btn primary" href="#spectranext"><span lang="en">Play on SpectraNext</span><span lang="es">Jugar en SpectraNext</span><span lang="fr">Jouer sur SpectraNext</span><span lang="de">Auf dem SpectraNext spielen</span><span lang="zh-CN">在 SpectraNext 上开玩</span><span lang="ja">SpectraNext で遊ぶ</span> →</a>
+      <a class="btn" href="https://github.com/IgnacioMonge/shatranj/releases/latest"><span lang="en">Downloads for other platforms</span><span lang="es">Descargas para otras plataformas</span><span lang="fr">Téléchargements pour les autres plateformes</span><span lang="de">Downloads für andere Plattformen</span><span lang="zh-CN">其他平台的下载</span><span lang="ja">他の機種・OS 向けダウンロード</span></a>
     </div>
   </div>
 </header>
 
 <main class="wrap">
   <section id="spectranext">
-    <p class="eyebrow">Spectranext</p>
+    <p class="eyebrow">SpectraNext</p>
     <h2 lang="en">Two ways to start</h2>
     <h2 lang="es">Dos formas de empezar</h2>
+    <h2 lang="fr">Deux façons de commencer</h2>
+    <h2 lang="de">Zwei Wege zum Start</h2>
+    <h2 lang="zh-CN">两种启动方式</h2>
+    <h2 lang="ja">2通りの始め方</h2>
     <p class="lead" lang="en">Connect the cartridge to Wi-Fi, open its menu and choose <strong>Load Resource URL</strong>.
       Your settings and saved games live in the cartridge's local storage either way, and both options share them.</p>
     <p class="lead" lang="es">Conecta el cartucho a la Wi-Fi, abre su menú y elige <strong>Load Resource URL</strong>.
       La configuración y las partidas guardadas viven en el almacenamiento local del cartucho en ambos casos,
       y las dos opciones las comparten.</p>
+    <p class="lead" lang="fr">Connectez la cartouche au Wi-Fi, ouvrez son menu et choisissez <strong>Load Resource URL</strong>.
+      Dans les deux cas, la configuration et les parties sauvegardées restent dans le stockage local de la
+      cartouche, et les deux options les partagent.</p>
+    <p class="lead" lang="de">Verbinde die Cartridge mit dem WLAN, öffne ihr Menü und wähle <strong>Load Resource URL</strong>.
+      In beiden Fällen liegen Einstellungen und gespeicherte Partien im lokalen Speicher der Cartridge, und
+      beide Wege nutzen sie gemeinsam.</p>
+    <p class="lead" lang="zh-CN">将卡带连上 Wi-Fi，打开菜单并选择 <strong>Load Resource URL</strong>。
+      无论哪种方式，设置和存档都保存在卡带的本地存储中，两种方式共用。</p>
+    <p class="lead" lang="ja">カートリッジを Wi-Fi に接続し、メニューから <strong>Load Resource URL</strong> を選びます。
+      どちらの方法でも設定とセーブはカートリッジのローカルストレージに保存され、両方で共有されます。</p>
     <div class="cards">
       <article class="card web">
         <span class="kicker" lang="en">Nothing to install</span>
         <span class="kicker" lang="es">Sin instalar nada</span>
+        <span class="kicker" lang="fr">Rien à installer</span>
+        <span class="kicker" lang="de">Ohne Installation</span>
+        <span class="kicker" lang="zh-CN">无需安装</span>
+        <span class="kicker" lang="ja">インストール不要</span>
         <h3 lang="en">Play from the web</h3>
         <h3 lang="es">Juega desde la web</h3>
+        <h3 lang="fr">Jouer depuis le Web</h3>
+        <h3 lang="de">Aus dem Web starten</h3>
+        <h3 lang="zh-CN">从网络启动</h3>
+        <h3 lang="ja">ウェブ経由で起動</h3>
         <code class="url" data-site-url="">https://<wbr>ignaciomonge.github.io/<wbr>shatranj/</code>
         <ol lang="en">
           <li>Enter this address in <strong>Load Resource URL</strong>.</li>
@@ -205,12 +252,40 @@
           <li>Shatranj se descarga y arranca al momento; no se copia nada al cartucho.</li>
           <li>Cada arranque descarga la versión publicada, así que siempre juegas la última.</li>
         </ol>
+        <ol lang="fr">
+          <li>Saisissez cette adresse dans <strong>Load Resource URL</strong>.</li>
+          <li>Shatranj se télécharge et démarre aussitôt ; rien n’est copié sur la cartouche.</li>
+          <li>Chaque démarrage récupère la version publiée : vous jouez toujours à la dernière.</li>
+        </ol>
+        <ol lang="de">
+          <li>Gib diese Adresse unter <strong>Load Resource URL</strong> ein.</li>
+          <li>Shatranj wird geladen und startet sofort; auf die Cartridge wird nichts kopiert.</li>
+          <li>Jeder Start lädt die veröffentlichte Version, du spielst also immer die neueste.</li>
+        </ol>
+        <ol lang="zh-CN">
+          <li>在 <strong>Load Resource URL</strong> 中输入此地址。</li>
+          <li>Shatranj 会立即下载并启动，不会向卡带复制任何文件。</li>
+          <li>每次启动都会获取已发布的版本，因此你玩的始终是最新版。</li>
+        </ol>
+        <ol lang="ja">
+          <li><strong>Load Resource URL</strong> にこのアドレスを入力します。</li>
+          <li>Shatranj がすぐにダウンロードされて起動します。カートリッジには何もコピーされません。</li>
+          <li>起動のたびに公開中の版を取得するので、常に最新版で遊べます。</li>
+        </ol>
       </article>
       <article class="card install">
         <span class="kicker" lang="en">Works without the web</span>
         <span class="kicker" lang="es">Funciona sin la web</span>
+        <span class="kicker" lang="fr">Fonctionne sans le Web</span>
+        <span class="kicker" lang="de">Funktioniert ohne Web</span>
+        <span class="kicker" lang="zh-CN">不依赖网页</span>
+        <span class="kicker" lang="ja">ウェブがなくても動作</span>
         <h3 lang="en">Install on the cartridge</h3>
         <h3 lang="es">Instálalo en el cartucho</h3>
+        <h3 lang="fr">Installer sur la cartouche</h3>
+        <h3 lang="de">Auf der Cartridge installieren</h3>
+        <h3 lang="zh-CN">安装到卡带</h3>
+        <h3 lang="ja">カートリッジにインストール</h3>
         <code class="url" data-site-url="install/">https://<wbr>ignaciomonge.github.io/<wbr>shatranj/<wbr>install/</code>
         <ol lang="en">
           <li>Enter this address in <strong>Load Resource URL</strong>.</li>
@@ -222,24 +297,75 @@
           <li>El instalador guiado copia Shatranj al almacenamiento local y lo inicia.</li>
           <li>En adelante, inicia <code>SHATRANJ.ZX</code> desde el XFS local. Vuelve a cargar la dirección para actualizar.</li>
         </ol>
+        <ol lang="fr">
+          <li>Saisissez cette adresse dans <strong>Load Resource URL</strong>.</li>
+          <li>L’installateur guidé copie Shatranj dans le stockage local et le lance.</li>
+          <li>Ensuite, lancez <code>SHATRANJ.ZX</code> depuis le XFS local. Rechargez l’adresse pour mettre à jour.</li>
+        </ol>
+        <ol lang="de">
+          <li>Gib diese Adresse unter <strong>Load Resource URL</strong> ein.</li>
+          <li>Das geführte Installationsprogramm kopiert Shatranj in den lokalen Speicher und startet es.</li>
+          <li>Danach startest du <code>SHATRANJ.ZX</code> aus dem lokalen XFS. Lade die Adresse erneut, um zu aktualisieren.</li>
+        </ol>
+        <ol lang="zh-CN">
+          <li>在 <strong>Load Resource URL</strong> 中输入此地址。</li>
+          <li>引导式安装程序会将 Shatranj 复制到本地存储并启动。</li>
+          <li>此后从本地 XFS 启动 <code>SHATRANJ.ZX</code>。再次加载此地址即可更新。</li>
+        </ol>
+        <ol lang="ja">
+          <li><strong>Load Resource URL</strong> にこのアドレスを入力します。</li>
+          <li>ガイド付きインストーラーが Shatranj をローカルストレージにコピーして起動します。</li>
+          <li>以降はローカル XFS から <code>SHATRANJ.ZX</code> を起動します。更新するにはアドレスを再度読み込みます。</li>
+        </ol>
       </article>
     </div>
     <div class="note">
       <span aria-hidden="true">⚠</span>
-      <span lang="en">Both options need <b>Spectranext firmware 1.0 or later</b>. Older firmware shows
+      <span lang="en">Both options need <b>SpectraNext firmware 1.0 or later</b>. Older firmware shows
         <code>FIRMWARE OUTDATED: SEE README</code>; update the cartridge first.
-        <b>MATCH needs firmware 1.2 or later</b> and players on different public IP addresses.</span>
-      <span lang="es">Las dos opciones necesitan <b>firmware de Spectranext 1.0 o posterior</b>. Con un firmware
+        <b>Public MATCH requires firmware 1.2+</b>; private games need firmware with joining codes. If the lobby
+        fails to register on 1.2 or 1.3, update to 1.4. MATCH links cartridges on different public networks;
+        on the same LAN, use DIRECT.</span>
+      <span lang="es">Las dos opciones necesitan <b>firmware de SpectraNext 1.0 o posterior</b>. Con un firmware
         anterior aparece <code>FIRMWARE OUTDATED: SEE README</code>; actualiza antes el cartucho.
-        <b>MATCH necesita firmware 1.2 o posterior</b> y jugadores con distintas IP públicas.</span>
+        <b>El MATCH público requiere firmware 1.2 o posterior</b> y el privado, firmware con códigos de acceso.
+        Si la sala no aparece con 1.2 o 1.3, actualiza a 1.4. MATCH une cartuchos en redes públicas distintas;
+        en la misma red local usa DIRECT.</span>
+      <span lang="fr">Les deux options nécessitent le <b>micrologiciel SpectraNext 1.0 ou ultérieur</b>. Un
+        micrologiciel plus ancien affiche <code>FIRMWARE OUTDATED: SEE README</code> ; mettez d’abord la cartouche
+        à jour. <b>Le MATCH public nécessite le micrologiciel 1.2 ou ultérieur</b> et les parties privées, la prise
+        en charge des codes. Si le salon n’apparaît pas en 1.2 ou 1.3, passez en 1.4. MATCH relie des cartouches
+        sur des réseaux publics distincts ; sur le même réseau local, utilisez DIRECT.</span>
+      <span lang="de">Beide Wege brauchen <b>SpectraNext-Firmware ab 1.0</b>. Ältere Firmware zeigt
+        <code>FIRMWARE OUTDATED: SEE README</code>; aktualisiere zuerst die Cartridge.
+        <b>Öffentliches MATCH braucht Firmware ab 1.2</b>, private Partien eine Firmware mit Beitrittscodes.
+        Falls unter 1.2 oder 1.3 keine Lobby erscheint, aktualisiere auf 1.4. MATCH verbindet Cartridges in
+        unterschiedlichen öffentlichen Netzen; im selben LAN verwende DIRECT.</span>
+      <span lang="zh-CN">两种方式都需要 <b>SpectraNext 固件 1.0 或以上</b>。旧固件会显示
+        <code>FIRMWARE OUTDATED: SEE README</code>，请先升级卡带。<b>公开 MATCH 需要 1.2 或以上固件</b>，
+        私人对局还需要固件支持加入代码。如果 1.2 或 1.3 上无法注册房间，请升级固件至 1.4。MATCH
+        用于处于不同公网的卡带；在同一局域网内请用 DIRECT。</span>
+      <span lang="ja">どちらの方法も <b>SpectraNext ファームウェア 1.0 以降</b>が必要です。古いファームウェアでは
+        <code>FIRMWARE OUTDATED: SEE README</code> と表示されるので、先にカートリッジを更新してください。
+        <b>公開 MATCH はファームウェア 1.2 以降</b>、非公開対局には参加コード対応版が必要です。1.2 や 1.3
+        でロビーに登録されない場合は 1.4 に更新してください。MATCH は異なる公開ネットワーク上のカートリッジ同士で使います。
+        同じ LAN 内なら DIRECT を使います。</span>
     </div>
   </section>
 
   <section>
     <p class="eyebrow" lang="en">On screen</p>
     <p class="eyebrow" lang="es">En pantalla</p>
-    <h2 lang="en">Meet your next opponent with MATCH</h2>
-    <h2 lang="es">Encuentra tu próximo rival con MATCH</h2>
+    <p class="eyebrow" lang="fr">À l’écran</p>
+    <p class="eyebrow" lang="de">Auf dem Bildschirm</p>
+    <p class="eyebrow" lang="zh-CN">界面一览</p>
+    <p class="eyebrow" lang="ja">画面</p>
+    <h2 lang="en">Play on a 3D board, then review the game</h2>
+    <h2 lang="es">Juega en perspectiva y repasa la partida</h2>
+    <h2 lang="fr">Jouez en perspective, puis rejouez la partie</h2>
+    <h2 lang="de">Am 3D-Brett spielen, dann die Partie nachspielen</h2>
+    <h2 lang="zh-CN">立体棋盘对弈，赛后离线复盘</h2>
+    <h2 lang="ja">立体盤で対局し、あとで棋譜を再現</h2>
     <div class="shots">
       @SHOTS@
     </div>
@@ -248,63 +374,124 @@
   <section>
     <p class="eyebrow" lang="en">New in @VERSION@</p>
     <p class="eyebrow" lang="es">Novedades de la @VERSION@</p>
+    <p class="eyebrow" lang="fr">Nouveautés de la @VERSION@</p>
+    <p class="eyebrow" lang="de">Neu in @VERSION@</p>
+    <p class="eyebrow" lang="zh-CN">@VERSION@ 新功能</p>
+    <p class="eyebrow" lang="ja">@VERSION@ の新機能</p>
     <h2>@CODENAME@</h2>
     <div class="features">
-      <div class="feature"><div class="ico">♞</div>
-        <h4 lang="en">Find a rival with MATCH</h4><h4 lang="es">Encuentra rival con MATCH</h4>
-        <p lang="en">Spectranext pairs the cartridges. No address, port forwarding or MQTT room to exchange.</p>
-        <p lang="es">Spectranext empareja los cartuchos. Sin intercambiar direcciones, abrir puertos ni acordar una sala MQTT.</p></div>
-      <div class="feature"><div class="ico">⏻</div>
-        <h4 lang="en">CREATE your game</h4><h4 lang="es">Crea tu partida con CREATE</h4>
-        <p lang="en">Choose your name and colour, then wait on Shatranj's own screen for a guest.</p>
-        <p lang="es">Elige nombre y color y espera al invitado en la propia pantalla de Shatranj.</p></div>
-      <div class="feature"><div class="ico">☰</div>
-        <h4 lang="en">JOIN from the host list</h4><h4 lang="es">Elige anfitrión con JOIN</h4>
-        <p lang="en">Up to nine hosts with their colours. UP/DOWN selects, ENTER or SPACE connects, BREAK cancels.</p>
-        <p lang="es">Hasta nueve anfitriones con su color. ARRIBA/ABAJO selecciona, ENTER o SPACE conecta y BREAK cancela.</p></div>
+      <div class="feature"><div class="ico">◆</div>
+        <h3 lang="en">3D on every client</h3><h3 lang="es">3D en todos los clientes</h3>
+        <h3 lang="fr">La 3D sur tous les clients</h3><h3 lang="de">3D auf jedem Client</h3>
+        <h3 lang="zh-CN">所有客户端都有 3D</h3><h3 lang="ja">すべてのクライアントで 3D</h3>
+        <p lang="en">Select VIEW → 3D in Setup on Classic, Next and SpectraNext, and SET to change the pieces. On the desktop, press 3D at the top right of the board.</p>
+        <p lang="es">En Classic, Next y SpectraNext, selecciona VIEW → 3D en Setup; SET cambia las piezas. En el escritorio, pulsa 3D arriba a la derecha del tablero.</p>
+        <p lang="fr">Sur Classic, Next et SpectraNext, choisissez VIEW → 3D dans Setup ; SET change les pièces. Sur ordinateur, cliquez sur 3D en haut à droite de l’échiquier.</p>
+        <p lang="de">Wähle auf Classic, Next und SpectraNext im Setup VIEW → 3D, mit SET wechselst du die Figuren. Auf dem Desktop klickst du oben rechts am Brett auf 3D.</p>
+        <p lang="zh-CN">在 Classic、Next 和 SpectraNext 的 Setup 中选择 VIEW → 3D，用 SET 更换棋子。桌面版点击棋盘右上角的 3D。</p>
+        <p lang="ja">Classic、Next、SpectraNext では Setup で VIEW → 3D を選び、SET で駒を変更します。デスクトップ版は盤の右上の 3D を押します。</p></div>
+      <div class="feature"><div class="ico">⏵</div>
+        <h3 lang="en">Review a game offline</h3><h3 lang="es">Repasa una partida sin conexión</h3>
+        <h3 lang="fr">Rejouer une partie hors ligne</h3><h3 lang="de">Partien offline nachspielen</h3>
+        <h3 lang="zh-CN">离线复盘</h3><h3 lang="ja">オフラインで棋譜を再現</h3>
+        <p lang="en">On Spectrum, GAME → REVIEW replays PGN files and saved games without a network; AUTO plays them back at the EVERY interval, 1–99 seconds. On Qt, disconnect and press Review.</p>
+        <p lang="es">En el Spectrum, GAME → REVIEW repasa PGN y partidas guardadas sin red; AUTO las reproduce con el intervalo de EVERY, entre 1 y 99 segundos. En Qt, desconéctate y pulsa Review.</p>
+        <p lang="fr">Sur Spectrum, GAME → REVIEW rejoue PGN et sauvegardes hors ligne ; AUTO lance la lecture à l’intervalle choisi dans EVERY, de 1 à 99 secondes. Sur Qt, déconnectez-vous et cliquez sur Review.</p>
+        <p lang="de">Auf dem Spectrum spielt GAME → REVIEW PGN und gespeicherte Partien offline nach; AUTO spielt sie im unter EVERY eingestellten Takt von 1–99 Sekunden ab. Im Qt-Client trennst du die Verbindung und klickst auf Review.</p>
+        <p lang="zh-CN">在 Spectrum 上，GAME → REVIEW 可离线复盘 PGN 和已保存的棋局，AUTO 按 EVERY 设定的 1 至 99 秒间隔自动播放。在 Qt 上断开连接后点击 Review。</p>
+        <p lang="ja">Spectrum では GAME → REVIEW で PGN やセーブをオフラインで再現でき、AUTO なら EVERY で設定した1～99秒間隔で自動再生します。Qt では接続を切って Review を押します。</p></div>
       <div class="feature"><div class="ico">✎</div>
-        <h4 lang="en">Chat while you play</h4><h4 lang="es">Charla mientras juegas</h4>
-        <p lang="en">MATCH keeps Shatranj's chat, clocks, move history, takebacks and end-of-game statistics.</p>
-        <p lang="es">MATCH conserva el chat, los relojes, el historial de jugadas, los retrocesos y las estadísticas de Shatranj.</p></div>
-      <div class="feature"><div class="ico">⇣</div>
-        <h4 lang="en">Your saved games stay with you</h4><h4 lang="es">Conserva tus partidas</h4>
-        <p lang="en">Update from 1.4 and keep your settings and saved games. Play from HTTPS or install on the cartridge.</p>
-        <p lang="es">Actualiza desde la 1.4 conservando configuración y partidas. Juega por HTTPS o instala en el cartucho.</p></div>
-      <div class="feature"><div class="ico">⚡</div>
-        <h4 lang="en">Play across platforms</h4><h4 lang="es">Juega entre plataformas</h4>
-        <p lang="en">Use DIRECT or MQTT to play Classic, Next and desktop opponents, including Stockfish from the Qt client.</p>
-        <p lang="es">Usa DIRECT o MQTT contra Classic, Next y escritorio, incluido Stockfish desde el cliente Qt.</p></div>
+        <h3 lang="en">Private notes</h3><h3 lang="es">Notas privadas</h3>
+        <h3 lang="fr">Notes privées</h3><h3 lang="de">Private Notizen</h3>
+        <h3 lang="zh-CN">私人笔记</h3><h3 lang="ja">自分用のメモ</h3>
+        <p lang="en">On Spectrum, OFFER → NOTE or <code>/comment</code> attaches a note to the current position; your opponent never receives it. 1.5 opens your 1.4 STJ1 saves and writes STJ2.</p>
+        <p lang="es">En el Spectrum, OFFER → NOTE o <code>/comment</code> añade una nota a la posición actual; tu rival nunca la recibe. La 1.5 abre tus STJ1 de la 1.4 y guarda en STJ2.</p>
+        <p lang="fr">Sur Spectrum, OFFER → NOTE ou <code>/comment</code> ajoute une note à la position courante ; votre adversaire ne la reçoit jamais. La 1.5 ouvre vos fichiers STJ1 de la 1.4 et écrit en STJ2.</p>
+        <p lang="de">Auf dem Spectrum fügst du mit OFFER → NOTE oder <code>/comment</code> eine Notiz zur aktuellen Stellung hinzu; dein Gegner erhält sie nicht. 1.5 öffnet deine STJ1-Dateien aus 1.4 und speichert in STJ2.</p>
+        <p lang="zh-CN">在 Spectrum 上用 OFFER → NOTE 或 <code>/comment</code> 为当前局面写笔记，对手不会收到。1.5 可以打开 1.4 的 STJ1 存档，并将新存档写为 STJ2。</p>
+        <p lang="ja">Spectrum では OFFER → NOTE または <code>/comment</code> で現在の局面にメモを付けられ、相手には送られません。1.5 は 1.4 の STJ1 を読み、新規セーブを STJ2 で書き込みます。</p></div>
+      <div class="feature"><div class="ico">☰</div>
+        <h3 lang="en">Setup and promotion</h3><h3 lang="es">Setup y coronación</h3>
+        <h3 lang="fr">Setup et promotion</h3><h3 lang="de">Setup und Bauernumwandlung</h3>
+        <h3 lang="zh-CN">设置与兵的升变</h3><h3 lang="ja">Setup とプロモーション</h3>
+        <p lang="en">On Spectrum, the arrows walk the Setup controls; open HELP there, or INFO → HELP during play. On promotion, preview queen, rook, bishop or knight before you play.</p>
+        <p lang="es">En el Spectrum, las flechas recorren los controles de Setup; abre HELP ahí o INFO → HELP durante la partida. Al coronar, elige dama, torre, alfil o caballo antes de jugar.</p>
+        <p lang="fr">Sur Spectrum, les flèches parcourent les commandes de Setup ; ouvrez HELP dans Setup ou INFO → HELP en jeu. À la promotion, choisissez dame, tour, fou ou cavalier avant de valider.</p>
+        <p lang="de">Auf dem Spectrum gehst du mit den Pfeiltasten durch das Setup; die Hilfe öffnest du dort mit HELP, während der Partie mit INFO → HELP. Bei der Umwandlung wählst du Dame, Turm, Läufer oder Springer, bevor du ziehst.</p>
+        <p lang="zh-CN">在 Spectrum 上用方向键浏览 Setup 中的各项；在 Setup 选 HELP，对局中则选 INFO → HELP。兵升变时可先预览后、车、象、马再确认。</p>
+        <p lang="ja">Spectrum では矢印キーで Setup の項目を移動します。ヘルプは Setup では HELP、対局中は INFO → HELP です。プロモーションではクイーン、ルーク、ビショップ、ナイトを選んでから指せます。</p></div>
+      <div class="feature"><div class="ico">♪</div>
+        <h3 lang="en">Sound cues and STATS</h3><h3 lang="es">Avisos sonoros y STATS</h3>
+        <h3 lang="fr">Sons et STATS</h3><h3 lang="de">Töne und STATS</h3>
+        <h3 lang="zh-CN">提示音与 STATS</h3><h3 lang="ja">通知音と STATS</h3>
+        <p lang="en">On Spectrum, short cues announce your opponent's move, check, an offer, a chat message or a lost connection; THEME → MUTE silences them. On Classic and Next, STATS shows captures and turn times while play continues.</p>
+        <p lang="es">En el Spectrum oirás cuándo mueve tu rival, hay jaque, llega una oferta o un mensaje, o se pierde la conexión; THEME → MUTE silencia los avisos. En Classic y Next, STATS muestra capturas y tiempos por turno mientras sigue la partida.</p>
+        <p lang="fr">Sur Spectrum, un signal annonce le coup adverse, un échec, une proposition, un message ou la perte de connexion ; THEME → MUTE coupe les sons. Sur Classic et Next, STATS affiche les prises et le temps par coup pendant la partie.</p>
+        <p lang="de">Der Spectrum meldet gegnerische Züge, Schach, Angebote, Chatnachrichten und Verbindungsabbrüche mit kurzen Tönen; THEME → MUTE schaltet sie aus. Auf Classic und Next zeigt STATS geschlagene Figuren und Zugzeiten bei laufender Partie.</p>
+        <p lang="zh-CN">Spectrum 会以短音提示对手走棋、将军、收到提议或聊天消息，以及连接中断；THEME → MUTE 可静音。在 Classic 和 Next 上，STATS 可在对局进行时显示已吃棋子和每步用时。</p>
+        <p lang="ja">Spectrum は相手の着手、チェック、提案やチャットの着信、回線切断を短い音で知らせます。消音は THEME → MUTE。Classic と Next では STATS で、対局を続けながら取った駒や各手の消費時間を確認できます。</p></div>
+      <div class="feature"><div class="ico">⇄</div>
+        <h3 lang="en">Private MATCH and backup brokers</h3><h3 lang="es">MATCH privado y servidor alternativo</h3>
+        <h3 lang="fr">MATCH privé et serveur de secours</h3><h3 lang="de">Privates MATCH und Ersatz-Broker</h3>
+        <h3 lang="zh-CN">私人 MATCH 与备用服务器</h3><h3 lang="ja">非公開 MATCH と予備ブローカー</h3>
+        <p lang="en">On SpectraNext, CREATE → MATCH → CODE ON gives a four-character code to share with your guest. If the MQTT broker is unavailable, the host selects another and shares the new room code.</p>
+        <p lang="es">En SpectraNext, CREATE → MATCH → CODE ON da un código de cuatro caracteres para tu invitado. Si falla el servidor MQTT, el anfitrión elige otro y comparte el nuevo código de sala.</p>
+        <p lang="fr">Sur SpectraNext, CREATE → MATCH → CODE ON fournit un code à quatre caractères à communiquer à l’invité. Si le serveur MQTT est indisponible, l’hôte en choisit un autre et communique le nouveau code du salon.</p>
+        <p lang="de">Auf dem SpectraNext liefert CREATE → MATCH → CODE ON einen vierstelligen Code für deinen Gast. Fällt der MQTT-Broker aus, wählt der Gastgeber einen anderen und teilt den neuen Raumcode mit.</p>
+        <p lang="zh-CN">在 SpectraNext 上选择 CREATE → MATCH → CODE ON，把四字符代码分享给客机。如果 MQTT 服务器不可用，主机可选择另一台并分享新的房间代码。</p>
+        <p lang="ja">SpectraNext では CREATE → MATCH → CODE ON で4文字のコードを作り、ゲストに伝えます。MQTT ブローカーが応答しないときは、ホストが別のブローカーを選び、新しいルームコードを伝えます。</p></div>
     </div>
   </section>
 
   <section>
     <p class="eyebrow" lang="en">Other platforms</p>
     <p class="eyebrow" lang="es">Otras plataformas</p>
+    <p class="eyebrow" lang="fr">Autres plateformes</p>
+    <p class="eyebrow" lang="de">Andere Plattformen</p>
+    <p class="eyebrow" lang="zh-CN">其他平台</p>
+    <p class="eyebrow" lang="ja">他の機種・OS</p>
     <h2 lang="en">Download the release</h2>
     <h2 lang="es">Descarga la versión</h2>
+    <h2 lang="fr">Télécharger la version</h2>
+    <h2 lang="de">Version herunterladen</h2>
+    <h2 lang="zh-CN">下载发行版</h2>
+    <h2 lang="ja">リリースをダウンロード</h2>
     <div class="platforms">
       <div class="platform">
-        <h4>ZX Spectrum Classic</h4>
+        <h3>ZX Spectrum Classic</h3>
         <p lang="en">48K Spectrum with divMMC/esxDOS and a UART-to-ESP link running ESP-AT firmware.</p>
         <p lang="es">Spectrum de 48K con divMMC/esxDOS y un enlace UART-ESP con firmware ESP-AT.</p>
+        <p lang="fr">Spectrum 48K avec divMMC/esxDOS et une liaison UART-ESP sous micrologiciel ESP-AT.</p>
+        <p lang="de">48K-Spectrum mit divMMC/esxDOS und einer UART-ESP-Verbindung mit ESP-AT-Firmware.</p>
+        <p lang="zh-CN">48K Spectrum，配备 divMMC/esxDOS 和运行 ESP-AT 固件的 UART-ESP 连接。</p>
+        <p lang="ja">divMMC/esxDOS と、ESP-AT ファームウェアで動く UART-ESP 接続を備えた 48K Spectrum。</p>
         <div class="files">SHATRANJ.tap · .OVL · .DAT</div>
       </div>
       <div class="platform">
-        <h4>Spectrum Next</h4>
+        <h3>Spectrum Next</h3>
         <p lang="en">One self-contained file, launched from the NextZXOS browser.</p>
         <p lang="es">Un único fichero autocontenido, que se inicia desde el navegador de NextZXOS.</p>
+        <p lang="fr">Un seul fichier autonome, lancé depuis le navigateur de NextZXOS.</p>
+        <p lang="de">Eine einzige eigenständige Datei, gestartet aus dem NextZXOS-Browser.</p>
+        <p lang="zh-CN">单个独立文件，从 NextZXOS 浏览器启动。</p>
+        <p lang="ja">単体で動く1ファイル。NextZXOS のブラウザーから起動します。</p>
         <div class="files">SHATRANJ.nex</div>
       </div>
       <div class="platform">
-        <h4 lang="en">Desktop</h4><h4 lang="es">Escritorio</h4>
+        <h3 lang="en">Desktop</h3><h3 lang="es">Escritorio</h3><h3 lang="fr">Bureau</h3>
+        <h3 lang="de">Desktop</h3><h3 lang="zh-CN">桌面版</h3><h3 lang="ja">デスクトップ版</h3>
         <p lang="en">Qt client for Windows, macOS (Apple silicon and Intel), and Linux.</p>
         <p lang="es">Cliente Qt para Windows, macOS (Apple silicon e Intel) y Linux.</p>
+        <p lang="fr">Client Qt pour Windows, macOS (Apple Silicon et Intel) et Linux.</p>
+        <p lang="de">Qt-Client für Windows, macOS (Apple Silicon und Intel) und Linux.</p>
+        <p lang="zh-CN">适用于 Windows、macOS（Apple Silicon 和 Intel）和 Linux 的 Qt 客户端。</p>
+        <p lang="ja">Windows、macOS（Apple Silicon と Intel）、Linux 向けの Qt クライアント。</p>
         <div class="files">ZIP · AppImage</div>
       </div>
     </div>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/IgnacioMonge/shatranj/releases/latest"><span lang="en">Latest release</span><span lang="es">Última versión</span> →</a>
-      <a class="btn" href="https://github.com/IgnacioMonge/shatranj/blob/main/CHANGELOG.md"><span lang="en">What changed</span><span lang="es">Qué ha cambiado</span></a>
+      <a class="btn primary" href="https://github.com/IgnacioMonge/shatranj/releases/latest"><span lang="en">Latest release</span><span lang="es">Última versión</span><span lang="fr">Dernière version</span><span lang="de">Neueste Version</span><span lang="zh-CN">最新发行版</span><span lang="ja">最新リリース</span> →</a>
+      <a class="btn" href="https://github.com/IgnacioMonge/shatranj/blob/main/CHANGELOG.md"><span lang="en">What changed</span><span lang="es">Qué ha cambiado</span><span lang="fr">Nouveautés</span><span lang="de">Änderungen</span><span lang="zh-CN">更新内容</span><span lang="ja">変更点</span></a>
     </div>
   </section>
 </main>
@@ -313,10 +500,14 @@
   <div class="wrap">
     <span>Shatranj @VERSION@ · GPL-2.0 · M. Ignacio Monge García</span>
     <nav>
-      <a href="https://github.com/IgnacioMonge/shatranj#readme">README</a>
-      <a href="https://github.com/IgnacioMonge/shatranj/blob/main/README.es.md">Léeme en español</a>
+      <a lang="en" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.md">Player guide</a>
+      <a lang="es" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.es.md">Guía de uso</a>
+      <a lang="fr" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.fr.md">Guide de jeu</a>
+      <a lang="de" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.de.md">Spielanleitung</a>
+      <a lang="zh-CN" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.zh-CN.md">玩家指南</a>
+      <a lang="ja" href="https://github.com/IgnacioMonge/shatranj/blob/main/README.ja.md">プレイヤーガイド</a>
       <a href="https://github.com/IgnacioMonge/shatranj/blob/main/CHANGELOG.md">Changelog</a>
-      <a href="install/THIRD_PARTY_NOTICES.md"><span lang="en">Third-party notices</span><span lang="es">Avisos de terceros</span></a>
+      <a href="install/THIRD_PARTY_NOTICES.md"><span lang="en">Third-party notices</span><span lang="es">Avisos de terceros</span><span lang="fr">Avis de tiers</span><span lang="de">Hinweise zu Drittanbietern</span><span lang="zh-CN">第三方声明</span><span lang="ja">サードパーティーの表示</span></a>
       <a href="https://github.com/IgnacioMonge/shatranj">GitHub</a>
     </nav>
   </div>
@@ -325,6 +516,7 @@
 <script>
   (function () {
     var root = document.documentElement;
+    var langs = ["en", "es", "fr", "de", "zh-CN", "ja"];
     function setLang(lang) {
       root.setAttribute("data-lang", lang);
       root.setAttribute("lang", lang);
@@ -332,11 +524,12 @@
       for (var i = 0; i < buttons.length; i++) {
         buttons[i].setAttribute("aria-pressed", String(buttons[i].getAttribute("data-set-lang") === lang));
       }
-      try { localStorage.setItem("shatranj-lang", lang); } catch (e) {}
+      try { localStorage.setItem("shatranj-lang-v2", lang); } catch (e) {}
     }
     var saved = null;
-    try { saved = localStorage.getItem("shatranj-lang"); } catch (e) {}
-    setLang(saved || ((navigator.language || "").toLowerCase().indexOf("es") === 0 ? "es" : "en"));
+    try { saved = localStorage.getItem("shatranj-lang-v2"); } catch (e) {}
+    // English unless the visitor chose a language here; an unknown value would show every language.
+    setLang(langs.indexOf(saved) >= 0 ? saved : "en");
     document.addEventListener("click", function (event) {
       var target = event.target.closest ? event.target.closest("[data-set-lang]") : null;
       if (target) { setLang(target.getAttribute("data-set-lang")); }

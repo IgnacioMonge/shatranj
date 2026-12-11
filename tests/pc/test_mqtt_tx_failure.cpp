@@ -1602,8 +1602,16 @@ bool runOversizedMqttSocketPubackCase()
             QCoreApplication::processEvents();
         }
     }
-    const bool ackedMed = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x01\x02", 4));
-    const bool ackedHuge = waitForPeerBytes(peer.get(), QByteArray("\x40\x02\x03\x04", 4));
+    // One buffer: both PUBACKs may arrive in a single read.
+    const QByteArray medAck("\x40\x02\x01\x02", 4);
+    const QByteArray hugeAck("\x40\x02\x03\x04", 4);
+    QByteArray acks;
+    (void)pumpUntil([&] {
+        acks.append(peer->readAll());
+        return acks.contains(medAck) && acks.contains(hugeAck);
+    });
+    const bool ackedMed = acks.contains(medAck);
+    const bool ackedHuge = acks.contains(hugeAck);
     const bool stillConnected = window.testSocket()->state() == QAbstractSocket::ConnectedState;
 
     // PUBACK write failure must fail the MQTT connection.
@@ -1666,13 +1674,22 @@ bool runGameOverPromptAndControlBlockCase()
     bool drawSent = false;
     bool modalClosed = false;
     bool mateSent = false;
-    QTimer::singleShot(30, [&]() {
+    // Poll until the modal is up: a slow runner may open it after 30 ms.
+    QTimer mateTimer;
+    QElapsedTimer mateWait;
+    mateWait.start();
+    QObject::connect(&mateTimer, &QTimer::timeout, [&]() {
         if (QApplication::activeModalWidget() != nullptr) {
             mateSent = peer->write("MOVE 4 d8h4\n") > 0;
             peer->flush();
+            mateTimer.stop();
+        } else if (mateWait.elapsed() > 2000) {
+            mateTimer.stop();
         }
     });
+    mateTimer.start(10);
     const bool drawOpened = window.testClickDrawButton();
+    mateTimer.stop();
     QCoreApplication::processEvents();
     drawSent = peer->readAll().contains("DRAW\n");
     modalClosed = QApplication::activeModalWidget() == nullptr;

@@ -22,16 +22,40 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 SITE = ROOT / "packaging/spectranext/site"
 
-# Landing gallery: screenshot, English caption, Spanish caption.
+SHOTS_DIR = ROOT / "docs/screenshots"
+LANGS = ("en", "es", "fr", "de", "zh-CN", "ja")
+
+# Landing gallery: screenshot, then one caption per LANGS entry. "wide" images
+# take a full row; the others share one.
 SHOTS = (
-    ("shatranj-1.4-spectranext-match-setup.png", "Spectranext: choose MATCH",
-     "Spectranext: elige MATCH"),
-    ("shatranj-1.4-spectranext-match-host.png", "MATCH: host your own game",
-     "MATCH: crea tu propia partida"),
-    ("shatranj-1.4-spectranext-match-lobby.png", "MATCH: find a waiting opponent",
-     "MATCH: encuentra un rival esperando"),
-    ("shatranj-1.4-spectranext-match-game.png", "Spectranext: playing through MATCH",
-     "Spectranext: partida mediante MATCH"),
+    ("shatranj-1.5-classic-3d.png", (
+        "ZX Spectrum Classic in 3D: CLASSIC, ISOMET and SCULPT",
+        "ZX Spectrum Classic en 3D: CLASSIC, ISOMET y SCULPT",
+        "ZX Spectrum Classic en 3D : CLASSIC, ISOMET et SCULPT",
+        "ZX Spectrum Classic in 3D: CLASSIC, ISOMET und SCULPT",
+        "ZX Spectrum Classic 的 3D 模式：CLASSIC、ISOMET 和 SCULPT",
+        "ZX Spectrum Classic の 3D：CLASSIC、ISOMET、SCULPT")),
+    ("shatranj-1.5-next-3d.png", (
+        "Spectrum Next in 3D: CALIF, MPCHESS and TOTOY, legal moves in red",
+        "Spectrum Next en 3D: CALIF, MPCHESS y TOTOY, jugadas legales en rojo",
+        "Spectrum Next en 3D : CALIF, MPCHESS et TOTOY, coups légaux en rouge",
+        "Spectrum Next in 3D: CALIF, MPCHESS und TOTOY, mögliche Zielfelder in Rot",
+        "Spectrum Next 的 3D 模式：CALIF、MPCHESS 和 TOTOY，红色标出合法落点",
+        "Spectrum Next の 3D：CALIF、MPCHESS、TOTOY。移動先は赤で表示")),
+    ("shatranj-1.5-desktop.png", (
+        "The desktop client in 3D against a Spectrum Next",
+        "El cliente de escritorio en 3D contra un Spectrum Next",
+        "Le client de bureau en 3D contre un Spectrum Next",
+        "Der Desktop-Client in 3D gegen einen Spectrum Next",
+        "桌面客户端以 3D 模式与 Spectrum Next 对弈",
+        "3D 表示のデスクトップ版で Spectrum Next と対局")),
+    ("shatranj-1.5-review.png", (
+        "GAME → REVIEW: the Opera Game replayed offline with its PGN comment",
+        "GAME → REVIEW: la Partida de la Ópera repasada sin conexión con su comentario PGN",
+        "GAME → REVIEW : la partie de l’Opéra rejouée hors ligne avec son commentaire PGN",
+        "GAME → REVIEW: die Opernpartie offline nachgespielt, mit ihrem PGN-Kommentar",
+        "GAME → REVIEW：离线复盘歌剧院对局，并显示 PGN 注释",
+        "GAME → REVIEW：オペラ座の一局をオフラインで再現し、PGN コメントを表示")),
 )
 
 
@@ -63,12 +87,17 @@ def save_resized(source, target, width, **options):
 
 def landing(version, codename):
     figures = []
-    for name, english, spanish in SHOTS:
+    for name, captions in SHOTS:
+        with Image.open(SHOTS_DIR / name) as image:
+            width, height = image.size  # copied unresized, so these are the served sizes
+        spans = "".join(f'<span lang="{lang}">{html.escape(text)}</span>'
+                        for lang, text in zip(LANGS, captions, strict=True))
+        wide = ' class="wide"' if width > 3 * height else ""
         figures.append(
-            f'<figure><img class="shot" src="img/{name}" width="640" height="480" '
-            f'loading="lazy" alt="{html.escape(english)}">'
-            f'<figcaption><span lang="en">{html.escape(english)}</span>'
-            f'<span lang="es">{html.escape(spanish)}</span></figcaption></figure>'
+            f'<figure{wide}>'
+            f'<img class="shot" src="img/{name}" width="{width}" height="{height}" '
+            f'loading="lazy" alt="{html.escape(captions[0])}">'
+            f'<figcaption>{spans}</figcaption></figure>'
         )
     page = (SITE / "index.html").read_text(encoding="utf-8")
     page = page.replace("@SHOTS@", "\n      ".join(figures))
@@ -108,8 +137,8 @@ def main():
     save_resized(ROOT / "assets/pc-client/about/banner-board.png", images / "hero.jpg",
                  1196, quality=84, progressive=True)
     save_resized(ROOT / "assets/pc-client/about/app-icon.png", images / "icon.png", 64)
-    for name, _, _ in SHOTS:
-        shutil.copyfile(ROOT / "docs/screenshots" / name, images / name)
+    for name, _ in SHOTS:
+        shutil.copyfile(SHOTS_DIR / name, images / name)
 
     shutil.rmtree(previous, ignore_errors=True)
     if output.exists():
