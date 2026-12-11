@@ -1690,11 +1690,16 @@ bool runGameOverPromptAndControlBlockCase()
     mateTimer.start(10);
     const bool drawOpened = window.testClickDrawButton();
     mateTimer.stop();
+    // One buffer: the mate ACK may arrive in the same read as anything else.
+    QByteArray afterModal;
     QCoreApplication::processEvents();
-    drawSent = peer->readAll().contains("DRAW\n");
+    afterModal.append(peer->readAll());
     modalClosed = QApplication::activeModalWidget() == nullptr;
-    const bool mateAcked = mateSent && waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK 4 Qh4#\n"));
-    drawSent = drawSent || peer->readAll().contains("DRAW\n");
+    const bool mateAcked = mateSent && pumpUntil([&] {
+        afterModal.append(peer->readAll());
+        return afterModal.contains("ACK 4 Qh4#\n");
+    });
+    drawSent = afterModal.contains("DRAW\n");
 
     // Late remote DRAW while gameOver_ must be rejected without opening a prompt.
     peer->write("DRAW\n");
