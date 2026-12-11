@@ -19,6 +19,9 @@ env:
 jobs:
   spectranext:
     name: SpectraNext size contracts
+    # The pinned driver lives in a private repository: only the development
+    # repository holds the read token. Public builds check SpectraNext locally.
+    if: github.repository == 'IgnacioMonge/netchesszx'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
