@@ -33,8 +33,10 @@ def main():
     installer = root / "build/spectranext-resource"
     install = site / "install"
     assert {p.name for p in install.iterdir()} == {p.name for p in installer.iterdir()}
-    for path in installer.iterdir():
-        assert (install / path.name).read_bytes() == path.read_bytes(), path.name
+    for path in installer.rglob("*"):
+        if path.is_file():  # licenses/ is a folder
+            copy = install / path.relative_to(installer)
+            assert copy.read_bytes() == path.read_bytes(), path.relative_to(installer)
     assert "name=SHATRANJ.PKG " in (install / "index.txt").read_text()
 
     # Landing page: self-contained, every local reference present.
