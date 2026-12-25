@@ -167,13 +167,13 @@ footer { height: 72px; }
 <p style="margin-top:24px">The bishop-and-knight positions helped tune CX1.0. As an independent check it then played <b>1,000 new winning positions</b>, half with each colour, and delivered mate in <b>966</b>.</p>
 
 <h2>Thinking on your time</h2>
-<p>With <b>THINK</b> (now enabled by default in Shatranj 1.6), CX1.0 guesses your reply while you think and prepares its answer. When the guess is right it keeps that work, replying sooner or searching deeper:</p>
-<div class="scroll"><table><thead><tr><th>Opponent (own clocks)</th><th>Predicted turns</th><th>Hit rate</th><th>Already ready</th></tr></thead><tbody>
-<tr><th scope=row>Quirkafleeg 2.9 (Classic)</th><td>8,594 of 17,161</td><td>50.1%</td><td>574</td></tr>
-<tr><th scope=row>Colossus 4.2 (Classic)</th><td>7,334 of 15,510</td><td>47.3%</td><td>641</td></tr>
-<tr><th scope=row>Quirkafleeg NNUE 128K (Classic)</th><td>8,415 of 16,933</td><td>49.7%</td><td>578</td></tr>
-<tr><th scope=row>Stockfish 19, 2100 (Classic)</th><td>5,145 of 15,626</td><td>32.9%</td><td>363</td></tr>
-<tr><th scope=row>Quirkafleeg Next Beta 2 (Next 2 MB)</th><td>5,908 of 12,305</td><td>48.0%</td><td>433</td></tr>
+<p>With <b>THINK</b> (now enabled by default in Shatranj 1.6), CX1.0 guesses your reply while you think and prepares its answer. When the guess is right it keeps that work, replying sooner or searching deeper. Figures below measure CX1.0 / CX+1.0's own THINK predictions in each own-clock match:</p>
+<div class="scroll"><table><thead><tr><th>Match (own clocks)</th><th>CX predicted turns</th><th>Hit rate</th><th>Reply already ready</th></tr></thead><tbody>
+<tr><th scope=row>CX1.0 vs Quirkafleeg 2.9 (Classic)</th><td>8,594 of 17,161</td><td>50.1%</td><td>574</td></tr>
+<tr><th scope=row>CX1.0 vs Colossus 4.2 (Classic)</th><td>7,334 of 15,510</td><td>47.3%</td><td>641</td></tr>
+<tr><th scope=row>CX1.0 vs Quirkafleeg NNUE 128K (Classic)</th><td>8,415 of 16,933</td><td>49.7%</td><td>578</td></tr>
+<tr><th scope=row>CX1.0 vs Stockfish 19, 2100 (Classic)</th><td>5,145 of 15,626</td><td>32.9%</td><td>363</td></tr>
+<tr><th scope=row>CX+1.0 vs Quirkafleeg Next Beta 2 (Next 2 MB)</th><td>5,908 of 12,305</td><td>48.0%</td><td>433</td></tr>
 </tbody></table></div>
 
 <h2>Inside CX1.0 and CX+1.0</h2>
