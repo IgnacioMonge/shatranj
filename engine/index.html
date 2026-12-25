@@ -167,7 +167,7 @@ footer { height: 72px; }
 <p style="margin-top:24px">The bishop-and-knight positions helped tune CX1.0. As an independent check it then played <b>1,000 new winning positions</b>, half with each colour, and delivered mate in <b>966</b>.</p>
 
 <h2>Thinking on your time</h2>
-<p>With <b>THINK</b> (now enabled by default in Shatranj 1.6), CX1.0 guesses your reply while you think and prepares its answer. When the guess is right it keeps that work, replying sooner or searching deeper. Figures below measure CX1.0 / CX+1.0's own THINK predictions in each own-clock match:</p>
+<p>With <b>THINK</b> (classic chess pondering, enabled by default in Shatranj 1.6), CX1.0 guesses your reply while you think and prepares its answer. When the guess is right it keeps that work, replying sooner or searching deeper. Figures below measure CX1.0 / CX+1.0's own THINK predictions in each own-clock match:</p>
 <div class="scroll"><table><thead><tr><th>Match (own clocks)</th><th>CX predicted turns</th><th>Hit rate</th><th>Reply already ready</th></tr></thead><tbody>
 <tr><th scope=row>CX1.0 vs Quirkafleeg 2.9 (Classic)</th><td>8,594 of 17,161</td><td>50.1%</td><td>574</td></tr>
 <tr><th scope=row>CX1.0 vs Colossus 4.2 (Classic)</th><td>7,334 of 15,510</td><td>47.3%</td><td>641</td></tr>
@@ -175,6 +175,7 @@ footer { height: 72px; }
 <tr><th scope=row>CX1.0 vs Stockfish 19, 2100 (Classic)</th><td>5,145 of 15,626</td><td>32.9%</td><td>363</td></tr>
 <tr><th scope=row>CX+1.0 vs Quirkafleeg Next Beta 2 (Next 2 MB)</th><td>5,908 of 12,305</td><td>48.0%</td><td>433</td></tr>
 </tbody></table></div>
+<p class="note" style="margin-top:14px">With roughly 30 legal moves available per turn, predicting the opponent's exact reply nearly half the time (~47–50%) is typical of strong pondering: hits bank the opponent's thinking time for free, while misses cost nothing. Against Stockfish 19 at 2100 the rate drops to 32.9% because its strength limiter intentionally introduces move randomness.</p>
 
 <h2>Inside CX1.0 and CX+1.0</h2>
 <div class="facts">
