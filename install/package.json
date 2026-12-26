@@ -7,13 +7,13 @@
     },
     {
       "name": "SHATRANJ.INS",
-      "sha256": "7df382c79a823b0ff359bb92a5d3d2f3ad8bf6146273f9ee6768a0d27d986bf3",
-      "size": 3340
+      "sha256": "e4f837c38492fc0d899614a9b440015e4d031aa9a86b00c4df32df418fedb452",
+      "size": 3343
     },
     {
       "name": "SHATRANJ.PKG",
-      "sha256": "09c0d68a771ceeb0a869c798111308185134f8f3da23cef1ab5aed6a7f52e4ba",
-      "size": 76243
+      "sha256": "55ed60bb8b707c90ae11e88c764f1998bf11f627109de3f0ad83119a6a12c0c3",
+      "size": 88931
     },
     {
       "name": "SHATRANJ.SCR",
@@ -23,5 +23,5 @@
   ],
   "minimum_firmware": "1.0",
   "resource": "Shatranj",
-  "version": "1.5"
+  "version": "1.6"
 }
