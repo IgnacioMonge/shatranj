@@ -25,16 +25,14 @@ uint8_t spectrum_restore_decode_ctx(const spectrum_board_snapshot_t *snap,
     defb 0x01
 _spectrum_restore_build_b64:
     ld a,0
-    ld d,a
-    ld e,11
     ld hl,2
     add hl,sp
-    push de
     ld de,_spectrum_overlay_context
     ld bc,6
     ldir
-    call _spectrum_overlay_exec_cached
-    ret
+    ld h,a
+    ld l,11
+    jp _spectrum_overlay_exec_cached
 #endasm
 }
 #else

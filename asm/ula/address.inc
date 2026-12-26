@@ -11,13 +11,6 @@ compute_screen_base:
     ld l, a
     ret
 
-compute_screen_base_de8:
-    call compute_screen_base
-    ld d, h
-    ld e, l
-    ld b, 8
-    ret
-
 compute_pixel_base:
     ld l, a
     and 0xc0
@@ -58,6 +51,7 @@ ula_screen_top_turn EQU 0x4000 + (NETCHESSZX_TOP_TURN_ROW / 8) * 0x800 + (NETCHE
 ula_screen_fileui_separator EQU 0x4000 + (NETCHESSZX_FILEUI_SEPARATOR_ROW / 8) * 0x800 + (NETCHESSZX_FILEUI_SEPARATOR_ROW - (NETCHESSZX_FILEUI_SEPARATOR_ROW / 8) * 8) * 32
 ula_screen_status EQU 0x4000 + (NETCHESSZX_STATUS_ROW / 8) * 0x800 + (NETCHESSZX_STATUS_ROW - (NETCHESSZX_STATUS_ROW / 8) * 8) * 32
 
+ula_screen_board_top EQU 0x4000 + (NETCHESSZX_GAME_BOARD_TOP_ROW / 8) * 0x800 + (NETCHESSZX_GAME_BOARD_TOP_ROW & 7) * 32
 ula_attr_board_top_m1 EQU 0x5800 + (NETCHESSZX_GAME_BOARD_TOP_ROW - 1) * 32
 ula_attr_board_top EQU 0x5800 + NETCHESSZX_GAME_BOARD_TOP_ROW * 32
 ula_attr_menu EQU 0x5800 + NETCHESSZX_MENU_ROW * 32

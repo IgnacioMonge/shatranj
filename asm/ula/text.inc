@@ -39,141 +39,200 @@ dt64laf_loop:
 
 draw_text64_line_pixels_prepared:
     xor a
-    ld (piece_scan), a
-
-dst64_scan_loop:
-    ld a, (piece_scan)
     call screen_at_tmp
-    ld (sprite_ptr), hl
-
-    ld a, (piece_scan)
-    or a
-    jr z, dst64_blank_scan
-    cp 7
-    jr z, dst64_blank_scan
-
-    dec a
-    ld (tmp_scan), a
+    ex de, hl
     ld hl, (text_ptr)
-    ld a, (tmp_char)
-    ld b, a
     ld a, (tmp_col)
-    and 1
-    xor 1
-    ld c, a
-
-dst64_pair_loop:
-    ld a, c
-    or a
-    jr nz, dst64_left_from_text
-    inc c
+    rra
+    jr nc, dst64_col_loop
     xor a
-    jr dst64_left_ready
+    jr dst64_have_left
 
-dst64_left_from_text:
-    call text64_next_glyph
-    and 0xf0
-dst64_left_ready:
-    ld (tmp_attr), a
-    call text64_next_glyph
-    and 0x0f
-    ld e, a
-    ld a, (tmp_attr)
-    or e
-    push hl
-    ld hl, (sprite_ptr)
-    ld (hl), a
-    inc hl
-    ld (sprite_ptr), hl
-    pop hl
-    djnz dst64_pair_loop
-    jr dst64_next_scan
-
-dst64_blank_scan:
-    ld hl, (sprite_ptr)
-    ld a, (tmp_char)
-    ld b, a
-    xor a
-dst64_blank_loop:
-    ld (hl), a
-    inc hl
-    djnz dst64_blank_loop
-
-dst64_next_scan:
-    ld a, (piece_scan)
-    inc a
-    ld (piece_scan), a
-    cp 8
-    jr c, dst64_scan_loop
-    ret
-
-text64_next_glyph:
+; Render one byte column (two half-width glyphs across 8 scans) per pass over
+; the text so each character's packed 3-byte glyph is addressed once.
+dst64_col_loop:
     ld a, (hl)
     or a
-    ret z
+    jr z, dst64_have_left
+    inc hl
+dst64_have_left:
+    ld c, a
+    ld a, (hl)
+    or a
+    jr z, dst64_have_pair
+    inc hl
+dst64_have_pair:
+    push hl
+    ld b, a
+    sub 33
+    cp 94
+    jr c, dst64_nonblank
+    ld a, c
+    sub 33
+    cp 95
+    jr c, dst64_nonblank
+    xor a
+    ld b, 8
+dst64_blank_col:
+    ld (de), a
+    inc d
+    djnz dst64_blank_col
+    jr dst64_next_col
+
+dst64_nonblank:
+    ld a, b
+    sub 33
+    cp 94
+    ld hl, font_packed
+    call c, dst64_glyph_ptr
+    push hl
+    ld a, c
+    sub 33
+    cp 94
+    ld hl, font_packed
+    jr z, dst64_left_swatch
+    call c, dst64_glyph_ptr
+    jr dst64_emit_col
+dst64_left_swatch:
+    ld hl, dst64_swatch_packed
+dst64_emit_col:
+    pop bc
+    xor a
+    ld (de), a
+    inc d
+    ld a, 3
+dst64_scan_pair:
+    push af
+    ld a, (bc)
+    inc bc
+    push bc
+    ld b, a
+    ld c, (hl)
     inc hl
     push hl
-    call font_scanline
+    ; Even scanline: high nibbles of C (left) and B (right).
+    ld a, c
+    rrca
+    rrca
+    rrca
+    rrca
+    call dst64_lut
+    xor c
+    and 0xf0
+    xor c
+    ld c, a
+    ld a, b
+    rrca
+    rrca
+    rrca
+    rrca
+    call dst64_lut
+    xor c
+    and 0x0f
+    xor c
+    ld (de), a
+    inc d
+    ; Odd scanline: low nibbles of C (left) and B (right).
+    ld a, c
+    call dst64_lut
+    and 0xf0
+    ld c, a
+    ld a, b
+    call dst64_lut
+    and 0x0f
+    or c
+    ld (de), a
+    inc d
     pop hl
+    pop bc
+    pop af
+    dec a
+    jr nz, dst64_scan_pair
+    xor a
+    ld (de), a
+    inc d
+dst64_next_col:
+    ld a, d
+    sub 8
+    ld d, a
+    inc e
+    pop hl
+    ld a, (tmp_char)
+    dec a
+    ld (tmp_char), a
+    jp nz, dst64_col_loop
     ret
+
+; A = ch - 33 (0..93). Returns HL = font_packed + (A + 1) * 3. Keeps BC, DE.
+dst64_glyph_ptr:
+    inc a
+    ld l, a
+    ld h, 0
+    add hl, hl
+    add a, l
+    ld l, a
+    jr nc, dst64_gp_no_carry
+    inc h
+dst64_gp_no_carry:
+    ld a, font_packed & 0xff
+    add a, l
+    ld l, a
+    ld a, font_packed / 256
+    adc a, h
+    ld h, a
+    ret
+
+; A low nibble -> font_lut[A & 0x0f]. Keeps BC, DE; clobbers HL.
+dst64_lut:
+    and 0x0f
+    add a, font_lut & 0xff
+    ld l, a
+    adc a, font_lut / 256
+    sub l
+    ld h, a
+    ld a, (hl)
+    ret
+
+; Six scans of 0xff (masked to 0xf0 on the left nibble) for char 127 swatches.
+dst64_swatch_packed:
+    DEFB 0x99, 0x99, 0x99
 
 draw_char64_pixels_at_tmp:
-    ld (tmp_char), a
+    ; font_scanline preserves BC. Keep the character in C and the write mask in B.
+    push bc
+    ld c, a
     xor a
     ld (tmp_scan), a
     call screen_at_tmp
-
-dc64_scan_loop:
-    ld a, (tmp_scan)
-    or a
-    jr z, dc64_blank
-    cp 7
-    jr z, dc64_blank
-    dec a
-    ld (tmp_scan), a
-    push hl
-    ld a, (tmp_char)
-    call font_scanline
-    ld e, a
-    pop hl
-    ld a, (tmp_scan)
-    inc a
-    ld (tmp_scan), a
-    jr dc64_got_pattern
-
-dc64_blank:
-    xor a
-    ld e, a
-
-dc64_got_pattern:
     ld a, (tmp_col)
-    and 1
-    jr nz, dc64_odd
-    ld a, (hl)
-    and 0x0f
-    ld d, a
-    ld a, e
-    and 0xf0
-    or d
-    ld (hl), a
-    jr dc64_next_scan
-
-dc64_odd:
-    ld a, (hl)
-    and 0xf0
-    ld d, a
-    ld a, e
-    and 0x0f
-    or d
-    ld (hl), a
-
-dc64_next_scan:
-    inc h
+    rra
+    sbc a, a
+    xor 0xf0
+    ld b, a
+    xor a
+    call dc64_merge
+dc64_scan:
+    push hl
+    ld a, c
+    call font_scanline
+    pop hl
+    call dc64_merge
     ld a, (tmp_scan)
     inc a
     ld (tmp_scan), a
-    cp 8
-    jr c, dc64_scan_loop
+    cp 6
+    jr nz, dc64_scan
+    xor a
+    call dc64_merge
+    pop bc
+    ret
+
+dc64_merge:
+    xor (hl)
+    and b
+    xor (hl)
+    ld (hl), a
+    inc h
     ret
 
 draw_input_cursor_at_tmp:
@@ -230,7 +289,6 @@ draw_ikkle_text_at:
 
 dita_start:
     ld (tmp_scan), a
-    ld (text_ptr), hl
     ; Attribute bit 7 (never FLASH for text) asks for double height: every
     ; glyph row is drawn twice and the clear/attr spans cover eight lines.
     ld a, (current_attr)
@@ -246,19 +304,18 @@ dita_loop:
     cp 64
     jr nc, dita_done
 
-    ld hl, (text_ptr)
     ld a, (hl)
     or a
     jr z, dita_done
-    ld (tmp_char), a
     push hl
-
+    push af
     call ikkle_attr_abs_cell
-
-    ld a, (tmp_char)
+    pop af
     cp 33
     jr c, dita_chk_clear
     cp 128
+IFDEF NETCHESSZX_NEXT
+    ; Next draws in the extension bank, separate from the timer.
     jr nc, dita_chk_clear
     cp 96
     jr c, dita_no_fold
@@ -280,21 +337,72 @@ dita_chk_clear:
     jr nz, dita_space
     ld de, 0
 dita_blit_de:
-    ld a, d
-    ld (piece_row), a
-    ld a, e
-    ld (piece_col), a
+    ld a, (tmp_scan)
+    call pixel_at_tmpcol
+    ; Shift the two packed bytes (E, D) through A, high nibble of D first.
+    ld (piece_row), de
+ELSE
+    jr c, dita_pack
+dita_chk_clear:
+    ld a, (render_skip_clear)
+    or a
+    jr nz, dita_space
+dita_pack:
+    ; Four rows on the stack, private even while the menu uses the timer strip.
+    push hl
+    push hl
+    ld hl, 0
+    add hl, sp
+    ex de, hl
+    push de
+    call tr_pack_glyph
+    pop de
+    ld a, (tmp_scan)
+    call pixel_at_tmpcol
+ENDIF
+    ld b, 4
+    ld a, (tmp_col)
+    rra
+    sbc a, a
+    xor 0xf0
+    ld c, a
+dita_four:
+IFDEF NETCHESSZX_NEXT
+    push hl
+    ld hl, piece_row
     xor a
-    ld (piece_scan), a
-    call ikkle_blit_abs_saved
+    rld
+    inc hl
+    rld
+    pop hl
+    ld d, a
+    rlca
+    rlca
+    rlca
+    rlca
+    or d
+    ld d, a
+ENDIF
+    call dita_put
+    ld a, (ikkle_tall)
+    or a
+    jr z, dita_single
+    call dita_put
+dita_single:
+IFNDEF NETCHESSZX_NEXT
+    inc de
+ENDIF
+    djnz dita_four
+IFNDEF NETCHESSZX_NEXT
+    pop hl
+    pop hl
+ENDIF
 
 dita_space:
+    ld hl, tmp_col
+    inc (hl)
     pop hl
     inc hl
-    ld (text_ptr), hl
-    ld a, (tmp_col)
-    inc a
-    ld (tmp_col), a
     jr dita_loop
 
 dita_done:
@@ -304,96 +412,43 @@ dita_done:
 
 ikkle_attr_abs_cell:
     ld a, (tmp_scan)
-    srl a
-    srl a
-    srl a
-    call ikkle_set_abs_attr_row
-    ld a, (ikkle_tall)
-    add a, a
-    add a, a
-    add a, 4
-    ld b, a
-    ld a, (tmp_scan)
-    add a, b
-    dec a
-    srl a
-    srl a
-    srl a
-    ld d, a
-    ld a, (tmp_scan)
-    srl a
-    srl a
-    srl a
-    cp d
-    ret z
-    ld a, d
-
-ikkle_set_abs_attr_row:
+    rrca
+    rrca
+    rrca
+    and 31
     call compute_attr_base
     call tmpcol_add_l
     ld a, (current_attr)
     ld (hl), a
-    ret
-
-ikkle_blit_abs_saved:
-    ld a, (piece_row)
-    call ikkle_draw_abs_byte
-    ld a, (piece_col)
-ikkle_draw_abs_byte:
-    push af
-    rrca
-    rrca
-    rrca
-    rrca
-    and 0x0f
-    call ikkle_draw_abs_nibble
-    pop af
-    and 0x0f
-
-ikkle_draw_abs_nibble:
-    ld (tmp_attr), a
-    ld a, (piece_scan)
-    or a
-    jr nz, idan_down
     ld a, (tmp_scan)
-    call pixel_at_tmpcol
-    jr idan_have_hl
-idan_down:
-    call pixel_down_hl
-idan_have_hl:
-    call idan_put
+    and 7
+    ret z
+    ; Eight lines always cross an unaligned cell, four only from scan 5.
+    cp 5
+    jr nc, dita_nextattr
     ld a, (ikkle_tall)
     or a
-    jr z, idan_next
-    call pixel_down_hl
-    call idan_put
-idan_next:
-    ld a, (piece_scan)
-    inc a
-    ld (piece_scan), a
+    ret z
+dita_nextattr:
+    ld de, 32
+    add hl, de
+    ld a, (current_attr)
+    ld (hl), a
     ret
 
-; Merge the glyph nibble in tmp_attr into the byte at HL (even/odd column).
-idan_put:
-    ld a, (tmp_col)
-    bit 0, a
-    jr nz, idan_odd
-    ld a, (tmp_attr)
-    rlca
-    rlca
-    rlca
-    rlca
-    ld b, a
-    ld a, (hl)
-    and 0x0f
-    or b
+dita_put:
+IFDEF NETCHESSZX_NEXT
+    ld a, d
+ELSE
+    ld a, (de)
+ENDIF
+    xor (hl)
+    and c
+    xor (hl)
     ld (hl), a
-    ret
-idan_odd:
-    ld a, (tmp_attr)
-    ld b, a
-    ld a, (hl)
-    and 0xf0
-    or b
-    ld (hl), a
-    ret
+    jp pixel_down_hl
+
+IFNDEF NETCHESSZX_NEXT
+timer_roll_font EQU timer_ikkle_packed
+INCLUDE "asm/ula/ikkle_glyph.inc"
+ENDIF

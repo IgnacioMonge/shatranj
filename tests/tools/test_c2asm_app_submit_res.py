@@ -30,19 +30,50 @@ from __future__ import annotations
 import random
 import re
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
-from test_c2asm_session_presence_res import APP_DEFINES, SOURCE, helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import (
+    APP_DEFINES,
+    COVER_SIZE,
+    FACTS,
+    LAY_SENTINELS,
+    LI_ADDR,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_START,
+    PAIR_STATE,
+    PAIR_VERDICT_DEPTH,
+    QUEUE_POP,
+    RUN_TABLES_DEPTH,
+    SCAN_SENTINELS,
+    SCRAMBLE,
+    SOURCE,
+    STACK_LOW,
+    STUB_DEPTH,
+    STUB_QUEUE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    helpers,
+    instrument,
+    log_frame,
+    log_vars,
+    lowram,
+    mutate_xor,
+    names_for,
+    offsets,
+    resolve_if,
+    run_cases,
+    run_mutants,
+    step_case,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 ENTRIES = ("input_submit", "end_game_over")
 FOLDED = ("send_local_chat",)  # C only when APP_SUBMIT_ASM=0
 VIEWS = ("app_submit_game_active", "app_submit_takeback_ply", "app_submit_game_ply")
 END_HELPERS = ("app_submit_end_other", "app_submit_end_state")
-FACTS = "session_app_facts"
 NATIVE = ENTRIES + VIEWS + END_HELPERS + (FACTS,)
 RENAME = re.compile(r"(?<!\w)_(input_submit|end_game_over)(?!\w)")
 # Static callees that only the ASM names under APP_SUBMIT_ASM=1.
@@ -67,16 +98,7 @@ STATIC_CALLEES = (
 )
 
 
-def lowram(name: str) -> int:
-    text = (ROOT / "src/spectrum/lowram_map.h").read_text(encoding="utf-8")
-    return int(
-        re.search(rf"^#define {name} (0x[0-9a-fA-F]+)\s*$", text, re.M).group(1), 16
-    )
-
-
-LI_ADDR = lowram("NETCHESSZX_LOWRAM_LOCAL_INPUT_ADDR")
 LI_SIZE = lowram("NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE")
-STACK_LOW = 0xFE00
 
 # Variables logged at every call: (label, size).
 VARIABLES = (
@@ -95,11 +117,7 @@ VARIABLES = (
     ("_spectrum_game_stats", 28),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES:
-    OFFSET[_name] = _at
-    _at += _size
+OFFSET = offsets(VARIABLES)
 STATE = OFFSET["_netchesszx_session_state"]
 GAME_PLY, PENDING_PLY, TAKEBACK_PLY = STATE, STATE + 2, STATE + 4
 RESTORE_MASK, ACTIVE, OVER, CONTROL = STATE + 10, STATE + 11, STATE + 12, STATE + 14
@@ -323,113 +341,11 @@ VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 def harness(cover: bool, asm_entries: tuple[str, str]) -> str:
     return f"""
 STACK_LOW EQU 0x{STACK_LOW:04x}
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
-    ld hl,log_ref
-    ld (log_ptr),hl
-    ld hl,depth_ref
-    ld (depth_ptr),hl
-    ld hl,ref_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_ref_end),hl
-    ld hl,(run_low)
-    ld (ref_low),hl
-    ld hl,log_asm
-    ld (log_ptr),hl
-    ld hl,depth_asm
-    ld (depth_ptr),hl
-    ld hl,asm_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(run_low)
-    ld de,(ref_low)
-    or a
-    sbc hl,de
-    jr c,case_deeper
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ; Same calls in the same order: per call, the ASM stack is no deeper.
-    ld hl,(depth_ptr)
-    ld de,depth_asm
-    or a
-    sbc hl,de
-    ld a,l
-    or a
-    jr z,depth_done
-    ld b,a
-    ld hl,depth_ref
-    ld de,depth_asm
-depth_loop:
-    ld a,(de)
-    cp (hl)
-    jr z,depth_next
-    jr nc,case_deeper
-depth_next:
-    inc hl
-    inc de
-    djnz depth_loop
-depth_done:
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_START}
+{RUN_TABLES_DEPTH}
+{step_case(CASE_SIZE)}
     jp nz,next_case
-    jr finish
-case_deeper:
-    ld a,3
-    jr case_flag
-case_abi:
-    ld a,2
-    jr case_flag
-case_bad:
-    ld a,1
-case_flag:
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT_DEPTH}
 ; HL = entry table. Seed the image and local_input, push the message for
 ; end_game_over, lay sentinels under the return address, call, then log.
 run_case:
@@ -481,71 +397,14 @@ run_entry:
     ld l,a
     push hl
 run_fill:
-    ld hl,0
-    add hl,sp
-    ld de,STACK_LOW+2
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,STACK_LOW
-fill_loop:
-    ld (hl),0xa5
-    inc hl
-    dec bc
-    ld a,b
-    or c
-    jr nz,fill_loop
-    ld ix,0x1234
-    ld iy,0x5c3a
-    call scramble
+{LAY_SENTINELS}
     ld (pre_sp),sp
 entry_call:
     call 0
     ld a,l
     ld (result),a
-    ld (end_sp),sp
-    ld (end_ix),ix
-    ld (end_iy),iy
-    ld sp,(run_sp)
-    ld de,(pre_sp)
-    dec de
-    dec de
-    ld hl,STACK_LOW
-scan_loop:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp e
-    jr nz,scan_loop
-    ld a,h
-    cp d
-    jr nz,scan_loop
-scanned:
-    ld (run_low),hl
-    ld hl,(end_sp)
-    ld de,(pre_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{SCAN_SENTINELS}
+{check_abi("pre_sp")}
     ld a,(arg_kind)
     or a
     jr nz,run_log_state
@@ -564,157 +423,15 @@ run_log_state:
     sbc hl,de
     ld a,l
     jp log_a
-
-; A = stub index: log it and record the stack the callee sees, from the
-; entry's argument area down to the callee return address.
-stub_enter:
-    call log_a
-    push hl
-    push de
-    ld hl,(pre_sp)
-    ld de,(sp_probe)
-    or a
-    sbc hl,de
-    ld a,l
-    ld hl,(depth_ptr)
-    ld (hl),a
-    inc hl
-    ld (depth_ptr),hl
-    pop de
-    pop hl
-    ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-; B bytes from HL; HL ends past them.
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-; HL = move buffer: log 1 when its {MOVE_SIZE} bytes lie above the stub
-; return address and below the entry return address; keeps HL.
-log_frame:
-    push hl
-    push de
-    ex de,hl
-    ld hl,(sp_probe)
-    or a
-    sbc hl,de
-    ld a,0
-    jr nc,log_frame_done
-    ld hl,{MOVE_SIZE}
-    add hl,de
-    ex de,hl
-    ld hl,(pre_sp)
-    dec hl
-    dec hl
-    or a
-    sbc hl,de
-    ld a,0
-    jr c,log_frame_done
-    inc a
-log_frame_done:
-    pop de
-    pop hl
-    jp log_a
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; XOR the scripted value into the scripted variable after this call.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {VARS_SIZE}
-    jr nc,mutate_done
-    ld l,a
-    ld h,0
-    ld a,d
-    ld de,vars
-    add hl,de
-    xor (hl)
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{STUB_DEPTH}
+{LOG_BYTES}
+{LOG_STR}
+{log_frame(MOVE_SIZE)}
+{log_vars(VARS_SIZE)}
+{mutate_xor(VARS_SIZE)}
+{QUEUE_POP}
+{STUB_QUEUE}
+{SCRAMBLE}
 ref_entries:
     DEFW _ref_input_submit, _ref_end_game_over
 asm_entries:
@@ -761,16 +478,7 @@ _msg_stalemate:
     DEFB 0
     DEFS 0x100, 0x2e
     DEFB 0
-
-test_result: DEFB 255
-mismatch: DEFB 0
-abi_bad: DEFB 0
-case_count: DEFB 0
-case_index: DEFB 0
-case_ptr: DEFW 0
-log_ptr: DEFW 0
-log_ref_end: DEFW 0
-log_asm_end: DEFW 0
+{PAIR_STATE}
 depth_ptr: DEFW 0
 queue_ptr: DEFW 0
 mut_ptr: DEFW 0
@@ -860,6 +568,7 @@ def image(rng: random.Random, kind: int, message: int = 0, **fixed) -> bytes:
         data[at : at + size] = value.to_bytes(size, "little")
 
     put(EDITOR, rng.choice(EDITORS))
+    put(CONFIRM, rng.choice((0, 0, 0, 0, 1, 3, 0x80)))
     put(OVER, rng.choice((0, 0, 0, 1, 0x80)))
     put(CONTROL, rng.choice(CONTROLS))
     put(ACTIVE, rng.choice((0, 1, 1, 1, 0x80)))
@@ -904,6 +613,7 @@ def image(rng: random.Random, kind: int, message: int = 0, **fixed) -> bytes:
         else:
             at, size = {
                 "editor": (EDITOR, 1),
+                "confirm": (CONFIRM, 1),
                 "over": (OVER, 1),
                 "control": (CONTROL, 1),
                 "active": (ACTIVE, 1),
@@ -923,16 +633,21 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
     """Every arm on purpose; the random cases then vary the rest."""
     out = []
     ok = dict(over=0, control=0, takeback=0, active=1, turn=1, pending=0)
+
+    def img(*args, **kwargs) -> bytes:
+        kwargs.setdefault("confirm", 0)
+        return image(*args, **kwargs)
+
     # NOTE prompt: blank and not.
     for text_result in (0, 1, 2, 0x80):
-        out.append(("note prompt", image(rng, 0, editor=3, queue=[text_result])))
+        out.append(("note prompt", img(rng, 0, editor=3, queue=[text_result])))
     # Blank line, comment forms, parse.
     for text in TEXTS:
         for has, parse in ((0, 0), (1, 0), (1, 1), (0x80, 0x80)):
             out.append(
                 (
                     f"line {text!r}",
-                    image(rng, 0, editor=0, text=text, queue=[has, parse, 0, 0, 0]),
+                    img(rng, 0, editor=0, text=text, queue=[has, parse, 0, 0, 0]),
                 )
             )
     # Move gates, each alone, then the send results.
@@ -958,7 +673,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
             out.append(
                 (
                     f"move gate {gate} start {start}",
-                    image(
+                    img(
                         rng,
                         0,
                         editor=0,
@@ -975,7 +690,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
             out.append(
                 (
                     f"move start {start} then active {after}",
-                    image(
+                    img(
                         rng,
                         0,
                         editor=0,
@@ -990,7 +705,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
         out.append(
             (
                 f"move sent {sent}",
-                image(rng, 0, editor=0, text=b"e2e4", queue=[1, 1, sent, 0], **ok),
+                img(rng, 0, editor=0, text=b"e2e4", queue=[1, 1, sent, 0], **ok),
             )
         )
     # Commands: which streq matches, readiness, pending, takeback snapshot.
@@ -1016,7 +731,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
                     out.append(
                         (
                             f"command {which} r{ready} p{pending} s{snap_local}/{snap_delta}",
-                            image(
+                            img(
                                 rng,
                                 0,
                                 editor=0,
@@ -1029,6 +744,58 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
                             ),
                         )
                     )
+    # Submitting while a remote Y/N prompt is open closes the editor for note,
+    # move, and commands, while still allowing chat to send.
+    for c in (1, 0x80):
+        out.append(
+            (
+                f"note confirm c{c}",
+                image(rng, 0, editor=3, queue=[1], confirm=c),
+            )
+        )
+        out.append(
+            (
+                f"comment confirm c{c}",
+                image(rng, 0, editor=0, text=b"comment hi", queue=[1, 0, 0, 0, 0], confirm=c),
+            )
+        )
+        out.append(
+            (
+                f"move confirm c{c}",
+                image(rng, 0, editor=0, text=b"e2e4", queue=[1, 1, 1, 0, 0], confirm=c, **ok),
+            )
+        )
+        for which in range(3):
+            streq = [0, 0, 0]
+            streq[which] = 1
+            out.append(
+                (
+                    f"command {which} confirm c{c}",
+                    image(
+                        rng,
+                        0,
+                        editor=0,
+                        text=b"/x",
+                        queue=[1, 0, *streq[: which + 1], 1, 0, 0],
+                        confirm=c,
+                    ),
+                )
+            )
+        out.append(
+            (
+                f"chat confirm c{c}",
+                image(
+                    rng,
+                    0,
+                    editor=0,
+                    text=b"hi",
+                    queue=[1, 0, 0, 0, 0, 1, 5, 1],
+                    pending=0,
+                    color=0,
+                    confirm=c,
+                ),
+            )
+        )
     # Chat, send_local_chat folded in: the blank re-check, where the prefix
     # ends against the bound (47), the send result, both colours.
     chat_texts = (b"hello there", b"e", b"x" * 42)
@@ -1036,7 +803,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
         out.append(
             (
                 f"chat blank k{color}",
-                image(
+                img(
                     rng,
                     0,
                     editor=0,
@@ -1054,7 +821,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
                     out.append(
                         (
                             f"chat {text[:5]!r} h{has} o{off} s{sent} k{color}",
-                            image(
+                            img(
                                 rng,
                                 0,
                                 editor=0,
@@ -1072,7 +839,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
                 out.append(
                     (
                         f"end {MESSAGES[message]} c{control:02x} k{color}",
-                        image(rng, 1, message, control=control, color=color),
+                        img(rng, 1, message, control=control, color=color),
                     )
                 )
     return out
@@ -1116,79 +883,6 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     assert "isub_" not in body and "ego_" not in body
     assert "_app_submit_" not in body
     return RENAME.sub(r"_ref_\1", strip_comments(body))
-
-
-def run_cases(
-    label: str, vector: Vector, inputs, cover: bool = False, strict: bool = True
-):
-    """Run every case; on a mismatch raise (strict) or return None."""
-    covers = []
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        if strict:
-            ram = vector.run(seed, counter=400_000_000)
-        else:
-            try:
-                ram = vector.run(seed, counter=400_000_000)
-            except AssertionError:
-                return None  # runaway or failed harness check: the mutant differs
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            if not strict:
-                return None
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    batch[index][0],
-                    {1: "log", 2: "abi", 3: "stack"}[ram.byte("mismatch")],
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        if cover:
-            covers.append(ram.data("cover", COVER_SIZE))
-    return covers
-
-
-def resolve_if(text: str) -> str:
-    """Keep the live arm of each IF 0/1 ... ELSE ... ENDIF (instrument has no
-    ELSE, so it would mark the dead arm)."""
-    out, stack = [], [(True, True)]
-    for line in text.split("\n"):
-        word = line.strip().split()[0].upper() if line.strip() else ""
-        if word == "IF":
-            cond = line.split(None, 1)[1].strip() not in ("0", "0x00")
-            stack.append((stack[-1][0] and stack[-1][1], cond))
-        elif word == "ELSE":
-            stack[-1] = (stack[-1][0], not stack[-1][1])
-        elif word == "ENDIF":
-            stack.pop()
-        elif stack[-1][0] and stack[-1][1]:
-            out.append(line)
-    assert len(stack) == 1, "unbalanced IF"
-    return "\n".join(out)
-
-
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
 
 
 # (description, pattern, replacement) on the ASM text; each must match once
@@ -1419,8 +1113,23 @@ MUTANTS = (
     ("streq text", r"(isub_streq:\s+push\s+hl\s+ld\s+hl,\s*0x5eb2)", r"\1+1"),
     (
         "streq result inverted",
-        r"(call\s+_spectrum_streq\s+inc\s+l\s+dec\s+l\s+)ret",
-        r"\1xor 1\n ret",
+        r"(call\s+_spectrum_streq\s+inc\s+l\s+dec\s+l\s+)ret\s+z",
+        r"\1ret\tnz",
+    ),
+    (
+        "NOTE ignores confirm_action",
+        r"(isub_note:\s+)ld\s+a,\(_confirm_action\)\s+or\s+a\s+jr\s+nz,isub_cursor_ok\s+",
+        r"\1",
+    ),
+    (
+        "move ignores confirm_action",
+        r"(jr\s+z,isub_resign\s+)ld\s+a,\(_confirm_action\)\s+or\s+a\s+jr\s+nz,isub_cursor_ok\s+",
+        r"\1",
+    ),
+    (
+        "command ignores confirm_action",
+        r"(ret\s+z\s+)ld\s+a,\(_confirm_action\)\s+or\s+a\s+jr\s+nz,isub_streq_cfm\s+inc\s+a\s+",
+        r"\1",
     ),
     ("handled result", r"(isub_ok:\s+ld\s+l,)1", r"\g<1>2"),
     (
@@ -1493,15 +1202,16 @@ def run_mutant(job) -> tuple[str, str, bool]:
     work = tmp / f"mutant{index}"
     work.mkdir()
     # Built outside the check: a mutant that does not assemble aborts.
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     vector = Vector(work, "mutant", vector_text(False, mutated, reference), names)
-    return label, description, run_cases(label, vector, probe, strict=False) is None
+    outcome = run_cases(label, vector, probe, BATCH_SIZE, strict=False)
+    return label, description, isinstance(outcome, str)
 
 
 def run_target(
     label: str, defines: tuple[str, ...], native: str, reference: str, inputs, tmp: Path
 ) -> list[str]:
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     # Harness self-check: the C against itself.
     self_vector = Vector(
         tmp,
@@ -1511,11 +1221,11 @@ def run_target(
         ),
         names,
     )
-    run_cases(label + " C/C", self_vector, inputs[: 3 * BATCH_SIZE])
+    run_cases(label + " C/C", self_vector, inputs[: 3 * BATCH_SIZE], BATCH_SIZE)
 
     vector = Vector(tmp, "submit", vector_text(False, native, reference), names)
     assert vector.address("script") + CASE_SIZE * BATCH_SIZE < STACK_LOW, "overlap"
-    run_cases(label, vector, inputs)
+    run_cases(label, vector, inputs, BATCH_SIZE)
     address = vector.address
     asm_submit = address("_end_game_over") - address("_input_submit")
     asm_end = address(f"_{VIEWS[0]}") - address("_end_game_over")
@@ -1535,12 +1245,8 @@ def run_target(
         vector_text(True, native_cover + native[split:], reference_cover),
         names,
     )
-    hit = bytearray(COVER_SIZE)
-    for cover in run_cases(label + " cover", cover_vector, inputs, True):
-        for i, value in enumerate(cover):
-            hit[i] |= value
-    named = marker_names(native_cover, native_live)
-    missed_native = [named[i] for i in native_live if not seen(hit, i)]
+    hit = cover_hits(run_cases(label + " cover", cover_vector, inputs, BATCH_SIZE))
+    check_covered(label, "ASM", hit, native_cover, native_live)
     # send_local_chat gets local_input and copies at most 47 bytes of it, so
     # its text pointer never carries into the high byte: that marker is dead.
     assert (LI_ADDR & 0xFF) + 47 < 0x100
@@ -1553,19 +1259,12 @@ def run_target(
         and re.match(r"\s*inc\s+\(ix-2\)", lines[at - 2])
     }
     assert len(carry) == 1, (label, "text pointer carry marker", carry)
-    missed_reference = [
-        i for i in reference_live if not seen(hit, i) and i not in carry
-    ]
-    assert not missed_native, (label, "ASM branches missed", missed_native)
-    assert not missed_reference, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_reference),
-    )
+    reference_live = [i for i in reference_live if i not in carry]
+    check_covered(label, "C", hit, reference_cover, reference_live)
     return [
         f"{label}: ASM = C on {len(inputs)} cases (C/C self-check passed), stack "
-        f"no deeper per call and overall, {len(named)} named ASM branches and "
-        f"{len(reference_live) - len(carry)} C markers reached (+1 dead carry)",
+        f"no deeper per call and overall, {len(native_live)} named ASM branches and "
+        f"{len(reference_live)} C markers reached (+1 dead carry)",
         f"{label}: input_submit ASM {asm_submit} + views {asm_views} = "
         f"{asm_submit + asm_views} B, C {c_submit} + send_local_chat {c_chat} = "
         f"{c_submit + c_chat} B; end_game_over ASM {asm_end} + C helpers "
@@ -1582,15 +1281,7 @@ def main() -> int:
     # app.c takes minutes per compile: build every target and variant at once.
     with tempfile.TemporaryDirectory(prefix="c2asm_submit_") as name:
         root = Path(name)
-        with ThreadPoolExecutor(max_workers=2 * len(targets)) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, root, 2 * len(targets))
         reports = {}
         for index, (label, defines) in enumerate(targets):
             work = root / f"run{index}"
@@ -1613,10 +1304,7 @@ def main() -> int:
                 )
                 for i in range(len(MUTANTS))
             ]
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            outcomes = list(pool.map(run_mutant, mutant_jobs))
-    survivors = [(label, what) for label, what, caught in outcomes if not caught]
-    assert not survivors, ("mutants survived", survivors)
+        outcomes = run_mutants(run_mutant, mutant_jobs)
     for label, _ in targets:
         caught = sum(1 for who, _, ok in outcomes if who == label and ok)
         print(f"[OK] {reports[label][0]}, {caught} mutants caught")

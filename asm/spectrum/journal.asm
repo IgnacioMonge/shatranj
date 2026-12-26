@@ -1,5 +1,5 @@
 ; Classic game journal: resident state and ply hooks. All I/O is in overlays:
-; append = SAVELOAD entry 3 (asm/overlay/saveload/journal_append.asm),
+; append = SAVELOAD entry 4 (asm/overlay/saveload/journal_append.asm),
 ; LOAD/SAVE = JOURNAL (asm/overlay/journal/entry_journal.asm).
 ;
 ; _spectrum_journal_fd: bits 0..5 = live SHATJRNL.TMP handle+1. 0 = none yet
@@ -7,8 +7,8 @@
 ;   write, TMP keeps the valid prefix for SAVE. Bit 6 = history partial.
 ; _spectrum_journal_pend: history switch for the next append. Bit 7 = armed,
 ;   bit 6 = partial, bit 0 = SHATJRNL.NEW holds the body to adopt.
-;   GAME START writes 0x80, a remote RESTORE 0xC0. JOURNAL LOAD stages bits
-;   6/0 with bit 7 clear; applying that snapshot locally sets bit 7. A load
+;   GAME START and Setup write 0x80, a remote RESTORE 0xC0. JOURNAL LOAD stages
+;   bits 6/0 with bit 7 clear; applying that snapshot locally sets bit 7. A load
 ;   that is never applied (decode, colour, peer refusal) stays inert.
 ;   Every applied snapshot then calls append with HL = 1/3: Classic repaints
 ;   the list from SHATJRNL.NEW, and Classic, Next and SpectraNext consume the
@@ -34,6 +34,7 @@ _spectrum_journal_pend:
     defb 0
 _spectrum_journal_warning:
     defb 0
+ASSERT _spectrum_journal_warning = _spectrum_journal_pend + 1
 IFDEF NETCHESSZX_RECOVERY
 PUBLIC _spectrum_journal_count
 PUBLIC _spectrum_journal_crc
@@ -82,6 +83,7 @@ ENDIF
 
 SECTION code_user
 
+PUBLIC _spectrum_journal_new_game
 PUBLIC _spectrum_stj_info_arm
 PUBLIC _spectrum_stj_info_clear
 
@@ -98,6 +100,11 @@ _spectrum_stj_info_arm:
     ldir
     ret
 
+; An empty history from the next append on: GAME START, and Setup, where the
+; last game's moves and stats must not pass for the next one's.
+_spectrum_journal_new_game:
+    ld hl, 0x0080               ; pend armed, warning clear
+    ld (_spectrum_journal_pend), hl
 ; Empty live INFO and nothing staged.
 _spectrum_stj_info_clear:
     xor a
@@ -122,7 +129,7 @@ INCLUDE "asm/app/overlay_layout.inc"
 INCLUDE "asm/app/turn_stats_layout.inc"
 NETCHESSZX_OVERLAY_CONTEXT EQU OVL_CONTEXT
 SPECTRUM_OVL_SAVELOAD EQU 10
-SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND EQU 3
+SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND EQU 4
 
 ; fastcall HL = committed move text ("e7e8q"); TAKEBACK passes 0 (UNDO_ONE).
 _spectrum_journal_after_takeback:
@@ -133,7 +140,6 @@ _spectrum_journal_after_move:
     ld a, 1
     ld (NETCHESSZX_OVERLAY_CONTEXT+7), a ; cleared by the capture prologue
     ld hl, SPECTRUM_OVL_SAVELOAD + (SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND * 256)
-    push hl
     call _spectrum_overlay_exec
     pop de
     ld a, h
@@ -173,11 +179,8 @@ journal_warn:
 PUBLIC _spectrum_journal_note
 _spectrum_journal_note:
     ld (NETCHESSZX_OVERLAY_CONTEXT), hl
-    pop de
     ld hl, SPECTRUM_OVL_SAVELOAD + (SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND * 256)
-    push hl
-    push de
-    jp _spectrum_overlay_exec   ; callee: pops the id pair, returns to C
+    jp _spectrum_overlay_exec
 
 ; Run after the event's turn/result notices, on the next message-loop tick.
 _spectrum_journal_notify:
@@ -186,8 +189,9 @@ _spectrum_journal_notify:
     dec a
     ret nz
     inc (hl)
-    ld hl, journal_warning_text
+    ld hl, _spectrum_journal_warning_text
     jp _notify_error            ; resident fastcall helper: no SD needed
-journal_warning_text:
+PUBLIC _spectrum_journal_warning_text
+_spectrum_journal_warning_text:
     defm "History incomplete"
     defb 0

@@ -10,7 +10,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -297,8 +297,11 @@ fs_read:
     ld hl, fs_read_calls
     inc (hl)
     ld a, (fs_fail_read_call)
+    or a
+    jr z, fs_read_no_fail
     cp (hl)
     jp z, fs_io_injected
+fs_read_no_fail:
     ld a, (fs_arg_a)
     ld (fs_idx), a
     push bc
@@ -328,6 +331,16 @@ fs_read_available:
     ld h, b
     ld l, c
 fs_read_count:
+    push de
+    ld de, (fs_read_limit)
+    push hl
+    or a
+    sbc hl, de
+    pop hl
+    jr c, fs_read_clamped
+    ex de, hl
+fs_read_clamped:
+    pop de
     ld (fs_n), hl
     call fs_data_at            ; DE still = position
     push ix
@@ -337,6 +350,19 @@ fs_read_count:
     or c
     jr z, fs_read_done
     ldir
+    ld a, (fs_corrupt_read_call)
+    or a
+    jr z, fs_read_done
+    ld hl, fs_read_calls
+    cp (hl)
+    jr nz, fs_read_done
+    push ix
+    pop hl
+    ld de, (fs_corrupt_read_off)
+    add hl, de
+    ld a, (hl)
+    xor 1
+    ld (hl), a
 fs_read_done:
     call fs_advance
     ld bc, (fs_n)
@@ -418,6 +444,9 @@ fs_fail_write_call: DEFB FAIL_WRITE_CALL
 fs_fail_write_bytes: DEFB FAIL_WRITE_BYTES
 fs_fail_sync: DEFB FAIL_SYNC
 fs_fail_close_call: DEFB FAIL_CLOSE_CALL
+fs_read_limit: DEFW READ_LIMIT
+fs_corrupt_read_call: DEFB CORRUPT_READ_CALL
+fs_corrupt_read_off: DEFW CORRUPT_READ_OFF
 fs_bad_paths: DEFB 0
 fs_low_buffers: DEFB 0
 fs_names:
@@ -454,6 +483,9 @@ def run_case(
     fail_write_bytes: int = 0,
     fail_sync: int = 0,
     fail_close_call: int = 0,
+    read_limit: int = 0xFFFF,
+    corrupt_read_call: int = 0,
+    corrupt_read_off: int = 2,
     next_target: bool = False,
     cache: tuple[int, int] = (0xFF, 0),
 ) -> dict[str, object]:
@@ -589,6 +621,9 @@ load_buffer: DEFS 60
         "FAIL_WRITE_BYTES": fail_write_bytes,
         "FAIL_SYNC": fail_sync,
         "FAIL_CLOSE_CALL": fail_close_call,
+        "READ_LIMIT": read_limit,
+        "CORRUPT_READ_CALL": corrupt_read_call,
+        "CORRUPT_READ_OFF": corrupt_read_off,
     }
     for marker, value in replacements.items():
         source = source.replace(marker, str(value))
@@ -844,6 +879,12 @@ def check_resume(tmp: Path) -> None:
                  files={"slot1": record(11, new, 150, crc16(long)), "tmp": long})
     assert (s["new"], s["pend"]) == (long, 0x01), s
 
+    # Setup arms the switch for the next game: the cut one is still staged
+    # whole, from the record and not from the live journal state.
+    s = run_case(tmp, "stage_after_setup", pend=0x80,
+                 files={"slot0": record(10, old), "slot1": linked, "tmp": extra})
+    assert (s["load"], s["new"], s["pend"]) == (new, b3, 0x01), s
+
     # A disabled or absent live handle is left alone.
     for fd in (0, 0x3F, 0x7F):
         s = run_case(tmp, f"stage_fd_{fd:02x}", journal_fd=fd,
@@ -875,6 +916,97 @@ def check_resume(tmp: Path) -> None:
                  files={"slot1": linked, "tmp": b3, "new": body(7, seed=3)})
     assert (s["new"], s["pend"]) == (b3, 0x01), s
 
+    # F3: fragmented short reads (1, 2, 79, 80, 95, 96 B) during Resume must
+    # accumulate the full record and TMP prefix without dropping history.
+    b2 = body(2)
+    for limit in (1, 2, 79, 80, 95, 96):
+        s = run_case(tmp, f"f3_short_b2_{limit}",
+                     files={"slot1": record(11, new, 2, crc16(b2)), "tmp": b2},
+                     read_limit=limit)
+        assert (s["hl"], s["status"], s["load"]) == (1, 0, new), (limit, s)
+        assert (s["new"], s["pend"]) == (b2, 0x01), (limit, s)
+    for limit in (1, 2, 79, 80, 95, 96):
+        s = run_case(tmp, f"f3_short_long_{limit}",
+                     files={"slot1": record(11, new, 150, crc16(long)), "tmp": long},
+                     read_limit=limit)
+        assert (s["hl"], s["status"], s["load"]) == (1, 0, new), (limit, s)
+        assert (s["new"], s["pend"]) == (long, 0x01), (limit, s)
+
+    # F2: an old partial checkpoint whose verified TMP ends inside a torn STJ2
+    # note (2-char or 32-char, cut at header or mid-text) MUST validate the
+    # original CRC and trim the trailing torn note from staged NEW so
+    # subsequent moves and SAVE succeed.
+    prefix79 = body(79)
+    note32_raw = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+    note32_words = b"\x20\x81" + b"".join(
+        bytes((note32_raw[i], 0x80 | note32_raw[i + 1]))
+        for i in range(0, 32, 2)
+    )
+    for label, torn_tail in (
+        ("2c_hdr", b"\x02\x81"),
+        ("32c_hdr", note32_words[:2]),
+        ("32c_mid1", note32_words[:4]),
+        ("32c_mid15", note32_words[:32]),
+    ):
+        tmp_torn = prefix79 + torn_tail
+        rec = record(12, new, len(tmp_torn) // 2, crc16(tmp_torn), OFFER | F_PARTIAL)
+        s = run_case(tmp, f"f2_trim_{label}", files={"slot1": rec, "tmp": tmp_torn})
+        assert (s["hl"], s["status"], s["load"]) == (1, 0, new), (label, s)
+        assert (s["new"], s["pend"], s["tmp"]) == (prefix79, 0x41, tmp_torn), (label, s)
+
+    # Complete 32-char note at end of partial prefix is kept intact (no trim).
+    tmp_full_note = prefix79 + note32_words
+    rec_full = record(12, new, len(tmp_full_note) // 2, crc16(tmp_full_note), OFFER | F_PARTIAL)
+    s = run_case(tmp, "f2_keep_complete_32c",
+                 files={"slot1": rec_full, "tmp": tmp_full_note})
+    assert (s["new"], s["pend"]) == (tmp_full_note, 0x41), s
+
+    # Partial prefix consisting solely of a torn note stages RESTORED (0x40).
+    rec_only = record(12, new, 1, crc16(b"\x02\x81"), OFFER | F_PARTIAL)
+    s = run_case(tmp, "f2_torn_only", files={"slot1": rec_only, "tmp": b"\x02\x81"})
+    assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), s
+
+    # Complete checkpoint ending in a torn note or interior corrupt note -> 0x40.
+    rec_complete_torn = record(12, new, 80, crc16(prefix79 + b"\x02\x81"), OFFER)
+    s = run_case(tmp, "f2_complete_torn_rejected",
+                 files={"slot1": rec_complete_torn, "tmp": prefix79 + b"\x02\x81"})
+    assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), s
+
+    corrupt_interior = prefix79 + b"\x02\x81" + b"\x21\x0a"
+    rec_corrupt = record(12, new, len(corrupt_interior) // 2,
+                         crc16(corrupt_interior), OFFER | F_PARTIAL)
+    s = run_case(tmp, "f2_interior_corrupt_rejected",
+                 files={"slot1": rec_corrupt, "tmp": corrupt_interior})
+    assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), s
+
+    # R5: pass-2 trim MUST re-verify the full original prefix CRC against the
+    # checkpoint so a silent read alteration between pass 1 and pass 2 cannot
+    # stage a corrupt NEW with pend=0x41.
+    # Reads: 1 = slot1 (73 B), 2 = slot1 EOF (0 B), 3 = TMP pass 1, 4 = TMP pass 2.
+    note_xy = b"\x02\x81\x58\xd9"  # STJ2 note "XY"
+    prefix_xy = body(1) + note_xy + body(76, seed=9)  # 158 B
+    tmp_r5 = prefix_xy + b"\x02\x81"                  # 160 B (single chunk)
+    rec_r5 = record(12, new, len(tmp_r5) // 2, crc16(tmp_r5), OFFER | F_PARTIAL)
+    s = run_case(tmp, "r5_trim_clean", files={"slot1": rec_r5, "tmp": tmp_r5})
+    assert (s["new"], s["pend"]) == (prefix_xy, 0x41), s
+    s = run_case(tmp, "r5_corrupt_pass1", files={"slot1": rec_r5, "tmp": tmp_r5},
+                 corrupt_read_call=3, corrupt_read_off=2)
+    assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), s
+    s = run_case(tmp, "r5_corrupt_pass2", files={"slot1": rec_r5, "tmp": tmp_r5},
+                 corrupt_read_call=4, corrupt_read_off=2)
+    assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), s
+    # Multi-chunk trim (162 B = 160 + 2, torn 4-byte note crossing seam -> 158 B):
+    tmp_r5_mc = prefix_xy + b"\x04\x81\x61\xe2"       # 162 B, torn mid-note
+    rec_r5_mc = record(12, new, len(tmp_r5_mc) // 2, crc16(tmp_r5_mc), OFFER | F_PARTIAL)
+    s = run_case(tmp, "r5_mc_clean", files={"slot1": rec_r5_mc, "tmp": tmp_r5_mc})
+    assert (s["new"], s["pend"]) == (prefix_xy, 0x41), s
+    # Reads: 1-2 slot1, 3-4 pass 1 (160+2), 5-6 pass 2 (160+2).
+    for bad_call, off in ((5, 2), (6, 0)):
+        s = run_case(tmp, f"r5_mc_corrupt_{bad_call}",
+                     files={"slot1": rec_r5_mc, "tmp": tmp_r5_mc},
+                     corrupt_read_call=bad_call, corrupt_read_off=off)
+        assert (s["hl"], s["status"], s["pend"], s["new"]) == (1, 0, 0x40, None), (bad_call, s)
+
 
 def check_next(tmp: Path) -> None:
     """Next build: esxDOS pages DivMMC over 0x0000..0x3FFF during RST 8, so
@@ -893,6 +1025,16 @@ def check_next(tmp: Path) -> None:
         "slot0": r10, "slot1": record(11, new, 150, crc16(long)), "tmp": long})
     assert (s["hl"], s["status"], s["load"]) == (1, 0, new), s
     assert (s["new"], s["pend"]) == (long, 0x01), s
+
+    # F2 + F3 on Next (Z80N): short reads + torn trailing note trim.
+    s = run_case(tmp, "next_f3_short_2", next_target=True, read_limit=2, files={
+        "slot0": r10, "slot1": record(11, new, 150, crc16(long)), "tmp": long})
+    assert (s["new"], s["pend"]) == (long, 0x01), s
+    p79 = body(79)
+    torn = p79 + b"\x02\x81"
+    s = run_case(tmp, "next_f2_trim", next_target=True, files={
+        "slot1": record(12, new, 80, crc16(torn), OFFER | F_PARTIAL), "tmp": torn})
+    assert (s["new"], s["pend"], s["tmp"]) == (p79, 0x41, torn), s
 
 
 def main() -> int:

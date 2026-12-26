@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run both passive AT grammars and staged bursts through the Z80 receiver."""
 from test_c2asm_direct_feed_ovl import CLASSIC_OPS, CLASSIC_STATE, Script, run_layout as run_rx_layout
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 
 def run_layout(label, defines, spill, script, ops, publics):
@@ -9,7 +9,7 @@ def run_layout(label, defines, spill, script, ops, publics):
     # The parser must exercise the real resident routine and its argument ABI.
     helpers = kernels[
         kernels.index("netchesszx_load_stack_args2:"):
-        kernels.index("; DIRECT assembles the role-owner parser")
+        kernels.index("_netchesszx_asm_proto_copy_token:")
     ] + kernels[
         kernels.index("_netchess_mqtt_session_parse_u16_token:"):
         kernels.index("_netchesszx_asm_line_has:")

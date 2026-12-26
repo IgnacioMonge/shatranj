@@ -281,9 +281,9 @@ static void test_direct_host_timeout_is_passive(void)
     netchesszx_session_ping_reset(&ping);
     stub_read_result = SPECTRUM_LINK_READ_TIMEOUT;
 
-    /* Two missed 3-window waits: 18 seconds at 50 Hz. */
+    /* Three missed 3-window waits: 27 seconds at 50 Hz. */
     for (i = 0u; i < (uint16_t)(NETCHESSZX_SESSION_DIRECT_3S_POLLS *
-                                 6u - 1u); ++i) {
+                                 9u - 1u); ++i) {
         require_u8("passive host timeout poll",
                    netchesszx_session_poll(&ping, payload, sizeof(payload), &out),
                    NETCHESSZX_SESSION_POLL_NONE);

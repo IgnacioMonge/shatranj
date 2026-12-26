@@ -30,11 +30,6 @@
       "name": "msvc-release",
       "configurePreset": "msvc",
       "configuration": "Release"
-    },
-    {
-      "name": "msvc-debug",
-      "configurePreset": "msvc",
-      "configuration": "Debug"
     }
   ],
   "testPresets": [

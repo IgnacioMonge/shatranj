@@ -1,6 +1,11 @@
 ; Session-owned bootstrap write operation, assembled inside TIME_CONFIG.
 ; Inputs: normalized Setup choices. Preserves original instruction order,
 ; registers, entry ABI and overlay placement; no resident or nested call.
+    ; COMPUTER uses the human colour without changing the saved network identity.
+    ld a, (_setup_defined_mask + 1)
+    bit 6, a
+    ld a, (_setup_choice + 2)
+    jr nz, tc_commit_local_color
     ld a, (_setup_choice)
     ld (_netchesszx_session_role), a
     ld b, a

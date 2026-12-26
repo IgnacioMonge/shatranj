@@ -28,20 +28,45 @@ from __future__ import annotations
 import itertools
 import random
 import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, LABEL, marker_lines, seen
-from test_c2asm_session_presence_res import APP_DEFINES, SOURCE, helpers
-from test_spectrum_asm_vectors import ROOT, required_tool
+from c2asm_calls import (
+    APP_DEFINES,
+    CONDITIONAL,
+    COVER_SIZE,
+    LABEL,
+    LAY_SENTINELS,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_START,
+    PAIR_STATE,
+    PAIR_VERDICT_DEPTH,
+    QUEUE_POP,
+    RUN_TABLES,
+    SCAN_SENTINELS,
+    SCRAMBLE,
+    SOURCE,
+    STACK_LOW,
+    STUB_QUEUE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    helpers,
+    log_vars,
+    measure_ticks,
+    mutate_xor,
+    names_for,
+    run_cases,
+    step_case,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT
 
 GUARD = "SESSION_RETRY_ASM"
 NAMES = ("local_action_ready", "retry_pending_outgoing", "local_retry_pending")
 RENAME = re.compile(r"(?<!\w)_(" + "|".join(NAMES) + r")(?!\w)")
-STACK_LOW = 0xFE00
 
 # Variables logged at every call: (label, size).
 VARIABLES = (
@@ -140,88 +165,11 @@ _msg_restore_rq:
 def harness(cover: bool) -> str:
     return f"""
 STACK_LOW EQU 0x{STACK_LOW:04x}
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
-    ld hl,log_ref
-    ld (log_ptr),hl
-    ld hl,ref_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_ref_end),hl
-    ld hl,(run_low)
-    ld (ref_low),hl
-    ld hl,log_asm
-    ld (log_ptr),hl
-    ld hl,asm_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(run_low)
-    ld de,(ref_low)
-    or a
-    sbc hl,de
-    jr c,case_deeper
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_START}
+{RUN_TABLES}
+{step_case(CASE_SIZE)}
     jr nz,next_case
-    jr finish
-case_deeper:
-    ld a,3
-    jr case_flag
-case_abi:
-    ld a,2
-    jr case_flag
-case_bad:
-    ld a,1
-case_flag:
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT_DEPTH}
 ; HL = entry table. Seed the image, lay sentinels under the return address,
 ; call the case's entry, then log the outcome.
 run_case:
@@ -248,71 +196,14 @@ run_case:
     ld hl,0x1d2b
     ld (junk),hl
     ld (run_sp),sp
-    ld hl,0
-    add hl,sp
-    ld de,STACK_LOW+2
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,STACK_LOW
-fill_loop:
-    ld (hl),0xa5
-    inc hl
-    dec bc
-    ld a,b
-    or c
-    jr nz,fill_loop
-    ld ix,0x1234
-    ld iy,0x5c3a
-    call scramble
+{LAY_SENTINELS}
     ld (pre_sp),sp
 entry_call:
     call 0
     ld a,l
     ld (result),a
-    ld (end_sp),sp
-    ld (end_ix),ix
-    ld (end_iy),iy
-    ld sp,(run_sp)
-    ld de,(pre_sp)
-    dec de
-    dec de
-    ld hl,STACK_LOW
-scan_loop:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp e
-    jr nz,scan_loop
-    ld a,h
-    cp d
-    jr nz,scan_loop
-scanned:
-    ld (run_low),hl
-    ld hl,(end_sp)
-    ld de,(pre_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{SCAN_SENTINELS}
+{check_abi("pre_sp")}
     ld a,(result)
     call log_a
     ld hl,vars
@@ -324,125 +215,19 @@ run_log:
     sbc hl,de
     ld a,l
     jp log_a
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-; B bytes from HL; HL ends past them.
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; XOR the scripted value into the scripted variable after this call.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {VARS_SIZE}
-    jr nc,mutate_done
-    ld l,a
-    ld h,0
-    ld a,d
-    ld de,vars
-    add hl,de
-    xor (hl)
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{LOG_BYTES}
+{LOG_STR}
+{log_vars(VARS_SIZE)}
+{mutate_xor(VARS_SIZE)}
+{QUEUE_POP}
+{STUB_QUEUE}
+{SCRAMBLE}
 ref_entries:
     DEFW _ref_local_action_ready, _ref_retry_pending_outgoing, _ref_local_retry_pending
 asm_entries:
     DEFW _local_action_ready, _retry_pending_outgoing, _local_retry_pending
 {TEXTS}
-test_result: DEFB 255
-mismatch: DEFB 0
-abi_bad: DEFB 0
-case_count: DEFB 0
-case_index: DEFB 0
-case_ptr: DEFW 0
-log_ptr: DEFW 0
-log_ref_end: DEFW 0
-log_asm_end: DEFW 0
+{PAIR_STATE}
 queue_ptr: DEFW 0
 mut_ptr: DEFW 0
 junk: DEFW 0
@@ -616,11 +401,6 @@ def typedef_contract() -> int:
     return len(used)
 
 
-CONDITIONAL = re.compile(
-    r"^\s*(jr|jp|call|ret)\s+(z|nz|c|nc|po|pe|p|m)\b", re.IGNORECASE
-)
-
-
 def instrument(body: str, first: int) -> tuple[str, list[int], int]:
     """A marker after each code label and each conditional branch. Every jr
     becomes jp and every djnz becomes dec b / jp nz so the markers fit (the
@@ -642,61 +422,6 @@ def instrument(body: str, first: int) -> tuple[str, list[int], int]:
             index += 1
     assert 2 * index <= COVER_SIZE
     return "\n".join(out), live, index
-
-
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
-
-
-def run_cases(
-    label: str, vector: Vector, inputs, cover: bool = False, strict: bool = True
-):
-    """Run every case; on a mismatch raise (strict) or return the kind."""
-    covers = []
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        if strict:
-            ram = vector.run(seed, counter=400_000_000)
-        else:
-            try:
-                ram = vector.run(seed, counter=400_000_000)
-            except AssertionError:
-                return "runaway"
-        index = ram.byte("case_index")
-        kind = ram.byte("mismatch")
-        if kind:
-            if not strict:
-                return {1: "log", 2: "abi", 3: "stack"}[kind]
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    batch[index][0],
-                    {1: "log", 2: "abi", 3: "stack"}[kind],
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        if cover:
-            covers.append(ram.data("cover", COVER_SIZE))
-    return covers
 
 
 # (pattern, replacement) on the ASM text; each must change a log, the ABI or
@@ -825,42 +550,13 @@ def ticks(vector: Vector, entry: str, ply: int, active: int) -> int:
     image_bytes[state + 16 : state + 21] = b"e2e4\0"
     call = vector.address("measure_call") - 0x8000
     image_bytes[call + 1 : call + 3] = vector.address(entry).to_bytes(2, "little")
-    binary = vector.binary.with_name("ticks.bin")
-    binary.write_bytes(image_bytes)
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address('measure_start'):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "100000",
-            "-output",
-            str(binary.with_suffix(".ram")),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
-    return int(match.group(1))
+    return measure_ticks(vector, image_bytes, "measure_start", 100_000)[0]
 
 
 def run_target(
     label: str, defines: tuple[str, ...], native: str, reference: str, inputs
 ):
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     with tempfile.TemporaryDirectory(prefix="c2asm_retry_") as name:
         tmp = Path(name)
 
@@ -880,7 +576,7 @@ def run_target(
 
         vector = build("retry", native, reference)
         assert 0x8000 + len(vector.original) < STACK_LOW, "vector overlaps the stack"
-        run_cases(label, vector, inputs)
+        run_cases(label, vector, inputs, BATCH_SIZE)
         address = vector.address
         sizes = {
             "local_action_ready": (
@@ -902,27 +598,16 @@ def run_target(
         native_cover, native_live, free = instrument(native, 0)
         reference_cover, reference_live, _ = instrument(reference, free)
         cover_vector = build("retry_cover", native_cover, reference_cover, True)
-        hit = bytearray(COVER_SIZE)
-        for cover in run_cases(label + " cover", cover_vector, inputs, True):
-            for i, value in enumerate(cover):
-                hit[i] |= value
-        named = marker_names(native_cover, native_live)
-        missed_native = [named[i] for i in native_live if not seen(hit, i)]
-        missed_reference = [i for i in reference_live if not seen(hit, i)]
-        assert not missed_native, (label, "ASM branches missed", missed_native)
-        assert not missed_reference, (
-            label,
-            "C markers missed",
-            marker_lines(reference_cover, missed_reference),
-        )
+        hit = cover_hits(run_cases(label + " cover", cover_vector, inputs, BATCH_SIZE))
+        check_covered(label, "ASM", hit, native_cover, native_live)
+        check_covered(label, "C", hit, reference_cover, reference_live)
 
         probe = inputs[: 3 * BATCH_SIZE]
         for n, (pattern, repl, expected) in enumerate(SELF_CHECKS):
             broken, count = re.subn(pattern, repl, native, count=1)
             assert count == 1, ("self-check pattern missing", pattern)
-            outcome = run_cases(
-                label, build(f"self{n}", broken, reference), probe, strict=False
-            )
+            vector = build(f"self{n}", broken, reference)
+            outcome = run_cases(label, vector, probe, BATCH_SIZE, strict=False)
             assert outcome == expected, (label, "harness self-check", pattern, outcome)
         caught = {}
         for n, (pattern, repl) in enumerate(MUTANTS):
@@ -930,9 +615,9 @@ def run_target(
             assert count == 1, ("mutant pattern missing", pattern)
             # An assembly error raises here: it aborts, it is never "caught".
             mutant = build(f"mutant{n}", mutated, reference)
-            outcome = run_cases(label, mutant, probe, strict=False)
+            outcome = run_cases(label, mutant, probe, BATCH_SIZE, strict=False)
             if not isinstance(outcome, str):
-                outcome = run_cases(label, mutant, inputs, strict=False)
+                outcome = run_cases(label, mutant, inputs, BATCH_SIZE, strict=False)
             assert isinstance(outcome, str), f"{label}: mutant {pattern!r} survived"
             caught[outcome] = caught.get(outcome, 0) + 1
 
@@ -951,7 +636,7 @@ def run_target(
             assert asm_ticks <= c_ticks, (label, case, c_ticks, asm_ticks)
     print(
         f"[OK] {label} retry family: ASM = C on {len(inputs)} cases, stack no deeper, "
-        f"{len(named)} named ASM branches and {len(reference_live)} C markers reached, "
+        f"{len(native_live)} named ASM branches and {len(reference_live)} C markers reached, "
         f"{len(MUTANTS)} mutants caught ("
         + ", ".join(f"{n} {kind}" for kind, n in sorted(caught.items()))
         + f"), {len(SELF_CHECKS)} harness self-checks; "
@@ -971,16 +656,9 @@ def main() -> int:
     inputs = cases(random.Random(0x5E7A))
     # app.c compiles: build every target and variant at once.
     with tempfile.TemporaryDirectory(prefix="c2asm_retry_cc_") as name:
-        root = Path(name)
-        with ThreadPoolExecutor(max_workers=2 * len(targets)) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(
+            compile_variant, targets, Path(name), 2 * len(targets)
+        )
     for label, defines in targets:
         run_target(label, defines, bodies[label, 1], bodies[label, 0], inputs)
     return 0

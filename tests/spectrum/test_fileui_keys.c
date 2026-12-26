@@ -144,6 +144,11 @@ static void test_game_save_key(void)
     pick_action = SPECTRUM_FILEUI_ACT_SAVE;
     CHECK(spectrum_fileui_send_key('s') == SPECTRUM_FILEUI_ACT_SAVE);
     CHECK(spectrum_fileui_send_key(13u) == SPECTRUM_FILEUI_ACT_SAVE);
+    /* A game with the computer: every save asks first, E still erases. */
+    pick_action = SPECTRUM_FILEUI_ACT_OVERWRITE;
+    CHECK(spectrum_fileui_send_key('s') == SPECTRUM_FILEUI_ACT_OVERWRITE);
+    CHECK(spectrum_fileui_send_key(13u) == SPECTRUM_FILEUI_ACT_OVERWRITE);
+    CHECK(spectrum_fileui_send_key('e') == SPECTRUM_FILEUI_ACT_ERASE);
     pick_action = SPECTRUM_FILEUI_ACT_LOAD;
     fail_exec = 1u;
     CHECK(spectrum_fileui_send_key('S') == SPECTRUM_FILEUI_ACT_FAIL);

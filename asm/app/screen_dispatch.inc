@@ -1,39 +1,16 @@
-call_overlay_ae:
-    ld h, e
-    ld l, a
-    push hl
-    call _spectrum_overlay_exec
-    ret
-
-call_overlay_cached_ae:
-    ld h, e
-    ld l, a
-    push hl
-    call _spectrum_overlay_exec_cached
-    ret
-
+EXTERN overlay_ctx_args2
 IFNDEF NETCHESSZX_NEXT_EXTENSION
 _spectrum_input_parse_move:
-    call netchesszx_load_stack_args2
-    ld hl, NETCHESSZX_OVERLAY_CONTEXT
-    ld (hl), e
-    inc hl
-    ld (hl), d
-    inc hl
-    ld (hl), c
-    inc hl
-    ld (hl), b
-    ld a, SPECTRUM_OVL_INPUT_EDIT
-    ld e, SPECTRUM_OVL_INPUT_EDIT_PARSE_MOVE_PRIVATE
-    jr call_overlay_cached_ae
+    call overlay_ctx_args2
+    ld hl, SPECTRUM_OVL_INPUT_EDIT + (SPECTRUM_OVL_INPUT_EDIT_PARSE_MOVE_PRIVATE * 256)
+    jp _spectrum_overlay_exec_cached
 ENDIF
 
 _netchesszx_setup_step_overlay:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
-    ld a, SPECTRUM_OVL_SETUP
-    ld e, SPECTRUM_OVL_SETUP_STEP
-    jp call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_SETUP + (SPECTRUM_OVL_SETUP_STEP * 256)
+    jp _spectrum_overlay_exec_cached
 
 ; fastcall key in L. MENU_CONFIG owns vertical movement and its visual state;
 ; TIME and ACTION own horizontal/select input in TIME_CONFIG.
@@ -63,56 +40,43 @@ setup_dispatch_not_editing:
 setup_dispatch_time:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
-    ld a, SPECTRUM_OVL_TIME_CONFIG
-    ld e, SPECTRUM_OVL_TIME_CONFIG_STEP
-    jr call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_STEP * 256)
+    jp _spectrum_overlay_exec_cached
 setup_dispatch_menu_nav:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
-    ld a, SPECTRUM_OVL_MENU_CONFIG
-    ld e, SPECTRUM_OVL_MENU_CONFIG_NAV_PRIVATE
-    jr call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_MENU_CONFIG + (SPECTRUM_OVL_MENU_CONFIG_NAV_PRIVATE * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_time_ui:
-    ld a, SPECTRUM_OVL_TIME_CONFIG
-    ld e, SPECTRUM_OVL_TIME_CONFIG_UI
-    jr call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_UI * 256)
+    jp _spectrum_overlay_exec_cached
 
 ; fastcall init flags in L.
 _netchesszx_setup_time_init:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
-    ld a, SPECTRUM_OVL_TIME_CONFIG
-    ld e, SPECTRUM_OVL_TIME_CONFIG_INIT
-    jr call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_INIT * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_time_commit:
-    ld a, SPECTRUM_OVL_TIME_CONFIG
-    ld e, SPECTRUM_OVL_TIME_CONFIG_COMMIT
-    jr call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_COMMIT * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_config_load_overlay:
-    ld e, SPECTRUM_OVL_CONFIG_LOAD
+    ld hl, SPECTRUM_OVL_CONFIG + (SPECTRUM_OVL_CONFIG_LOAD * 256)
     jr setup_config_overlay
 _netchesszx_config_save_overlay:
-    ld e, SPECTRUM_OVL_CONFIG_SAVE
+    ld hl, SPECTRUM_OVL_CONFIG + (SPECTRUM_OVL_CONFIG_SAVE * 256)
 IFDEF NETCHESSZX_SPECTRANEXT
-    ld a, SPECTRUM_OVL_CONFIG
-    call call_overlay_cached_ae
+    call _spectrum_overlay_exec_cached
     ld a, l
     or a
     ret z
-    ld a, 19                        ; SPECTRUM_OVL_RECOVERY (SpectraNext)
-    ld e, 4                         ; SPECTRUM_OVL_RECOVERY_CONFIG_COMMIT
-    jp call_overlay_cached_ae
-ELSE
-    jr setup_config_overlay
+    ld hl, 19 + (4 * 256)           ; SPECTRUM_OVL_RECOVERY, _CONFIG_COMMIT
 ENDIF
-_netchesszx_config_defaults_overlay:
-    ld e, SPECTRUM_OVL_CONFIG_DEFAULTS
 setup_config_overlay:
-    ld a, SPECTRUM_OVL_CONFIG
-    jp call_overlay_cached_ae
+    jp _spectrum_overlay_exec_cached
 
 ; fastcall key in L. Keep the classic numeric aliases and QAOP aliases in
 ; one target-side table so setup and game navigation share the same mapping.
@@ -147,34 +111,22 @@ confirm_key_aliases:
 _netchesszx_setup_render_edit_line:
     ; L = row (0xff all), H = Spectranext wait dots for CODE ON.
     ld (NETCHESSZX_OVERLAY_CONTEXT), hl
-    ld a, SPECTRUM_OVL_INPUT_EDIT
-    ld e, SPECTRUM_OVL_INPUT_EDIT_SETUP_LINE_PRIVATE
-    jp call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_INPUT_EDIT + (SPECTRUM_OVL_INPUT_EDIT_SETUP_LINE_PRIVATE * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_compute_visible:
     ld (NETCHESSZX_OVERLAY_CONTEXT), hl
-    ld a, SPECTRUM_OVL_SETUP
-    ld e, SPECTRUM_OVL_SETUP_COMPUTE_VISIBLE_PRIVATE
-    jp call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_SETUP + (SPECTRUM_OVL_SETUP_COMPUTE_VISIBLE_PRIVATE * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_render_overlay:
-    call netchesszx_load_stack_args2
-    ld hl, NETCHESSZX_OVERLAY_CONTEXT
-    ld (hl), e
-    inc hl
-    ld (hl), d
-    inc hl
-    ld (hl), c
-    inc hl
-    ld (hl), b
-    ld a, SPECTRUM_OVL_MENU_CONFIG
-    ld e, SPECTRUM_OVL_MENU_CONFIG_RENDER
-    jp call_overlay_cached_ae
+    call overlay_ctx_args2
+    ld hl, SPECTRUM_OVL_MENU_CONFIG + (SPECTRUM_OVL_MENU_CONFIG_RENDER * 256)
+    jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_paint_attrs:
-    ld a, SPECTRUM_OVL_MENU_CONFIG
-    ld e, SPECTRUM_OVL_MENU_CONFIG_PAINT_ATTRS
-    jp call_overlay_cached_ae
+    ld hl, SPECTRUM_OVL_MENU_CONFIG + (SPECTRUM_OVL_MENU_CONFIG_PAINT_ATTRS * 256)
+    jp _spectrum_overlay_exec_cached
 
 ; PLAYER_NAME: the screen module includes asm/ula/panel_draw.inc, except
 ; the Next resident one.
@@ -235,12 +187,4 @@ compute_square_bc:
     add a, a
     add a, NETCHESSZX_GAME_BOARD_LEFT_COL
     ld c, a
-    ret
-
-square_parity:
-    ld a, (board_row)
-    ld d, a
-    ld a, (board_col)
-    add a, d
-    and 1
     ret

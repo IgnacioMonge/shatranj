@@ -11,6 +11,7 @@ PUBLIC _netchesszx_mqtt_code
 PUBLIC _netchesszx_local_color
 PUBLIC _netchesszx_mqtt_session_id
 PUBLIC _spectrum_overlay_context
+PUBLIC _netchesszx_asm_mqtt_strlen8
 
 EXTERN _mqtt_connect_packet_ovl
 
@@ -106,6 +107,19 @@ _mqtt_connect_start_ovl:
 _mqtt_activate_side_ovl:
 _net_preflight_ovl:
 _mqtt_probe_seat_ovl:
+    ret
+
+_netchesszx_asm_mqtt_strlen8:
+    ld b, 0
+mqtt_vec_strlen_lp:
+    ld a, (hl)
+    or a
+    jr z, mqtt_vec_strlen_done
+    inc hl
+    inc b
+    jr mqtt_vec_strlen_lp
+mqtt_vec_strlen_done:
+    ld l, b
     ret
 
 test_result:

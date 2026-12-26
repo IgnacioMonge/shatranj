@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, TARGETS, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 
 SOURCE = r"""
@@ -185,7 +185,7 @@ def main() -> None:
     kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text()
     parser = kernels[
         kernels.index("netchesszx_load_stack_args2:") : kernels.index(
-            "; DIRECT assembles the role-owner parser"
+            "_netchesszx_asm_proto_copy_token:"
         )
     ]
     parser += kernels[

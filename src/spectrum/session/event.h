@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+#ifndef NETCHESSZX_FASTCALL
+#ifdef NETCHESSZX_SDCC_IY
+#define NETCHESSZX_FASTCALL __z88dk_fastcall
+#else
+#define NETCHESSZX_FASTCALL
+#endif
+#endif
+
 typedef enum netchesszx_session_event {
     NETCHESSZX_SESSION_EVENT_UNKNOWN = 0,
     NETCHESSZX_SESSION_EVENT_DIRECT_HELLO,
@@ -82,11 +90,11 @@ netchesszx_session_event_t netchesszx_session_classify_event(
     uint8_t retained,
     uint8_t is_host);
 netchesszx_session_event_t netchesszx_session_classify_game_payload(
-    const char *payload);
+    const char *payload) NETCHESSZX_FASTCALL;
 
 /* SpectraNext: format BUSY in scratch, invalidated by the next overlay call. */
 #ifdef NETCHESSZX_SPECTRANEXT
-uint8_t netchesszx_session_format_busy(const char *ply);
+uint8_t netchesszx_session_format_busy(const char *ply) NETCHESSZX_FASTCALL;
 #endif
 
 extern uint8_t netchesszx_session_peer_ready_state;

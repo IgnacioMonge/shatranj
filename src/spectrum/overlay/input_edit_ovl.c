@@ -28,13 +28,12 @@ extern uint8_t input_history_count;
 extern uint8_t input_history_pos;
 extern uint8_t spectrum_gui_about_visible_state;
 
-/* Classic and Next run input_edit_key_ovl as hand-written Z80, with
+/* The firmware runs input_edit_key_ovl as hand-written Z80, with
    edit_insert_char, edit_backspace, edit_redraw_from, edit_cursor_to and
    the history helpers folded in; INPUT_EDIT_KEY_ASM=0 builds their C, the
    host path and the reference of tests/tools/test_c2asm_input_edit_key_ovl.py. */
 #ifndef INPUT_EDIT_KEY_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define INPUT_EDIT_KEY_ASM 1
 #else
 #define INPUT_EDIT_KEY_ASM 0

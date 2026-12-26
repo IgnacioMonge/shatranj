@@ -10,6 +10,16 @@ extern uint16_t esx_count;
 extern uint16_t esx_result;
 void esx_fopen(const char *path) __z88dk_fastcall;
 void esx_fcreate(const char *path) __z88dk_fastcall;
+#ifdef NETCHESSZX_SPECTRANEXT
+void esx_mkdir(const char *path) __z88dk_fastcall;
+typedef char review_io_dir_is_cfg[sizeof(STUDY_DIR) == 6u ? 1 : -1];
+static void review_io_mkdir_parent(char *staged_path) __z88dk_fastcall
+{
+    staged_path[4] = '\0';
+    esx_mkdir(staged_path);
+    staged_path[4] = '/';
+}
+#endif
 void study_open_update(const char *path) __z88dk_fastcall;
 uint8_t esx_fclose(void);
 void esx_fwrite(void);
@@ -942,6 +952,11 @@ uint8_t review_io_ovl(uint8_t *ctx) __z88dk_fastcall
         path = (const char *)w->path;
     }
     if (w->io_op == STUDY_WRITE_NOTE) {
+#ifdef NETCHESSZX_SPECTRANEXT
+        if (!w->notes) {
+            review_io_mkdir_parent((char *)notes_path);
+        }
+#endif
         w->result = note_write(notes_path);
         return 1u;
     }
@@ -968,6 +983,9 @@ uint8_t review_io_ovl(uint8_t *ctx) __z88dk_fastcall
     }
 #endif
     if (w->io_op == STUDY_CREATE_CACHE) {
+#ifdef NETCHESSZX_SPECTRANEXT
+        review_io_mkdir_parent((char *)cache_path);
+#endif
         esx_fcreate(cache_path);
     } else if (w->io_op == STUDY_WRITE_CACHE) {
         study_open_update(cache_path);

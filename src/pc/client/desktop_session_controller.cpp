@@ -91,15 +91,6 @@ bool DesktopSessionController::receiveMqtt(uint8_t linkId,
     return true;
 }
 
-void DesktopSessionController::txResult(uint8_t txId, uint8_t result)
-{
-    if (!initialized_) {
-        return;
-    }
-    session_.enqueueTxResult(txId, result);
-    pump();
-}
-
 bool DesktopSessionController::submitLocalRequest(uint8_t request,
                                                   uint16_t value,
                                                   const QByteArray &payload,

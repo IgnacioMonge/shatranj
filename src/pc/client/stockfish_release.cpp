@@ -10,15 +10,22 @@
 
 namespace StockfishRelease {
 
-constexpr qint64 kMaxArchiveBytes = 256LL * 1024 * 1024;
-
-static bool isAllowedAssetHost(const QString &host)
+bool isAllowedUrl(const QUrl &url, bool allowApi)
 {
-    const QString lower = host.toLower();
+    if (!url.isValid() || url.scheme() != QStringLiteral("https") ||
+        !url.userInfo().isEmpty()) {
+        return false;
+    }
+    const QString host = url.host().toLower();
+    if (host == QLatin1String("github.com")) {
+        return true;
+    }
+    if (allowApi && host == QLatin1String("api.github.com")) {
+        return true;
+    }
     constexpr char kUserContent[] = ".githubusercontent.com";
-    return lower == QLatin1String("github.com") ||
-           (lower.endsWith(QLatin1String(kUserContent)) &&
-            lower.size() > static_cast<qsizetype>(sizeof(kUserContent) - 1));
+    return host.endsWith(QLatin1String(kUserContent)) &&
+           host.size() > static_cast<qsizetype>(sizeof(kUserContent) - 1);
 }
 
 static QString assetCpu(const QString &cpu)
@@ -72,9 +79,7 @@ bool pickAsset(const QByteArray &releaseJson, const QStringList &prefixes, Stock
             const QUrl url(asset.value(QStringLiteral("browser_download_url")).toString());
             const qint64 size = asset.value(QStringLiteral("size")).toInteger();
             const QByteArray sha256 = digest.mid(7).toLatin1().toLower();
-            if (!url.isValid() || url.scheme() != QStringLiteral("https") ||
-                !url.userInfo().isEmpty() || !isAllowedAssetHost(url.host()) ||
-                size <= 0 || size > kMaxArchiveBytes ||
+            if (!isAllowedUrl(url, false) || size <= 0 || size > kMaxArchiveBytes ||
                 sha256.size() != 64 ||
                 QByteArray::fromHex(sha256).toHex() != sha256) {
                 continue;

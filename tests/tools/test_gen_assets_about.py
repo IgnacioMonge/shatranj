@@ -117,14 +117,14 @@ class AboutStructuralTests(unittest.TestCase):
     def test_payload_is_full_width_ula_band(self):
         self.assertEqual(len(self.raw), gen_assets.EXPECTED_ABOUT_BOARD_BYTES)
         self.assertEqual(gen_assets.unpack_about_payload(self.payload), self.raw)
-        self.assertEqual(len(self.payload), 2858)
+        self.assertEqual(len(self.payload), 2862)
         packed_sizes = [
             int.from_bytes(self.payload[index : index + 2], "little")
             for index in range(0, gen_assets.ABOUT_DIRECTORY_BYTES, 2)
         ]
         self.assertEqual(
             packed_sizes,
-            [120, 207, 235, 261, 192, 252, 279, 375, 383, 274, 83, 126, 45],
+            [120, 207, 235, 267, 192, 252, 279, 375, 383, 274, 83, 124, 45],
         )
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_row_bytes"), 32)
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_chunk_bytes"), 448)
@@ -194,6 +194,20 @@ class AboutStructuralTests(unittest.TestCase):
         cell = gen_assets.ABOUT_PIXEL_BYTES + addr - 0x5800 - top * 32
         self.assertNotEqual(self.raw[cell], attr)
 
+    def test_changelog_matches_version_and_row_width(self):
+        version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+        major_minor = ".".join(version.split("-", 1)[0].split(".")[:2])
+        page = (ROOT / "asm/overlay/menu_logic/changelog.asm").read_text(encoding="ascii")
+        title = re.search(r'chlog_title:\s+DEFM\s+"([^"]+)"', page)
+        self.assertIsNotNone(title)
+        self.assertEqual(title[1], f"What's new in {major_minor}")
+        text_cols = asm_equ(
+            ROOT / "asm/overlay/menu_logic/changelog.asm", "chlog_text_cells"
+        ) * 2
+        lines_block = page[page.index("chlog_lines:") : page.index("chlog_hint:")]
+        for line in re.findall(r'DEFM\s+"([^"]+)"', lines_block):
+            self.assertLessEqual(len(line), text_cols)
+
     def test_shared_defb_parser_preserves_data_offsets_and_errors(self):
         source = (
             "before:\n"
@@ -226,7 +240,7 @@ class AboutStructuralTests(unittest.TestCase):
         )
 
     def test_runtime_constants_match_payload(self):
-        self.assertEqual(asm_equ(ABOUT_ENTRY, "about_payload_offset"), 2425)
+        self.assertEqual(asm_equ(ABOUT_ENTRY, "about_payload_offset"), 2512)
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_input_size"), 477)
         self.assertEqual(asm_equ(ABOUT_ENTRY, "about_directory_bytes"), 26)
         spectranext = frozenset(("NETCHESSZX_SPECTRANEXT",))
@@ -237,8 +251,8 @@ class AboutStructuralTests(unittest.TestCase):
             asm_equ(ABOUT_ENTRY, "about_input_size", spectranext), 448
         )
         self.assertEqual(gen_assets.ZX_EXTRA_PIECE_OFFSET, 1273)
-        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET, 2425)
-        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET + len(self.payload), 5283)
+        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET, 2512)
+        self.assertEqual(gen_assets.ABOUT_PAYLOAD_OFFSET + len(self.payload), 5374)
         self.assertEqual(gen_assets.NEXT_EXTRA_PIECE_OFFSET, 1273)
         self.assertEqual(gen_assets.EXPECTED_NEXT_DAT_BYTES, 2041)
         self.assertEqual(gen_assets.parse_loader_about_size(
@@ -269,7 +283,7 @@ class AboutStructuralTests(unittest.TestCase):
             next_dat = next_out.read_bytes()
 
         extras = self.pieces[gen_assets.RUNTIME_PIECE_BYTES :]
-        self.assertEqual(len(zx_dat), 5283)
+        self.assertEqual(len(zx_dat), 5374)
         self.assertEqual(
             zx_dat[
                 gen_assets.ZX_EXTRA_PIECE_OFFSET : gen_assets.ABOUT_PAYLOAD_OFFSET
@@ -346,7 +360,7 @@ class AboutStructuralTests(unittest.TestCase):
             spectranext = spectranext_out.read_bytes()
 
         self.assertEqual(
-            classic[start:end].rstrip(b"\0"), b"ONLINE CHESS FOR ZX SPECTRUM"
+            classic[start:end].rstrip(b"\0"), b"CHESS GAME FOR ZX SPECTRUM"
         )
         # Next keeps its own UI layout (asm/next/screen.asm).
         next_offsets = gen_assets.parse_screen_asset_equ(
@@ -355,11 +369,11 @@ class AboutStructuralTests(unittest.TestCase):
         next_start = next_offsets["banner_info_top_msg"]
         self.assertEqual(
             next_data[next_start : next_start + gen_assets.BANNER_INFO_SLOT].rstrip(b"\0"),
-            b"ONLINE CHESS FOR SPECTRUM NEXT",
+            b"CHESS GAME FOR SPECTRUM NEXT",
         )
         self.assertEqual(
             spectranext[start:end].rstrip(b"\0"),
-            b"ONLINE CHESS FOR SPECTRANEXT",
+            b"CHESS GAME FOR SPECTRANEXT",
         )
         # THEME's MUTE/SOUND label keeps slot 11 on both.
         labels = gen_assets.EXPECTED_UI_OFFSETS["taboption_game_sub_labels"]
@@ -394,7 +408,7 @@ class AboutStructuralTests(unittest.TestCase):
             src, size = classic_offsets[name], classic_offsets[following] - classic_offsets[name]
             expected[next_offsets[name] : next_offsets[name] + size] = classic[src : src + size]
         gen_assets.patch_slot(expected, next_start, gen_assets.BANNER_INFO_SLOT,
-                              "ONLINE CHESS FOR SPECTRUM NEXT", "banner")
+                              "CHESS GAME FOR SPECTRUM NEXT", "banner")
         for name, values in (
             ("board_theme_mark_inks", [2, 2, 1, 0, 0]),
             ("board_theme_light_attrs", [0x78, 0x6f, 0x66, 0x77, 0x37]),

@@ -93,8 +93,9 @@ ngb_sprite_system_init:
     DEFB 0xed, 0x92, nextreg_sprite_layer_system
     jp ngb_hide_sprites_resident
 
-; Copy the header to bank 7 through the existing 512-byte staging area.
-; Slot 0 is restored before each bundle read can service the UART.
+; Copy the header to bank 5 page 11 (0x2000..0x27FF) through the existing 512-byte
+; staging area so bank 7 page 14 stays free. Slot 0 is restored before each bundle
+; read can service the UART.
 ngb_header_init:
     ld hl, next_header_bundle_offset
     ld de, 0
@@ -108,7 +109,7 @@ ngb_header_chunk:
     call next_copy_bundle
     ld a, 0x50
     call nextreg_read
-    DEFB 0xed, 0x91, 0x50, 14
+    DEFB 0xed, 0x91, 0x50, 11
     pop de
     ld hl, next_palette_stage
     ld bc, 512
@@ -125,8 +126,8 @@ ngb_header_chunk:
     ld hl, next_palette_stage + next_header_palette_offset - (next_header_size - 512)
     ld d, 13
     call ngb_palette_upload_pairs
-    DEFB 0xed, 0x91, 0x6e, 0x80 + next_header_map_offset / 256
-    DEFB 0xed, 0x91, 0x6f, 0x80
+    DEFB 0xed, 0x91, 0x6e, 0x20 + next_header_map_offset / 256
+    DEFB 0xed, 0x91, 0x6f, 0x20
     DEFB 0xed, 0x91, 0x6c, 0
     DEFB 0xed, 0x91, 0x4c, 0
     DEFB 0xed, 0x91, 0x2f, 0

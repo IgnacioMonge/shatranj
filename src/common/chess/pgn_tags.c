@@ -8,8 +8,7 @@
    Qt client, host and SpectraNext builds keep the C. The ASM calls the
    pgn_tokens.inc kernels. A test may predefine 0 for the C reference. */
 #ifndef PGN_TAG_FEED_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT) && PGN_ASM_KERNELS
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && PGN_ASM_KERNELS
 #define PGN_TAG_FEED_ASM 1
 #else
 #define PGN_TAG_FEED_ASM 0
@@ -118,9 +117,6 @@ tf_fail:
 tf_ret:
     ld l,a
     ret
-tf_limit:
-    ld a,0xfd
-    jr tf_fail
 tf_none:
     ld l,0
     ret
@@ -180,7 +176,7 @@ tf_name_char:
     dec hl
     ld a,(hl)
     cp 15
-    jr z,tf_limit
+    jr z,tf_none
     inc (hl)
     add a,132
     ld l,a
@@ -341,11 +337,10 @@ int8_t netchesszx_pgn_tag_feed(netchesszx_pgn_parser_t *p, uint8_t byte)
     if (p->state == PGN_TAG_NAME) {
         if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
             (byte >= '0' && byte <= '9') || byte == '_') {
-            if (p->tag_len == NETCHESSZX_PGN_TAG_NAME_MAX) {
-                return fail(p, NETCHESSZX_PGN_ERR_LIMIT);
+            if (p->tag_len < NETCHESSZX_PGN_TAG_NAME_MAX) {
+                p->tag[p->tag_len++] = (char)byte;
+                p->tag[p->tag_len] = '\0';
             }
-            p->tag[p->tag_len++] = (char)byte;
-            p->tag[p->tag_len] = '\0';
         } else if (byte == '"' && p->tag_len != 0u) {
             p->len = 0u;
             p->text[0] = '\0';

@@ -76,7 +76,7 @@ static void test_direct_passive_host_loss(void)
 
     netchesszx_session_ping_reset(&ping);
     for (window = 1u;
-         window < (uint8_t)(2u * TEST_DIRECT_PING_WAIT_WINDOWS);
+         window < (uint8_t)(3u * TEST_DIRECT_PING_WAIT_WINDOWS);
          ++window) {
         tick(&ping, 0u, 0u, test_direct_idle_ticks,
              NETCHESSZX_SESSION_PING_NONE);
@@ -112,18 +112,6 @@ static void test_mqtt_loss_after_misses(uint8_t idle_ticks)
     tick(&ping, 1u, 1u, idle_ticks, NETCHESSZX_SESSION_PING_LOST);
 }
 
-static void test_next_refresh_rate_mapping(void)
-{
-    check(NETCHESSZX_NEXT_DIRECT_IDLE_TICKS(0x00u) == 75u,
-          "Next 50 Hz threshold");
-    check(NETCHESSZX_NEXT_DIRECT_IDLE_TICKS(0x04u) == 90u,
-          "Next 60 Hz threshold");
-    check(NETCHESSZX_NEXT_DIRECT_IDLE_TICKS(0xfbu) == 75u,
-          "other NextReg 0x05 bits do not select 60 Hz");
-    check(NETCHESSZX_NEXT_DIRECT_IDLE_TICKS(0xffu) == 90u,
-          "NextReg 0x05 bit 2 selects 60 Hz");
-}
-
 static void test_session_poll_timing(void)
 {
 #ifdef NETCHESSZX_SPECTRANEXT
@@ -135,10 +123,6 @@ static void test_session_poll_timing(void)
           "SpectraNext Direct 50 Hz reply polls");
     check(NETCHESSZX_SESSION_DIRECT_REPLY_POLLS_AT(60u) == 150u,
           "SpectraNext Direct 60 Hz reply polls");
-    check(NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(50u) == 15000u,
-          "SpectraNext Direct 50 Hz grace polls");
-    check(NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(60u) == 18000u,
-          "SpectraNext Direct 60 Hz grace polls");
 #else
     check(NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(50u) == 75u,
           "Direct 50 Hz 3-second polls");
@@ -148,10 +132,6 @@ static void test_session_poll_timing(void)
           "Direct 50 Hz reply polls");
     check(NETCHESSZX_SESSION_DIRECT_REPLY_POLLS_AT(60u) == 75u,
           "Direct 60 Hz reply polls");
-    check(NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(50u) == 7500u,
-          "Direct 50 Hz grace polls");
-    check(NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(60u) == 9000u,
-          "Direct 60 Hz grace polls");
 #endif
     check(NETCHESSZX_SESSION_MQTT_REPLY_POLLS_AT(50u) == 63u,
           "MQTT 50 Hz reply polls");
@@ -161,10 +141,6 @@ static void test_session_poll_timing(void)
           "MQTT 50 Hz 4.8-second polls");
     check(NETCHESSZX_SESSION_MQTT_4_8S_POLLS_AT(60u) == 144u,
           "MQTT 60 Hz 4.8-second polls");
-    check(NETCHESSZX_SESSION_MQTT_GRACE_POLLS_AT(50u) == 7500u,
-          "MQTT 50 Hz grace polls");
-    check(NETCHESSZX_SESSION_MQTT_GRACE_POLLS_AT(60u) == 9000u,
-          "MQTT 60 Hz grace polls");
 }
 
 static void run_direct_tests(void)
@@ -177,7 +153,6 @@ static void run_direct_tests(void)
 
 int main(void)
 {
-    test_next_refresh_rate_mapping();
     test_session_poll_timing();
 #if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT)
     test_direct_idle_ticks =

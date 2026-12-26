@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 from asm_data import parse_defb_with_offsets
@@ -22,7 +22,7 @@ def check_timer_format(assembler, emulator, temp):
     digit = re.search(r"static void put_timer_digit.*?\n}", gui, re.S)[0]
     kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text()
     native_digit = kernels.split("netchesszx_put_timer_digit_de_b:\n", 1)[1].split(
-        "_netchesszx_asm_timer_tick_one_second:", 1)[0]
+        "; DE = hours, BC = minutes, HL = seconds.", 1)[0]
     cases = []
     for i in range(256):
         for hour in (0, (i + 1) & 255):
@@ -219,6 +219,8 @@ test_start:
     ld de,taboption_game_sub_labels
     ld bc,70
     ldir
+    ld hl,(menu_ptr_seed)
+    ld (taboption_menu_ptr),hl
     ld a,(focus_seed)
     ld (taboption_focus_addr),a
     ld hl,cache_seed
@@ -243,6 +245,7 @@ saved_ix: defb 0, 0
 saved_iy: defb 0, 0
 saved_sp: defb 0, 0
 focus_seed: defb 0
+menu_ptr_seed: defw taboption_menu
 spec_seed: defw 0
 cache_seed: defs 5
 gen_labels_seed: defs 35
@@ -255,6 +258,7 @@ _netchesszx_setup_nav_key_alias:
 _spectrum_frame_wait:
 _spectrum_uart_background_pump:
 _fileui_open:
+_fileui_load_open:
 _menu_disconnect:
 _menu_reset:
 _menu_takeback:
@@ -273,6 +277,7 @@ _spectrum_audio_cue:
 _spectrum_gui_notify_msg:
     ret
 _netchesszx_audio_mute: defb 0
+_setup_restart_requested: defb 0
 INCLUDE "asm/spectrum/timer_roll.asm"
 ''', encoding="ascii")
     child_base = {1: 0, 2: 2, 3: 6, 5: 12}
@@ -304,6 +309,14 @@ INCLUDE "asm/spectrum/timer_roll.asm"
         start = offsets["taboption_game_labels"]
         assert addr("taboption_game_labels") == asset_base + start
         assert assets[start:start + len(expanded)] == expanded
+        # Every label fills the five-cell roll.
+        cpu = addr("_taboption_computer_menu") - 0x8000
+        start = int.from_bytes(original[cpu + 1:cpu + 3], "little") - 0x8000
+        cpu_roots = b"FILE\0GAME \0OFFER\0THEME\0STATS\0INFO \0"
+        prefix = b"SAVE LOAD RESETLEAVE"
+        assert original[cpu - len(prefix):cpu] == prefix
+        assert original[cpu] == 6 and original[cpu + 7:cpu + 10] == bytes((16 * 8 + 2, 18 * 8 + 2, 3 * 8 + 3))
+        assert original[start:start + len(cpu_roots)] == cpu_roots
         assert len(expanded) * 4 <= 41 * 4, "menu overlaps the clock"
         font = assets[offsets["timer_ikkle_packed"]:offsets["timer_ikkle_packed"] + 128]
         target_labels = labels
@@ -328,12 +341,19 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                 pos = dest + row * 256
                 screen[pos] = (screen[pos] & ~mask) | (nibble << shift)
 
-        for focus, old_id, new_id, down in target_transitions:
-            def lbl(idx):
-                return roots[focus] if idx == 0 else target_labels[child_base[focus] + idx - 1]
-            old_lbl = lbl(old_id)
-            new_lbl = lbl(new_id)
-            col = tab_cols[focus]
+        def net_lbl(focus, idx):
+            return roots[focus] if idx == 0 else target_labels[child_base[focus] + idx - 1]
+        cpu_labels = (b"FILE ", b"SAVE ", b"LOAD ")
+        roll_cases = [
+            (addr("taboption_menu"), 5, focus, old_id, new_id, down,
+             net_lbl(focus, old_id), net_lbl(focus, new_id), tab_cols[focus])
+            for focus, old_id, new_id, down in target_transitions
+        ] + [
+            (addr("_taboption_computer_menu"), 4, 0, old_id, new_id, down,
+             cpu_labels[old_id], cpu_labels[new_id], 1)
+            for old_id, new_id, down in ((0, 1, True), (1, 2, True), (2, 0, True))
+        ]
+        for menu_ptr, width, focus, old_id, new_id, down, old_lbl, new_lbl, col in roll_cases:
             for phase in range(1, 5):
                 image = bytearray(original)
                 def seed(label, data):
@@ -342,17 +362,18 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                 seed("font_seed", font)
                 seed("gen_labels_seed", expanded)
                 seed("labels_seed", b"".join(labels))
+                seed("menu_ptr_seed", menu_ptr.to_bytes(2, "little"))
                 seed("focus_seed", bytes([focus]))
                 seed("cache_seed", old_lbl)
                 spec = (new_id | (old_id << 4) | (phase << 8) |
                         (int(not down) << 14))
                 seed("spec_seed", spec.to_bytes(2, "little"))
                 screen = bytearray((i * 37 + 91) & 255 for i in range(6912))
-                for index, ch in enumerate(old_lbl):
+                for index, ch in enumerate(old_lbl[:width]):
                     put(screen, col + index,
                         [row ^ 15 for row in glyph(ch)])
                 expected_screen = bytearray(screen)
-                for index, (old_ch, new_ch) in enumerate(zip(old_lbl, new_lbl)):
+                for index, (old_ch, new_ch) in enumerate(zip(old_lbl[:width], new_lbl[:width])):
                     if down:
                         strip = glyph(old_ch) + glyph(new_ch)
                         start = phase
@@ -365,7 +386,8 @@ INCLUDE "asm/spectrum/timer_roll.asm"
                 binary.write_bytes(image)
                 result, _, pc, _, _ = execute_vector(
                     emulator, binary, symbols, counter=1000000)
-                case = (next_target, focus, old_id, new_id, down, phase)
+                case = (next_target, menu_ptr == addr("_taboption_computer_menu"),
+                        focus, old_id, new_id, down, phase)
                 assert result == 0 and pc == addr("test_done"), case
                 ram = binary.with_suffix(".ram").read_bytes()
                 actual_screen = ram[0x4000:0x5b00]
@@ -410,6 +432,12 @@ test_start:
     ld hl,alt_menu
     call _taboption_set_menu
 skip_custom_menu:
+    ld a,(_setup_restart_requested)
+    or a
+    jr z,skip_cpu_menu
+    ld hl,_taboption_computer_menu
+    call _taboption_set_menu
+skip_cpu_menu:
     ld a,(visible_seed)
     ld (taboption_visible_addr),a
     ld a,(focus_seed)
@@ -441,6 +469,8 @@ test_done:
     jp test_done
 
 _fileui_open:      ld a,0x91
+                   jr record_action
+_fileui_load_open: ld a,0x9c
                    jr record_action
 _menu_disconnect:  ld a,0x8d
                    jr record_action
@@ -494,9 +524,11 @@ alt_menu:
     DEFB 2
     DEFW alt_gen_labels
     DEFW alt_sub_labels
-    DEFB 0, 2
-    DEFW alt_cb_go
+    DEFW alt_callbacks
+    DEFB 2 * 8, 0 * 8 + 2
+alt_callbacks:
     DEFW alt_cb_fast, alt_cb_slow
+    DEFW alt_cb_go
 
 _spectrum_render_menu:
     ld a,l
@@ -533,6 +565,7 @@ about_seed: defb 0
 key_seed: defb 0
 mute_seed: defb 0
 _netchesszx_audio_mute: defb 0
+_setup_restart_requested: defb 0
 returned: defb 255
 action_called: defb 0
 visible_result: defb 255
@@ -667,6 +700,23 @@ INCLUDE "asm/spectrum/timer_roll.asm"
             ("THEME down wraps children", 1, 3, 6, 0, 0x82, 3,
              0, 0, 1, 3, 1, 0, 255, b"BOARD"),
         ]
+        # The computer's menu: SAVE, LOAD; RESET, LEAVE; DRAW, RESGN, NOTE; ...
+        target_cases += [
+            ("cpu open FILE", 0, 0, 0, 0, 0x90, 3,
+             0, 0, 1, 0, 1, 1, 1, b"SAVE "),
+            ("cpu FILE down", 1, 0, 1, 0, 0x82, 3,
+             0, 0, 1, 0, 2, 0, 255, b"LOAD "),
+            ("cpu OFFER up wraps to NOTE", 1, 2, 1, 0, 0x81, 3,
+             0, 0, 1, 2, 3, 0, 255, b"NOTE "),
+        ]
+        target_cases += [
+            (f"cpu action {focus}:{item}", 1, focus, item, 0, 13, 0,
+             0, action, 0, focus, item, 1, 0, None)
+            for focus, item, action in (
+                (0, 1, 0x91), (0, 2, 0x9c), (1, 1, 0x8e), (1, 2, 0x8d),
+                (2, 1, 0x93), (2, 2, 0x94), (2, 3, 0x9a), (3, 1, 0x8f), (3, 5, 0x98),
+                (4, 0, 0x97), (5, 1, 0x9b), (5, 2, 0x8c))
+        ]
         for case in target_cases:
             (name, visible, focus, item, about, key, expected_waits,
              expected_return, expected_action, expected_visible, expected_focus,
@@ -680,10 +730,13 @@ INCLUDE "asm/spectrum/timer_roll.asm"
             mute = int("while muted" in name)
             for label, value in (("visible_seed", visible), ("focus_seed", focus),
                                  ("item_seed", item), ("about_seed", about),
-                                 ("key_seed", key), ("mute_seed", mute)):
+                                 ("key_seed", key), ("mute_seed", mute),
+                                 ("_setup_restart_requested",
+                                  4 * name.startswith("cpu"))):
                 seed(label, bytes((value,)))
             seed("font_seed", font)
             seed("gen_labels_seed", b"FILE\0NTWRK\0OFFER\0THEME\0STATS\0INFO \0")
+            opened = (visible, about, key) == (0, 0, 0x90)
             seed("labels_seed", b"".join(labels))
             binary.write_bytes(image)
             result, _, pc, _, _ = execute_vector(
@@ -702,8 +755,8 @@ INCLUDE "asm/spectrum/timer_roll.asm"
             # MUTE/SOUND: the switch flips SOUND; turning it on rings MOVE
             # (cue 0, 0xa4), turning it off shows SOUND OFF (0xa5). An open
             # names it from SOUND, nothing else touches the label.
-            opened = (visible, about, key) == (0, 0, 0x90)
             labels_ram = addr("taboption_game_sub_labels")
+            assert ram[labels_ram:labels_ram + 5] == b"DISCN", (next_target, name)
             assert ram[addr("_netchesszx_audio_mute")] == mute ^ (
                 expected_action in (0xa4, 0xa5)), (next_target, name)
             assert ram[labels_ram + 55:labels_ram + 60] == (
@@ -843,6 +896,7 @@ _netchesszx_setup_nav_key_alias: ret
 _spectrum_frame_wait: ret
 _spectrum_uart_background_pump:
 _fileui_open:
+_fileui_load_open:
 _menu_disconnect:
 _menu_reset:
 _menu_takeback:
@@ -861,6 +915,7 @@ _spectrum_audio_cue:
 _spectrum_gui_notify_msg:
     ret
 _netchesszx_audio_mute: defb 0
+_setup_restart_requested: defb 0
 INCLUDE "asm/spectrum/timer_roll.asm"
 ''', encoding="ascii")
         for next_target in (False, True):

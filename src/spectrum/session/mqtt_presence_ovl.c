@@ -1,47 +1,10 @@
 /* MQTT presence: the classifier's MQTT tail and the host-payload flags.
-   Classic, SpectraNext and host builds keep them resident (event.c, mqtt.c);
-   only mqtt_connect_ovl.c includes this file, on Next firmware. */
+   mqtt_connect_ovl.c includes this file on Next and SpectraNext firmware,
+   mqtt.c on the host; Classic runs the Z80 of event.c. */
 #include "common/protocol/mqtt_session_protocol.h"
 #include "spectrum/config/session.h"
 #include "spectrum/session/event.h"
 #include "spectrum/session/mqtt.h"
-
-static uint8_t mqtt_presence_parse_join(const char *payload,
-                                        uint16_t *session_id)
-{
-    if (payload[0] != 'J' || payload[1] != ' ') {
-        return 0u;
-    }
-    return netchess_mqtt_session_parse_sid_end(payload + 2u, session_id);
-}
-
-static uint8_t mqtt_presence_parse_side(const char *payload,
-                                        char verb,
-                                        char *side,
-                                        uint16_t *session_id,
-                                        uint8_t *has_session_id)
-{
-    if (payload[0] != verb || payload[1] != ' ') {
-        return 0u;
-    }
-    if (payload[2u] != 'W' && payload[2u] != 'B') {
-        return 0u;
-    }
-    *side = payload[2u];
-    if (payload[3u] == '\0') {
-        *session_id = 0u;
-        *has_session_id = 0u;
-        return 1u;
-    }
-    if (payload[3u] != ' ') {
-        return 0u;
-    }
-    if (!netchess_mqtt_session_parse_sid_end(payload + 4u, session_id)) {
-        return 0u;
-    }
-    *has_session_id = 1u;
-    return 1u;
-}
 
 static uint8_t mqtt_presence_side_relation(const char *payload, char verb)
 {
@@ -50,8 +13,8 @@ static uint8_t mqtt_presence_side_relation(const char *payload, char verb)
     uint8_t has_session_id;
     uint8_t relation;
 
-    if (!mqtt_presence_parse_side(payload, verb, &side, &session_id,
-                                  &has_session_id)) {
+    if (!netchess_mqtt_session_parse_side(payload, verb, &side, &session_id,
+                                          &has_session_id)) {
         return 0u;
     }
     relation = side == netchesszx_local_side_char()
@@ -105,7 +68,7 @@ static netchesszx_session_event_t mqtt_presence_classify(const char *payload,
         if (!retained && is_host) {
             uint16_t session_id;
 
-            if (mqtt_presence_parse_join(payload, &session_id) &&
+            if (netchess_mqtt_session_parse_join(payload, &session_id) &&
                 session_id == netchesszx_mqtt_session_id) {
                 return NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY;
             }
@@ -170,11 +133,9 @@ static uint8_t mqtt_presence_host_flags(const char *payload,
         (color_changed && netchesszx_session_peer_ready_state)) {
         netchesszx_session_peer_ready_state = 0u;
         flags |= NETCHESSZX_SESSION_MQTT_HOST_NEW_LIVE_SESSION;
-        if (color_changed) {
-            ready_mode = 2u;
-        }
     }
     if (color_changed) {
+        ready_mode = 2u;
         flags |= NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED;
     }
     if (ready_mode == 2u) {

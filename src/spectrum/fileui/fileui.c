@@ -18,6 +18,9 @@
     !defined(NETCHESSZX_HOST_TEST) && !defined(FILEUI_KEYS_ASM)
 #define FILEUI_KEYS_ASM 1
 #endif
+#if FILEUI_KEYS_ASM && !defined(FILEUI_EXEC_ASM)
+#define FILEUI_EXEC_ASM 1
+#endif
 
 /* Resident ASM (screen_dispatch.inc): 7/q up, 6/a down, 5/o and 8/p sideways. */
 uint8_t netchesszx_setup_nav_key_alias(uint8_t key) __z88dk_fastcall;
@@ -36,9 +39,201 @@ uint16_t spectrum_fileui_used_mask;
 /* Filled by the overlay while the local input editor is inactive. */
 #define fileui_name ((char *)NETCHESSZX_LOWRAM_LOCAL_INPUT_ADDR)
 
-static uint8_t fileui_exec(uint8_t entry, uint8_t mode)
+#if FILEUI_EXEC_ASM
+#ifdef NETCHESSZX_SPECTRANEXT
+#define FILEUI_EXEC_XFS 1
+#else
+#define FILEUI_EXEC_XFS 0
+#endif
+#ifdef NETCHESSZX_NEXT
+#define FILEUI_EXEC_REVIEW 25
+#else
+#define FILEUI_EXEC_REVIEW 26
+#endif
+typedef char fileui_exec_asm_contract[
+    SPECTRUM_OVL_FILEUI == 13 &&
+#ifndef NETCHESSZX_SPECTRANEXT
+    SPECTRUM_OVL_REVIEW_FILES == FILEUI_EXEC_REVIEW &&
+#endif
+    SPECTRUM_OVL_FILEUI_RENDER == 0 && SPECTRUM_OVL_FILEUI_PICK == 1 &&
+    SPECTRUM_OVL_CTX_FILEUI_KEY == 0 && SPECTRUM_OVL_CTX_FILEUI_SEL == 1 &&
+    SPECTRUM_OVL_CTX_FILEUI_ACTION == 3 && SPECTRUM_OVL_CTX_FILEUI_NAME_LO == 4 &&
+    SPECTRUM_OVL_CTX_FILEUI_PAGE == 6 && SPECTRUM_OVL_FILEUI_ACT_REPAIR == 5 &&
+    SPECTRUM_OVL_FILEUI_RENDER_AFTER_REPAIR == 2 &&
+    SPECTRUM_FILEUI_ACT_IO == 0xfe && SPECTRUM_FILEUI_ACT_FAIL == 0xff &&
+    SPECTRUM_FILEUI_ACT_LOAD == 1 && SPECTRUM_FILEUI_ACT_NONE == 0 &&
+    FILEUI_SLOTS == 10 ? 1 : -1];
+
+static void fileui_exec_asm(void) __naked
+{
+#asm
+    EXTERN _spectrum_overlay_context
+    EXTERN _spectrum_overlay_exec_cached
+    EXTERN _spectrum_saveload_repair
+    PUBLIC _spectrum_fileui_open_render
+    PUBLIC _spectrum_fileui_open_review
+    PUBLIC _spectrum_fileui_rerender
+    PUBLIC _spectrum_fileui_erase_completed
+
+; H = overlay entry, L = mode. Returns the action in L.
+_fileui_exec:
+    push hl
+    ld a,(_fileui_sel)
+    ld h,a
+    ld (_spectrum_overlay_context),hl
+    ld hl,NETCHESSZX_LOWRAM_LOCAL_INPUT_ADDR
+    ld (_spectrum_overlay_context+4),hl
+    ld hl,(_fileui_page)
+    ld (_spectrum_overlay_context+6),hl
+    pop hl
+    push hl
+IF FILEUI_EXEC_XFS
+    ld l,13
+ELSE
+    ld a,(_spectrum_fileui_review)      ; e, f and g keep FILEUI
+    or a
+    ld a,l
+    ld l,13
+    jr z,fileui_exec_run
+    sub 0x45
+    cp 3
+    jr c,fileui_exec_run
+    ld l,FILEUI_EXEC_REVIEW
+fileui_exec_run:
+ENDIF
+    call _spectrum_overlay_exec_cached
+    pop de
+    ld a,l
+    or a
+    jr z,fileui_exec_fail
+    ld a,(_spectrum_overlay_context+3)
+IF !FILEUI_EXEC_XFS
+    cp 5
+    jr nz,fileui_exec_action
+    push de
+    call _spectrum_saveload_repair
+    ld a,l
+    pop hl
+    ld l,2
+    or a
+    jr nz,_fileui_exec
+    jr fileui_exec_fail
+fileui_exec_action:
+ENDIF
+    ld l,a
+    inc a
+    ret nz
+    ld a,e                              ; f tells a storage failure apart
+    cp 0x66
+    ret nz
+    dec l
+    ret
+fileui_exec_fail:
+    ld l,0xff
+    ret
+
+_spectrum_fileui_open_review:
+    ld a,1
+    defb 0x11                           ; LD DE,nn over the next LD A,0
+_spectrum_fileui_open_render:
+    ld a,0
+    ld (_spectrum_fileui_review),a
+    ld hl,0
+    ld (_fileui_page),hl
+    ld a,l
+    ld (_fileui_sel),a
+    call _fileui_exec
+    inc l
+    ret z
+    ld l,1
+    ret
+
+; L = the new selection. Returns L = 0xff (FAIL) or 0x00 (NONE); callers read L.
+_fileui_turn_page:
+    ld a,l
+    ld (_fileui_sel),a
+    ld hl,0x0001
+    call _fileui_exec
+    inc l
+    ld l,0xff
+    ret z
+    inc l
+    ret
+
+_fileui_toggle_favourite:
+    ld hl,0x0166
+    call _fileui_exec
+    ld a,l
+    dec a
+    ret nz
+    ld hl,0x0146
+    call _fileui_exec
+    ld a,l
+    or a
+    ret nz
+    ld hl,0x0066
+    call _fileui_exec
+    ld a,l
+    cp 0xfe
+    ret nc
+    ld l,0
+    ret
+
+_spectrum_fileui_rerender:
+    ld hl,0x0001
+    call _fileui_exec
+    inc l
+    ret z
+    ld a,(_spectrum_fileui_review)
+    or a
+    jr z,fileui_rerender_done
+    ld a,(_spectrum_fileui_count)
+    or a
+    jr nz,fileui_rerender_clamp
+    ld hl,(_fileui_page)
+    ld a,h
+    or l
+    jr z,fileui_rerender_done
+    dec hl
+    ld (_fileui_page),hl
+    ld l,9
+    call _fileui_turn_page
+    inc l
+    ret
+fileui_rerender_clamp:
+    dec a
+    ld hl,_fileui_sel
+    cp (hl)
+    ld b,(hl)
+    call c,fileui_key_paint             ; A = new selection, B = the old one
+fileui_rerender_done:
+    ld l,1
+    ret
+
+_spectrum_fileui_erase_completed:
+    ld hl,0x0147
+    ld a,(_spectrum_fileui_review)
+    or a
+    jr z,fileui_erase_mode
+    ld l,0x45
+fileui_erase_mode:
+    call _fileui_exec
+    ld a,l
+    sub 1
+    sbc a,a
+    and 1
+    ld l,a
+    ret
+#endasm
+}
+#else
+/* entry * 256 + mode, as the key dispatcher passes it in HL. */
+#define FILEUI_PAIR(entry, mode) (uint16_t)(((uint16_t)(entry) << 8) | (uint8_t)(mode))
+static uint8_t fileui_exec(uint16_t pair) NETCHESSZX_FASTCALL
 {
     volatile uint8_t *ctx = spectrum_overlay_context;
+    uint8_t entry = (uint8_t)(pair >> 8);
+    uint8_t mode = (uint8_t)pair;
 
     uint16_t name_ptr = (uint16_t)fileui_name;
 
@@ -75,12 +270,12 @@ rescan:
         ? SPECTRUM_FILEUI_ACT_IO : ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION];
 }
 
-static uint8_t fileui_open(uint8_t review) __z88dk_fastcall
+static uint8_t fileui_open(uint8_t review) NETCHESSZX_FASTCALL
 {
     fileui_review = review;
     fileui_page = 0u;
     fileui_sel = 0u;
-    return (uint8_t)(fileui_exec(SPECTRUM_OVL_FILEUI_RENDER, 0u) !=
+    return (uint8_t)(fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_RENDER, 0u)) !=
                      SPECTRUM_FILEUI_ACT_FAIL);
 }
 
@@ -95,12 +290,12 @@ uint8_t spectrum_fileui_open_review(void)
 }
 
 /* Page change: the overlay repaints every row and the new selection. */
-static uint8_t fileui_turn_page(uint8_t sel) __z88dk_fastcall
+static uint8_t fileui_turn_page(uint8_t sel) NETCHESSZX_FASTCALL
 {
     uint8_t action;
 
     fileui_sel = sel;
-    action = fileui_exec(SPECTRUM_OVL_FILEUI_RENDER, 1u);
+    action = fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_RENDER, 1u));
     /* Never RENDER's raw action: only FAIL or NONE reach the caller. */
     return action == SPECTRUM_FILEUI_ACT_FAIL ? action : SPECTRUM_FILEUI_ACT_NONE;
 }
@@ -108,7 +303,7 @@ static uint8_t fileui_turn_page(uint8_t sel) __z88dk_fastcall
 uint8_t spectrum_fileui_rerender(void)
 {
     /* List-only refresh: no frame wipe, rows self-clear in place. */
-    if (fileui_exec(SPECTRUM_OVL_FILEUI_RENDER, 1u) == SPECTRUM_FILEUI_ACT_FAIL) {
+    if (fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_RENDER, 1u)) == SPECTRUM_FILEUI_ACT_FAIL) {
         return 0u;
     }
     /* An erase emptied the last review page: step back onto the previous
@@ -122,8 +317,10 @@ uint8_t spectrum_fileui_rerender(void)
        game browser selects free slots too, so it never clamps. */
     if (fileui_review && fileui_sel >= spectrum_fileui_count &&
         spectrum_fileui_count != 0u) {
-        spectrum_render_fileui_select(fileui_sel);
+        uint8_t prev = fileui_sel;
+
         fileui_sel = (uint8_t)(spectrum_fileui_count - 1u);
+        spectrum_render_fileui_select(prev);
         spectrum_render_fileui_select((uint16_t)(1u << 8) | fileui_sel);
     }
     return 1u;
@@ -131,13 +328,20 @@ uint8_t spectrum_fileui_rerender(void)
 
 static uint8_t fileui_toggle_favourite(void)
 {
-    uint8_t action = fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 'f');
+    uint8_t action = fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_PICK, 'f'));
     if (action != SPECTRUM_FILEUI_ACT_LOAD) { return action; }
-    action = fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 'F');
+    action = fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_PICK, 'F'));
     if (action != SPECTRUM_FILEUI_ACT_NONE) { return action; }
-    action = fileui_exec(SPECTRUM_OVL_FILEUI_RENDER, 'f');
+    action = fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_RENDER, 'f'));
     return action >= SPECTRUM_FILEUI_ACT_IO ? action : SPECTRUM_FILEUI_ACT_NONE;
 }
+
+uint8_t spectrum_fileui_erase_completed(void)
+{
+    return (uint8_t)(fileui_exec(FILEUI_PAIR(
+        SPECTRUM_OVL_FILEUI_PICK, fileui_review ? 'E' : 'G')) == SPECTRUM_FILEUI_ACT_NONE);
+}
+#endif
 
 #if FILEUI_KEYS_ASM
 #if FILEUI_SLOTS != 10u || FILEUI_KEY_UP != 0x81u || FILEUI_KEY_DOWN != 0x82u || \
@@ -188,22 +392,18 @@ fileui_key_save:
     ld a,115
 fileui_key_pick:
     push af
-    ld hl,1
-    push hl
+    ld hl,0x0100
     call _fileui_exec
-    pop bc
     pop bc
     ld a,l
     inc a
     ret z
-    ld a,l
+    dec a
+    ret z
     cp 2
     ret z
-    dec a
-    jr nz,fileui_key_none
     ld a,b
     cp 101
-    ld l,1
     jr z,fileui_key_erase
     cp 115
     ret nz
@@ -313,19 +513,14 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
         if ((key == 'e' || key == 'E') && !saved) {
             return SPECTRUM_FILEUI_ACT_NONE;
         }
-        picked = fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u);
-        if (picked == SPECTRUM_FILEUI_ACT_FAIL) {
-            return SPECTRUM_FILEUI_ACT_FAIL;
-        }
-        if (picked == 1u) {
+        picked = fileui_exec(FILEUI_PAIR(SPECTRUM_OVL_FILEUI_PICK, 0u));
+        /* LOAD, or OVERWRITE in a game with the computer: an existing game. */
+        if (picked != SPECTRUM_FILEUI_ACT_FAIL && picked != SPECTRUM_FILEUI_ACT_NONE &&
+            picked != SPECTRUM_FILEUI_ACT_SAVE) {
             if (key == 'e' || key == 'E') { return SPECTRUM_FILEUI_ACT_ERASE; }
-            return (key == 's' || key == 'S') ? SPECTRUM_FILEUI_ACT_OVERWRITE
-                                              : SPECTRUM_FILEUI_ACT_LOAD;
+            if (key == 's' || key == 'S') { return SPECTRUM_FILEUI_ACT_OVERWRITE; }
         }
-        if (picked == 2u) {
-            return SPECTRUM_FILEUI_ACT_SAVE;
-        }
-        return SPECTRUM_FILEUI_ACT_NONE;
+        return picked;
     } else {
         return SPECTRUM_FILEUI_ACT_NONE;
     }
@@ -344,10 +539,4 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
 const char *spectrum_fileui_selected_name(void)
 {
     return fileui_name;
-}
-
-uint8_t spectrum_fileui_erase_completed(void)
-{
-    return (uint8_t)(fileui_exec(SPECTRUM_OVL_FILEUI_PICK,
-        fileui_review ? 'E' : 'G') == SPECTRUM_FILEUI_ACT_NONE);
 }

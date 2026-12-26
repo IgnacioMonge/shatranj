@@ -11,7 +11,6 @@
 #include "spectrum/ui/interaction.h"
 #include "spectrum/app/ux_ports.h"
 #include "common/space/rect.h"
-#include "spectrum/ui/space_navigation.h"
 
 static char board[64];
 static uint8_t ready = 1, turn = 1, pending, flipped;
@@ -41,14 +40,14 @@ uint8_t spectrum_gui_is_board_flipped(void) {return flipped;}
 static void check_rectangle_navigation_parity(void)
 {
     const space_rect_t rect = {8, 8};
-    const uint8_t keys[] = {KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, 'q', 'a', 'o', 'p'};
+    const uint8_t keys[] = {KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT};
     uint8_t cell, key;
 
     for (flipped = 0; flipped < 2u; ++flipped) {
         for (cell = 0; cell < 64u; ++cell) {
             for (key = 0; key < sizeof(keys); ++key) {
                 space_cell_t next = space_rect_neighbor(&rect, cell,
-                    (uint8_t)((key % 4u) ^ flipped));
+                    (uint8_t)(key ^ flipped));
                 cursor_home((uint16_t)((cell / 8u) | ((uint16_t)(cell % 8u) << 8)));
                 cursor_move(keys[key]);
                 assert(spectrum_ux_cursor_position() ==
@@ -58,10 +57,6 @@ static void check_rectangle_navigation_parity(void)
         }
     }
     flipped = 0;
-    assert(spectrum_space_neighbor(SPACE_CELL_NONE, KEY_UP) == SPACE_CELL_NONE);
-    assert(spectrum_space_neighbor(0x0800u, KEY_UP) == SPACE_CELL_NONE);
-    assert(spectrum_space_neighbor(0x0008u, KEY_UP) == SPACE_CELL_NONE);
-    assert(spectrum_space_neighbor(0x0302u, 0u) == 0x0302u);
 }
 
 int main(void)

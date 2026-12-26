@@ -1,17 +1,8 @@
+#include "check.h"
 #include "pc/client/chess_helpers.h"
 #include "common/chess/rules_compact.h"
 
 #include <cstdio>
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 int main()
 {

@@ -278,6 +278,31 @@ xm_read_avail:
     jr c, xm_read_n
     ex de, hl
 xm_read_n:
+    ld a, (xm_read_limit_from)
+    or a
+    jr z, xm_read_lim_chk
+    ld b, a
+    ld a, (xm_read_calls)
+    cp b
+    jr c, xm_read_lim_done
+    ld a, (xm_read_limit_to)
+    or a
+    jr z, xm_read_lim_chk
+    cp b                        ; check upper bound if non-zero
+    ld b, a
+    ld a, (xm_read_calls)
+    cp b
+    jr z, xm_read_lim_chk
+    jr nc, xm_read_lim_done
+xm_read_lim_chk:
+    ld de, (xm_read_limit)
+    push hl
+    or a
+    sbc hl, de
+    pop hl
+    jr c, xm_read_lim_done
+    ex de, hl
+xm_read_lim_done:
     ld (_esx_result), hl
     ld a, h
     or l
@@ -292,6 +317,19 @@ xm_read_copy:
     pop bc
     push bc
     ldir
+    ld a, (xm_corrupt_read_call)
+    or a
+    jr z, xm_read_no_corrupt
+    ld hl, xm_read_calls
+    cp (hl)
+    jr nz, xm_read_no_corrupt
+    ld hl, (_esx_buf)
+    ld de, (xm_corrupt_read_off)
+    add hl, de
+    ld a, (hl)
+    xor 1
+    ld (hl), a
+xm_read_no_corrupt:
     pop bc
     ld hl, (xm_pos)
     add hl, bc
@@ -649,6 +687,11 @@ xm_fail_close_call: DEFB XM_FAIL_CLOSE_CALL
 xm_fail_replace_call: DEFB XM_FAIL_REPLACE_CALL
 xm_fail_unlink_call: DEFB XM_FAIL_UNLINK_CALL
 xm_fail_rename_call: DEFB XM_FAIL_RENAME_CALL
+xm_read_limit: DEFW XM_READ_LIMIT
+xm_read_limit_from: DEFB XM_READ_LIMIT_FROM
+xm_read_limit_to: DEFB XM_READ_LIMIT_TO
+xm_corrupt_read_call: DEFB XM_CORRUPT_READ_CALL
+xm_corrupt_read_off: DEFW XM_CORRUPT_READ_OFF
 xm_names:
     DEFM "/CFG/SHATRCV0.RCV"
     DEFB 0
@@ -689,6 +732,11 @@ def xfs_model(**failures: int) -> str:
         "XM_PAGE_A": failures.get("page_a", 3),
         "XM_TRUNC_CREATES": failures.get("trunc_creates", 1),
         "XM_VIRTUAL": failures.get("virtual", 0),
+        "XM_READ_LIMIT_FROM": failures.get("read_limit_from", 0),
+        "XM_READ_LIMIT_TO": failures.get("read_limit_to", 0),
+        "XM_READ_LIMIT": failures.get("read_limit", 0xFFFF),
+        "XM_CORRUPT_READ_CALL": failures.get("corrupt_read_call", 0),
+        "XM_CORRUPT_READ_OFF": failures.get("corrupt_read_off", 2),
     }
     source = XFS_MODEL
     for marker, value in names.items():

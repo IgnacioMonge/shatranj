@@ -20,7 +20,7 @@
 #endif
 
 #ifndef NETCHESSZX_TZ
-#define NETCHESSZX_TZ 2
+#define NETCHESSZX_TZ 0
 #endif
 
 #define NETCHESSZX_TIMEZONE_MIN (-11)
@@ -75,12 +75,14 @@ extern uint8_t netchesszx_hinted_rows[8];
 /* Setup's REVIEW options, persisted by the normal SAVE action.
    Bits 0-1 LIST: which files the review browser lists; bit 2 AUTO: the
    review starts playing; bits 4-5 NOTES/INFO: the review panel keeps the
-   CHAT area for PGN comments and tags; bit 6 restores GAME: REVIEW. */
+   CHAT area for PGN comments and tags; bit 6 restores GAME: REVIEW. Bit 3 is
+   never stored here: TIME_CONFIG's commit tells SAVE that GAME is CPU. */
 #define NETCHESSZX_REVIEW_LIST_MASK 0x03u
 #define NETCHESSZX_REVIEW_LIST_ALL 0u
 #define NETCHESSZX_REVIEW_LIST_PGN 1u
 #define NETCHESSZX_REVIEW_LIST_SAVED 2u
 #define NETCHESSZX_REVIEW_AUTO 0x04u
+#define NETCHESSZX_REVIEW_CPU 0x08u
 #define NETCHESSZX_REVIEW_NOTES 0x10u
 #define NETCHESSZX_REVIEW_INFO 0x20u
 #define NETCHESSZX_REVIEW_SETUP 0x40u
@@ -92,6 +94,15 @@ extern uint8_t netchesszx_review_flags;
 extern uint8_t netchesszx_review_every_x;
 /* SOUND OFF in Setup: nonzero silences the AY cues (cleared BSS = ON). */
 extern uint8_t netchesszx_audio_mute;
+/* GAME: CPU's LEVEL counts up from 5, its default, and wraps: 0..4 are levels
+   5..9 and 5..9 are levels 0..4, with THINK on by default so cleared BSS reads
+   as LEVEL 5 + THINK ON. */
+#define NETCHESSZX_CPU_LEVELS 10u
+/* THINK OFF: LEVEL + 10 disables pondering in the player's turn (Next, Classic,
+   and SpectraNext). Older firmware reads it as level 5. */
+#define NETCHESSZX_CPU_THINK 10u
+#define NETCHESSZX_CPU_STORED 20u
+extern uint8_t netchesszx_cpu_level;
 #define netchesszx_review_every() \
     ((uint8_t)(netchesszx_review_every_x ^ NETCHESSZX_REVIEW_EVERY_BIAS))
 

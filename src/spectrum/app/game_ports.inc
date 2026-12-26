@@ -76,3 +76,9 @@ static const char msg_stalemate[] = NETCHESSZX_UI_EVENT_STALEMATE;
                                                         game_move_notice_text); \
     spectrum_gui_notify_persistent(game_move_notice); \
 } while (0)
+
+typedef char game_ports_asm_contract[
+    SPECTRUM_BOARD_CHECK_NONE == 0u &&
+    SPECTRUM_BOARD_CHECK == 1u &&
+    SPECTRUM_SAN_TEXT_MAX == 12u &&
+    NETCHESSZX_SAVE_FLAG_CHECK == 4u ? 1 : -1];

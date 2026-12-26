@@ -34,12 +34,14 @@ from gen_next_nex import (  # noqa: E402
     NEXT_EXTRA_PAGES,
     render_overlay_pages,
     resident_length,
-    validate_mirror_installer,
+    BOOT_ORG, BOOT_SYMBOLS, RESIDENT_LOADER_SYMBOLS, validate_boot,
     validate_extra_pages,
     validate_resident_mirror,
 )
 from gen_overlay_atlas import FINGERPRINT_OFFSET, HEADER_LEN, MAGIC, ORDER, build_header  # noqa: E402
-from gen_size_report import check_hard_limits, classic_cache, classic_cache_lines, next_pages  # noqa: E402
+from gen_size_report import (  # noqa: E402
+    check_hard_limits, classic_cache, classic_cache_lines, compare_reports, next_pages,
+)
 from check_overlay_entry_abi import check_target_overlay_ids  # noqa: E402
 
 EXTRAS = ["RECOVERY", "REVIEW_IO", "REVIEW", "STUDY", "REVIEW_PGN", "PGN_TEXT", "PGN_TAG", "PGN_SAN",
@@ -174,28 +176,21 @@ def check_pump_rom_free() -> None:
 
 
 def check_extra_pages() -> None:
-    assert NEXT_EXTRA_PAGES == (24, 25, 26, 27, 28, 29, 30, 31, 37)
+    assert NEXT_EXTRA_PAGES == (24, 25, 26, 27, 28, 29, 30, 31)
     window = range(LOADER_COMPRESSED_BANK_BASE,
                    LOADER_COMPRESSED_BANK_BASE + LOADER_MAX_BUNDLE_BANKS)
-    # Shipped bundle shape: extension page 32, DAT 33, sprites and palettes 34..36, ABOUT
-    # pixels 38..43, overlays 44..69; page 37 holds nothing.
-    shipped = [BundleRegion("low", 0, bytes(5 * PAGE_SIZE)),
-               BundleRegion("high", 6 * PAGE_SIZE, bytes(32 * PAGE_SIZE))]
+    # Every expanded page is in use, including the 3D kernel and background.
+    shipped = [BundleRegion("bundle", 0, bytes(40 * PAGE_SIZE))]
     validate_extra_pages(shipped, window, LOADER_RAW_BANK_BASE, LOADER_RAW_BANK_COUNT)
-    for regions, compressed, message in (
-        (shipped + [BundleRegion("gap", 5 * PAGE_SIZE + 1, b"x")], window,
-         "page 37 holds bundle data"),
-        (shipped, range(8, 12), "page 24 is outside the NEX bundle"),
-    ):
-        try:
-            validate_extra_pages(regions, compressed, LOADER_RAW_BANK_BASE, LOADER_RAW_BANK_COUNT)
-        except SystemExit as exc:
-            assert message in str(exc), exc
-        else:
-            raise AssertionError(message)
+    try:
+        validate_extra_pages(shipped, range(8, 12), LOADER_RAW_BANK_BASE, LOADER_RAW_BANK_COUNT)
+    except SystemExit as exc:
+        assert "page 24 is outside the NEX bundle" in str(exc), exc
+    else:
+        raise AssertionError("unowned compressed pages accepted")
     assert next_pages({}) is None
     assert next_pages({"next_compressed_page_base": 24}) == {
-        "extra_pages": list(NEXT_EXTRA_PAGES), "extra_bytes": 9 * PAGE_SIZE}
+        "extra_pages": list(NEXT_EXTRA_PAGES), "extra_bytes": 8 * PAGE_SIZE}
     try:
         next_pages({"next_compressed_page_base": 16})
     except SystemExit as exc:
@@ -207,6 +202,18 @@ def check_extra_pages() -> None:
 def main() -> int:
     check_abi_calling_conventions()
     check_extra_pages()
+    # The staged TAP can stay identical while either release budget grows.
+    baseline = {"artifacts": {"tap": 100, "nex": 200, "next_extension": 50}}
+    larger = {"artifacts": {"tap": 100, "nex": 200 + 16384, "next_extension": 52}}
+    assert compare_reports(baseline, larger, True, True) == [
+        "NEX grew by 16384 bytes", "NEXT_EXTENSION grew by 2 bytes",
+    ]
+    assert not compare_reports(baseline, larger, False, True)
+    # A larger Classic DAT can leave the TAP and overlay sizes unchanged.
+    classic = {"classic_cache": {}, "artifacts": {"dat": 100}}
+    padded = {"classic_cache": {}, "artifacts": {"dat": 102}}
+    assert compare_reports(classic, padded, True, True) == ["DAT grew by 2 bytes"]
+    assert not compare_reports(classic, padded, False, True)
     check_pump_rom_free()
     from test_next_paging import main as check_paging
 
@@ -289,18 +296,24 @@ def main() -> int:
     else:
         raise AssertionError("writable resident mirror accepted")
 
-    installer = {name: 0xE000 for name in (
-        "next_install_overlay_mirrors", "next_map_slot2",
-        "next_map_slot3", "nextreg_write",
-    )}
-    validate_mirror_installer(installer)
-    installer["next_map_slot3"] = RESIDENT_MIRROR_BASE
-    try:
-        validate_mirror_installer(installer)
-    except SystemExit as exc:
-        assert "remapped MMU window" in str(exc)
-    else:
-        raise AssertionError("self-overwriting mirror installer accepted")
+    boot = b"boot"
+    installer = {name: 0x8000 for name in RESIDENT_LOADER_SYMBOLS}
+    installer.update({name: BOOT_ORG for name in BOOT_SYMBOLS})
+    installer.update(__next_boot_head=BOOT_ORG, __next_boot_tail=BOOT_ORG + len(boot),
+                     __DATA_END_tail=0x9000)
+    validate_boot(installer, boot)
+    for name, value in (("next_map_slot3", RESIDENT_MIRROR_BASE),
+                        ("next_map_slot0", BOOT_ORG),
+                        ("next_install_overlay_mirrors", 0x5000),
+                        ("__next_boot_head", BOOT_ORG - 1),
+                        ("__next_boot_tail", BOOT_ORG + 1),
+                        ("__next_boot_tail", RESIDENT_MIRROR_BASE + 1)):
+        try:
+            validate_boot({**installer, name: value}, boot)
+        except SystemExit as exc:
+            assert "Next" in str(exc)
+        else:
+            raise AssertionError(f"unsafe boot map accepted: {name}={value:#x}")
 
     loader = (ROOT / "asm/next/overlay_loader_next.asm").read_text(encoding="utf-8")
     load = loader[loader.index("ovl_load:") : loader.index("ovl_load_fail:")]
@@ -317,13 +330,13 @@ def main() -> int:
         loader.index("next_install_overlay_mirrors:") :
         loader.index("; A = first MMU page of a compressed 16K bank")
     ]
-    assert "ld a, next_compressed_page_base" in install
+    assert "next_map_slot3" not in loader[loader.index("next_expand_bundle:"):]
+    assert "call next_map_slot2" in install
     assert "ld hl, 0x7000" in install
-    assert "ld de, 0x4000" in install
+    assert "ld de, 0x5000" in install
     assert "ld a, next_overlay_page_base" in install
     assert "ld b, next_overlay_page_count" in install
-    assert "ld hl, 0x4000" in install
-    assert "ld de, 0x7000" in install
+    assert "ld bc, 0x1000" in install
     assert source_int(loader, "next_overlay_page_count", r"EQU") == OVERLAY_PAGE_COUNT
     # The compressed pages overlap the default shadow Layer 2 range.
     assert loader.count("layer2_port") == 2
@@ -343,7 +356,10 @@ def main() -> int:
     assert overlay_offset % PAGE_SIZE == 0
     assert overlay_page == bundle_page + overlay_offset // PAGE_SIZE
     assert bundle_pages == LOADER_RAW_BANK_COUNT * 2
-    assert overlay_page + OVERLAY_PAGE_COUNT <= bundle_page + bundle_pages
+    contract = re.sub(r"[ \t]*;.*", "", (ROOT / "asm/next/board3d_contract.inc").read_text())
+    assert source_int(contract, "B3_KERNEL_PAGE", r"EQU") == 37
+    assert source_int(contract, "B3_RESOURCE_PAGE", r"EQU") == overlay_page + OVERLAY_PAGE_COUNT == 70
+    assert bundle_page + bundle_pages == 72
 
     header_path = ROOT / "src/spectrum/overlay/overlay.h"
     next_constants = {

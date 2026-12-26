@@ -2456,6 +2456,7 @@ static const DirectParityStep liveness_host_loss_steps[] = {
     { host_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(host_smoke_hello) - 1u), 0u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 450u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 450u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 450u, 0u, 0u }
 };
 
@@ -2471,6 +2472,7 @@ static const DirectParityStep liveness_invalid_payload_steps[] = {
       (uint8_t)(sizeof(liveness_garbage) - 1u), 0u, 0u, 0u },
     { liveness_malformed_move, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(liveness_malformed_move) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 450u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 450u, 0u, 0u }
 };
 

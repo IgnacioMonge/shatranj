@@ -20,10 +20,6 @@
 static void render_clock_only(void);
 static void render_game_timer_only(void);
 
-#ifdef NETCHESSZX_SDCC_IY
-void netchesszx_asm_put_timer_digit(char *dst, uint8_t value);
-#define put_timer_digit netchesszx_asm_put_timer_digit
-#endif
 
 #define TIMER_ROLL_BUFFER_SIZE 18u
 #define TIMER_ROLL_STRIP 8u
@@ -129,7 +125,7 @@ typedef char gui_geometry_native_contract[
    -DGUI_FRAME_ASM=0 builds the C below each #else. */
 #ifndef GUI_FRAME_ASM
 #if defined(NETCHESSZX_SDCC_IY) && defined(NETCHESSZX_FIXED_LOW_RAM) && \
-    !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_TEST)
 #define GUI_FRAME_ASM 1
 #else
 #define GUI_FRAME_ASM 0
@@ -899,7 +895,7 @@ void spectrum_gui_notify_success(const char *text) NETCHESSZX_FASTCALL
 #endif
 
 #if GUI_FRAME_ASM
-/* C below. The notice ticks byte sits just below the error flag. */
+/* C below. The error flag sits just above the notice ticks byte. */
 void spectrum_gui_present_tick(uint8_t dirty) NETCHESSZX_FASTCALL __naked
 {
     (void)dirty;
@@ -922,18 +918,17 @@ void spectrum_gui_present_tick(uint8_t dirty) NETCHESSZX_FASTCALL __naked
     ld (hl),a
     call gui_marker_render
 gui_tick_notice:
-    ld hl,_notice_error
+    ld hl,_notice_ticks
     ld a,(hl)
     or a
-    jr nz,gui_tick_time
-    dec hl
-    or (hl)
     jr z,gui_tick_time
     dec (hl)
     jr nz,gui_tick_time
     xor a
     ld (_gui_notice_cells),a
     ld (_notice_success),a
+    inc hl
+    ld (hl),a
 IF NETCHESSZX_ABOUT_BLOCKS_UNDERLAY_RENDER
     ld a,(_spectrum_gui_about_visible_state)
     dec a
@@ -961,10 +956,11 @@ void spectrum_gui_present_tick(uint8_t dirty) NETCHESSZX_FASTCALL
         }
     }
 
-    if (!notice_error && notice_ticks != 0u) {
+    if (notice_ticks != 0u) {
         --notice_ticks;
         if (notice_ticks == 0u) {
             notice_text[0] = '\0';
+            notice_error = 0u;
             notice_success = 0u;
 #if NETCHESSZX_ABOUT_BLOCKS_UNDERLAY_RENDER
             if (about_visible != 1u) {
@@ -990,14 +986,19 @@ void spectrum_gui_reset_moves(void)
     }
 }
 
-void spectrum_gui_reset_logs(void)
+void spectrum_gui_reset_chat(void)
 {
-    spectrum_gui_reset_moves();
     memset(chat_lines, 0, NETCHESSZX_CHAT_ROWS * NETCHESSZX_CHAT_SLOT_SIZE);
     chat_line_count = 0u;
     if (side_panels_visible) {
         spectrum_render_chat(chat_lines);
     }
+}
+
+void spectrum_gui_reset_logs(void)
+{
+    spectrum_gui_reset_moves();
+    spectrum_gui_reset_chat();
 }
 
 void spectrum_gui_set_input(const char *text) NETCHESSZX_FASTCALL
@@ -1100,12 +1101,6 @@ uint8_t spectrum_gui_about_visible(void)
     return about_visible;
 }
 
-static uint8_t help_draw(uint8_t page, uint8_t sel, uint8_t mode, uint8_t prev)
-{
-    return spectrum_render_help((uint16_t)page | ((uint16_t)sel << 8),
-                                (uint16_t)mode | ((uint16_t)prev << 8));
-}
-
 uint8_t spectrum_help_active(void)
 {
     return help_state;
@@ -1123,7 +1118,7 @@ uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL
     spectrum_gui_hide_menu();
     side_panels_visible = 0u;
     help_state = (uint8_t)(0x80u | (sel << 4) | page);
-    if (!help_draw(page, sel, 0u, 0u)) {
+    if (!spectrum_render_help((uint16_t)page | ((uint16_t)sel << 8), 0u)) {
         help_state = 0u;
         return 0u;
     }
@@ -1131,7 +1126,8 @@ uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL
 }
 
 /* Classic runs spectrum_help_step as hand-written Z80; HELP_STEP_ASM=0 builds
-   its C, the host path and the reference of the C-vs-ASM vector. */
+   its C, the host path and the reference of the C-vs-ASM vector. Next and
+   SpectraNext run the keys in MENU_LOGIC. */
 #ifndef HELP_STEP_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
     !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_NEXT) && \
@@ -1142,7 +1138,8 @@ uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL
 #endif
 #endif
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
 /* MENU_LOGIC runs the Help keys and draws in one load. */
 uint8_t spectrum_help_step(uint8_t key) NETCHESSZX_FASTCALL
 {
@@ -1314,73 +1311,22 @@ hs_keys:
 #endasm
 }
 #else
+static uint8_t help_draw(uint8_t page, uint8_t sel, uint8_t mode, uint8_t prev)
+{
+    return spectrum_render_help((uint16_t)page | ((uint16_t)sel << 8),
+                                (uint16_t)mode | ((uint16_t)prev << 8));
+}
+
+static uint8_t help_keys(uint8_t key) NETCHESSZX_FASTCALL
+{
+#define HELP_KEYS_STATE help_state
+#define HELP_KEYS_DRAW (void)help_draw
+#include "spectrum/ui/help_keys.inc"
+}
+
 uint8_t spectrum_help_step(uint8_t key) NETCHESSZX_FASTCALL
 {
-    uint8_t page;
-    uint8_t prev_page;
-    uint8_t sel;
-    uint8_t prev;
-    uint8_t mode;
-    uint8_t nav;
-
-    if (!key) {
-        return 1u;
-    }
-    if (key == 0x8au || key == 0x90u || key == 27u || key == 12u) {
-        help_state = 0u;
-        return 0u;
-    }
-    prev_page = help_state & 0x0fu;
-    page = prev_page;
-    sel = (uint8_t)((help_state >> 4) & 0x07u);
-    prev = sel;
-    if (key >= '1' && key <= '7') {
-        page = (uint8_t)(key - '0');
-        if (page == prev_page) {
-            return 1u;
-        }
-        sel = (uint8_t)(page - 1u);
-        mode = prev_page ? 2u : 3u;
-        help_state = (uint8_t)(0x80u | (sel << 4) | page);
-        (void)help_draw(page, sel, mode, prev);
-        return 1u;
-    }
-    nav = (uint8_t)(key | 0x20u);
-    if (page == 0u) {
-        if (key == 0x81u || nav == 'q') {
-            sel = sel ? (uint8_t)(sel - 1u) : 6u;
-        } else if (key == 0x82u || nav == 'a') {
-            sel = sel < 6u ? (uint8_t)(sel + 1u) : 0u;
-        } else if (key == 13u || key == 32u || key == 0x84u || nav == 'p') {
-            page = (uint8_t)(sel + 1u);
-            help_state = (uint8_t)(0x80u | (sel << 4) | page);
-            (void)help_draw(page, sel, 3u, prev);
-            return 1u;
-        } else {
-            return 1u;
-        }
-        help_state = (uint8_t)(0x80u | (sel << 4));
-        (void)help_draw(0u, sel, 1u, prev);
-        return 1u;
-    }
-    if (nav == 'i') {
-        sel = (uint8_t)(page - 1u);
-        page = 0u;
-        mode = 3u;
-    } else {
-        if (key == 0x83u || nav == 'o' || key == 0x81u || nav == 'q') {
-            page = page > 1u ? (uint8_t)(page - 1u) : 7u;
-        } else if (key == 0x84u || nav == 'p' || key == 0x82u || nav == 'a') {
-            page = page < 7u ? (uint8_t)(page + 1u) : 1u;
-        } else {
-            return 1u;
-        }
-        sel = (uint8_t)(page - 1u);
-        mode = 2u;
-    }
-    help_state = (uint8_t)(0x80u | (sel << 4) | page);
-    (void)help_draw(page, sel, mode, prev);
-    return 1u;
+    return help_keys(key == 0x90u ? 27u : key);
 }
 #endif
 

@@ -13,7 +13,8 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
+from c2asm_calls import FILL_STACK, RESULT_START, SAVE_REGS_SCAN, result_next
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 SOURCE = "src/spectrum/transport/net.c"
 NAME = "mqtt_take_stream_packet"
@@ -24,16 +25,7 @@ ABI = b"\x00\xff\x34\x12\x3a\x5c"
 
 HARNESS = f"""
 SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 take_case:
     ld hl,(case_ptr)
     ld de,seed_len
@@ -63,30 +55,13 @@ zero_calls:
     ld (hl),0
     inc hl
     djnz zero_calls
-    ld hl,0xfe00
-    ld b,0xf0
-fill_stack:
-    ld (hl),0xa5
-    inc hl
-    djnz fill_stack
+{FILL_STACK}
     ld bc,0x5555
     ld de,0x6666
     ld hl,0x7777
     call _{NAME}
     ld (rec_ret),hl
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    ld hl,0xfe00
-    ld b,0xf0
-scan_stack:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    djnz scan_stack
-scanned:
-    ld (stack_low),hl
+{SAVE_REGS_SCAN}
     ld a,(_mqtt_stream_len)
     ld (rec_len),a
     ld hl,(_mqtt_discard_remaining)
@@ -115,18 +90,7 @@ sum_next:
     ld de,(result_ptr)
     ld bc,{RECORD}
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,take_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{result_next("take_case")}
 ; mqtt_consume_stream_packet: L = bytes to drop from the front.
 _mqtt_consume_stream_packet:
     ld a,(consume_calls)

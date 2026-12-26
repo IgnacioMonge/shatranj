@@ -10,7 +10,7 @@ PUBLIC _NETCHESS_PROTO_NACK_PREFIX
 PUBLIC _spectrum_net_payload_scratch
 PUBLIC _netchesszx_session_send_ack_text
 
-EXTERN _netchesszx_asm_timer_tick_one_second
+EXTERN netchesszx_timer_tick_regs
 
 test_start:
     ld sp, 0xff00
@@ -122,17 +122,10 @@ test_done:
     jp test_done
 
 test_tick:
+    ld de, test_hour
+    ld bc, test_minute
     ld hl, test_second
-    push hl
-    ld hl, test_minute
-    push hl
-    ld hl, test_hour
-    push hl
-    call _netchesszx_asm_timer_tick_one_second
-    pop bc
-    pop bc
-    pop bc
-    ret
+    jp netchesszx_timer_tick_regs
 
 test_result:
     defb 0xff

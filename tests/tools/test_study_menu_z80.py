@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 
 def main():
@@ -26,24 +26,27 @@ def main():
     ram[origin:origin + len(code)] = code
     ram[base:base + len(image)] = image
     # PLAY groups START and GOTO; THEME adds FLIP, optional VIEW and COORD/SAN
-    # after BOARD and ASSET; HELP is the 4th direct tab.
+    # after BOARD and ASSET; HELP and EXIT are direct tabs 4 and 5.
     board3d = re.search(r"^_spectrum_next_3d_start_view\s*=", mapping,
                         re.MULTILINE) is not None
     theme_items = 5 if board3d else 4
-    callbacks = 4 + theme_items
+    callbacks = 5 + theme_items
     descriptor = symbol_address(study_map, "_spectrum_study_menu")
-    assert base <= descriptor < base + len(image) - (8 + 2 * callbacks)
-    assert ram[descriptor] == 4
-    assert ram[descriptor + 5:descriptor + 9] == bytes((0, 2, theme_items, 0))
+    assert base <= descriptor < base + len(image) - 11
+    assert ram[descriptor] == 5
+    assert ram[descriptor + 7:descriptor + 12] == bytes((
+        (callbacks - 3) * 8, 2, 2 * 8 + theme_items,
+        (callbacks - 2) * 8, (callbacks - 1) * 8))
     labels = int.from_bytes(ram[descriptor + 1:descriptor + 3], "little")
     sub_labels = int.from_bytes(ram[descriptor + 3:descriptor + 5], "little")
-    assert bytes(ram[labels:labels + 22]) == b"FILE\0PLAY \0THEME\0HELP\0"
+    assert bytes(ram[labels:labels + 27]) == b"FILE\0PLAY \0THEME\0HELP\0EXIT\0"
     sub_text = (b"STARTGOTO BOARDASSETFLIP " + (b"VIEW " if board3d else b"") +
                 b"COORD")
     assert bytes(ram[sub_labels:sub_labels + len(sub_text)]) == sub_text
+    table = int.from_bytes(ram[descriptor + 5:descriptor + 7], "little")
     for index in range(callbacks):
-        callback = int.from_bytes(ram[descriptor + 9 + 2 * index:
-                                      descriptor + 11 + 2 * index], "little")
+        callback = int.from_bytes(ram[table + 2 * index:
+                                      table + 2 + 2 * index], "little")
         assert base <= callback < base + len(image)
 
     # Rendering has its own pixel/attribute vectors. Here stub only that
@@ -51,7 +54,8 @@ def main():
     ram[symbol_address(mapping, "_spectrum_render_menu")] = 0xC9
     ram[symbol_address(mapping, "_spectrum_gui_about_visible_state")] = 0
     cases = ((0, 0, 0x91), (1, 1, 0x99), (1, 2, 0x9A),
-             (2, 1, 0x8F), (2, 2, 0x95), (2, 3, 0x8B), (3, 0, 0x9B))
+             (2, 1, 0x8F), (2, 2, 0x95), (2, 3, 0x8B), (3, 0, 0x9B),
+             (4, 0, 0x8A))
     if board3d:
         cases += ((2, 4, 0x98), (2, 5, 0x97))
     else:

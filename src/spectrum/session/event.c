@@ -9,8 +9,8 @@
 /* Classic runs the MQTT tail of netchesszx_session_classify_event and
    netchesszx_session_mqtt_host_flags as hand-written Z80, with
    side_relation, parse_side and parse_join folded in (mqtt.c and
-   mqtt_session_protocol.c drop them). MQTT_PRESENCE_ASM=0 builds the C, the
-   host path and the reference of tests/tools/test_c2asm_mqtt_presence_res.py. */
+   mqtt_session_protocol.c drop them). MQTT_PRESENCE_ASM=0 takes the C of
+   mqtt.c, the host path and the reference of tests/tools/test_c2asm_mqtt_presence_res.py. */
 #ifndef MQTT_PRESENCE_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
     !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_NEXT) && \
@@ -21,14 +21,14 @@
 #endif
 #endif
 
-/* netchesszx_session_event_ignores_retained (Classic and Next) and, where
+/* netchesszx_session_event_ignores_retained and, where
    MQTT_PRESENCE_ASM supplies the MQTT tail (Classic), the head of
    netchesszx_session_classify_event run as hand-written Z80.
    SESSION_EVENT_ASM=0 builds the C, the reference of
    tests/tools/test_c2asm_session_event_res.py. */
 #ifndef SESSION_EVENT_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
 #define SESSION_EVENT_ASM 1
 #else
 #define SESSION_EVENT_ASM 0
@@ -43,6 +43,7 @@ void netchesszx_session_peer_reset(void)
     netchesszx_peer_name[0] = '\0';
 }
 
+#ifndef NETCHESSZX_SDCC_IY
 void netchesszx_session_peer_mark_ready(void)
 {
     netchesszx_session_peer_ready_state = 1u;
@@ -52,6 +53,7 @@ uint8_t netchesszx_session_peer_ready(void)
 {
     return netchesszx_session_peer_ready_state;
 }
+#endif
 
 uint8_t netchesszx_session_mqtt_can_accept_game_start(void)
 {
@@ -122,9 +124,9 @@ uint8_t netchesszx_session_event_ignores_retained(netchesszx_session_event_t eve
 #endif
 
 #if MQTT_PRESENCE_ASM
-/* Classic: the MQTT tail of netchesszx_session_classify_event (its #else C
-   below) and, as a second entry, netchesszx_session_mqtt_host_flags (the
-   #elif C right after this), in Z80. */
+/* Classic: the MQTT tail of netchesszx_session_classify_event and, as a
+   second entry, netchesszx_session_mqtt_host_flags, in Z80; their C is
+   mqtt_presence_ovl.c. */
 netchesszx_session_event_t netchesszx_session_mqtt_classify(const char *payload,
                                                             uint8_t retained,
                                                             uint8_t is_host)
@@ -277,12 +279,11 @@ mq_hf_ready:
     ld hl, _netchesszx_session_peer_ready_state
     jr z, mq_hf_flags                   ; same color
     set 0, b                            ; COLOR_CHANGED
+    set 1, b                            ; ready mode 2: ACTIVATE_SIDE
     ld a, (hl)
     or a
     jr z, mq_hf_flags
-    ld a, b
-    or 0x22                             ; peer reset: NEW_LIVE_SESSION | ACTIVATE_SIDE
-    ld b, a
+    set 5, b                            ; peer reset: NEW_LIVE_SESSION
 mq_hf_flags:
     bit 5, b
     jr nz, mq_hf_wait                   ; peer state was reset
@@ -388,67 +389,6 @@ mq_sid_check:
     ret
 #endasm
 }
-#elif !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT))
-uint8_t netchesszx_session_mqtt_host_flags(const char *payload,
-                                           uint8_t game_active,
-                                           uint8_t retained,
-                                           uint8_t *bad_color)
-{
-    uint8_t host_color;
-    uint8_t old_local;
-    uint8_t color_changed;
-    uint8_t new_live_session;
-    uint8_t ready_mode;
-    uint16_t session_id;
-    uint8_t flags = 0u;
-
-    *bad_color = 0u;
-    if (game_active) {
-        return 0u;
-    }
-    if (!netchesszx_session_mqtt_parse_host_payload(payload,
-                                                    &host_color,
-                                                    &session_id)) {
-        *bad_color = 1u;
-        return 0u;
-    }
-    if (retained) {
-        return NETCHESSZX_SESSION_MQTT_HOST_RETAINED_WAIT;
-    }
-    new_live_session = (uint8_t)(netchesszx_mqtt_session_id != 0u &&
-                                 session_id != netchesszx_mqtt_session_id);
-    netchesszx_mqtt_session_id = session_id;
-    old_local = netchesszx_local_color;
-    /* 1 = already ready, 2 = this host payload made the side ready. */
-    ready_mode = (uint8_t)(!new_live_session && netchesszx_host_color_ready
-                               ? 1u : 2u);
-    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
-                                 NETCHESSZX_TRANSPORT_MQTT,
-                                 host_color);
-    color_changed = (uint8_t)(old_local != netchesszx_local_color);
-    if (new_live_session ||
-        (color_changed && netchesszx_session_peer_ready_state)) {
-        netchesszx_session_peer_ready_state = 0u;
-        flags |= NETCHESSZX_SESSION_MQTT_HOST_NEW_LIVE_SESSION;
-        if (color_changed) {
-            ready_mode = 2u;
-        }
-    }
-    if (color_changed) {
-        flags |= NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED;
-    }
-    if (ready_mode == 2u) {
-        flags |= NETCHESSZX_SESSION_MQTT_HOST_ACTIVATE_SIDE;
-    }
-    if (!netchesszx_session_peer_ready_state) {
-        if (ready_mode == 1u) {
-            flags |= NETCHESSZX_SESSION_MQTT_HOST_PUBLISH_SETUP;
-        }
-        netchesszx_session_peer_ready_state = 1u;
-        flags |= NETCHESSZX_SESSION_MQTT_HOST_READY_WAIT;
-    }
-    return flags;
-}
 #endif
 
 #if SESSION_EVENT_ASM && MQTT_PRESENCE_ASM && !defined(NETCHESSZX_NEXT_BANKING)
@@ -534,9 +474,7 @@ netchesszx_session_event_t netchesszx_session_classify_event(
     pop hl
     push hl
     push bc
-    push hl
     call _netchesszx_session_classify_game_payload
-    pop bc
     ld a,l
     or a
     ret nz                              ; CONTROL named it
@@ -589,7 +527,7 @@ netchesszx_session_event_t netchesszx_session_classify_event(
     uint8_t retained,
     uint8_t is_host)
 {
-#if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT))
+#if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST))
     if (!is_mqtt && netchess_direct_is_hello(payload)) {
         return NETCHESSZX_SESSION_EVENT_DIRECT_HELLO;
     }
@@ -637,73 +575,8 @@ netchesszx_session_event_t netchesszx_session_classify_event(
     if (!is_mqtt) {
         return NETCHESSZX_SESSION_EVENT_UNKNOWN;
     }
-#if (defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-     defined(NETCHESSZX_NEXT)) || MQTT_PRESENCE_ASM
-    /* Next: MQTT_CONNECT classifies presence and other MQTT text (cold
-       phases). Classic: the Z80 above. */
+    /* Next and SpectraNext: MQTT_CONNECT classifies presence and other MQTT
+       text (cold phases). Classic: the Z80 above. Host: mqtt.c. */
     return netchesszx_session_mqtt_classify(payload, retained, is_host);
-#else
-    if (payload[0] == '\0') {
-        return NETCHESSZX_SESSION_EVENT_MQTT_EMPTY;
-    }
-    switch (payload[0]) {
-    case 'F': {
-        uint8_t relation =
-            netchesszx_session_mqtt_side_relation(payload, 'F');
-
-        /* F without the current session id is a stray client's will and
-           cannot kill a live game. */
-        if (relation == (NETCHESSZX_SESSION_MQTT_SIDE_REMOTE |
-                         NETCHESSZX_SESSION_MQTT_SIDE_CURRENT)) {
-            return NETCHESSZX_SESSION_EVENT_MQTT_PEER_OFFLINE;
-        }
-        if ((relation & NETCHESSZX_SESSION_MQTT_SIDE_LOCAL) != 0u) {
-            return NETCHESSZX_SESSION_EVENT_MQTT_LOCAL_OFFLINE;
-        }
-        break;
-    }
-    case 'H':
-        if (is_host) {
-            uint8_t host_color;
-            uint16_t session_id;
-
-            if (netchesszx_session_mqtt_parse_host_payload(payload,
-                                                           &host_color,
-                                                           &session_id) &&
-                session_id != netchesszx_mqtt_session_id) {
-                return NETCHESSZX_SESSION_EVENT_MQTT_FOREIGN_HOST;
-            }
-        } else if (payload[1] == ' ') {
-            return NETCHESSZX_SESSION_EVENT_MQTT_HOST;
-        }
-        break;
-    case 'J':
-        if (!retained && is_host) {
-            uint16_t session_id;
-
-            if (netchesszx_session_mqtt_parse_join_payload(payload,
-                                                           &session_id) &&
-                session_id == netchesszx_mqtt_session_id) {
-                return NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY;
-            }
-        }
-        break;
-    case 'M':
-        break;
-    case 'O':
-        /* Only a retained O for our own side AND the probed session proves
-           occupancy. Stale sessions and live echoes fall through. */
-        if (retained && !is_host &&
-            netchesszx_session_mqtt_side_relation(payload, 'O') ==
-                (NETCHESSZX_SESSION_MQTT_SIDE_LOCAL |
-                 NETCHESSZX_SESSION_MQTT_SIDE_CURRENT)) {
-            return NETCHESSZX_SESSION_EVENT_MQTT_SEAT_TAKEN;
-        }
-        break;
-    default:
-        return NETCHESSZX_SESSION_EVENT_MQTT_TEXT;
-    }
-    return NETCHESSZX_SESSION_EVENT_UNKNOWN;
-#endif
 }
 #endif

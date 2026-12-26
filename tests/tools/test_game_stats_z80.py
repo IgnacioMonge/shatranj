@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 
@@ -86,12 +86,40 @@ def main():
                   ("missing", 5, 0, 0, False),
                   ("restore", 43, 0, 0, False),
                   ("move", 44, 18, 2, False)]
+        # A note before the first move takes the armed switch: the stats of the
+        # game before go with it. Another note leaves the new ones alone.
+        cases += [("start", 0, 0, 0, False),
+                  ("note", 0, 0, 0, False),
+                  ("note", 0, 0, 0, False),
+                  ("move", 1, 12, 1, False),
+                  ("note", 1, 0, 0, False),
+                  ("move", 2, 13, 0, False),
+                  ("failed", 0, 0, 0, False),
+                  ("note", 2, 0, 0, False),
+                  ("move", 3, 14, 0, False)]
         code, expected = [], []
-        pending = False
+        pending = None
         for kind, ply, seconds, captured, ep in cases:
-            if kind == "start":
-                pending = True
-                code.append(" ld a,0x80\n ld (_spectrum_journal_pend),a")
+            if kind in ("start", "failed"):
+                pending = int(kind == "failed")
+                code.append(f" ld a,{0x80 | pending << 6}\n ld (_spectrum_journal_pend),a")
+                continue
+            if kind == "note":
+                if pending is not None:
+                    oracle.game_stats_reset(ctypes.byref(stats), ply, pending)
+                    pending = None
+                code.append(f"""
+ ld hl,{ply}
+ ld (_netchesszx_session_state),hl
+ call _game_stats_note
+ xor a
+ ld (_spectrum_journal_pend),a
+ ld hl,_spectrum_game_stats
+ ld de,sample_{len(expected)}
+ ld bc,{SIZE}
+ ldir
+""")
+                expected.append(bytes(stats))
                 continue
             if kind == "missing":
                 # The resident hook sets this when page-in skipped capture;
@@ -114,9 +142,9 @@ def main():
                 oracle.game_stats_takeback(ctypes.byref(stats), ply, captured)
                 context = 0
             else:
-                if pending:
-                    oracle.game_stats_reset(ctypes.byref(stats), ply - 1, 0)
-                    pending = False
+                if pending is not None:
+                    oracle.game_stats_reset(ctypes.byref(stats), ply - 1, pending)
+                    pending = None
                 elif stats.bytes[FLAGS] & 0x40:
                     oracle.game_stats_reset(ctypes.byref(stats), ply - 1, 1)
                 oracle.game_stats_record(ctypes.byref(stats), ply, seconds, captured)
@@ -166,7 +194,7 @@ def main():
 PUBLIC test_start,test_done,test_result
 PUBLIC _spectrum_game_stats,_spectrum_stats_undo,_spectrum_journal_pend
 PUBLIC _netchesszx_session_state,_spectrum_time_snapshot
-EXTERN _game_stats_append
+EXTERN _game_stats_append, _game_stats_note
 _spectrum_game_stats EQU 0x65f5
 test_start:
  ld sp,0xff00

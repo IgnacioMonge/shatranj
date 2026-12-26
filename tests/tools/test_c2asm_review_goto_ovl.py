@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/review_ovl.c"
 WS = 0x5CB6  # NETCHESSZX_LOWRAM_MOVE_LOG_ADDR, the study arena

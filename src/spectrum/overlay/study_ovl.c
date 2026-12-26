@@ -31,6 +31,7 @@ void study_view(void);
 void study_play(void);
 void study_goto(void);
 void study_help(void);
+void study_exit(void);
 typedef char study_menu_keys_contract[
     offsetof(spectrum_study_t, key) == 203 &&
     SPECTRUM_GUI_KEY_MENU_FILE == 0x91 && STUDY_KEY_NOTAT == 0x97 &&
@@ -52,6 +53,7 @@ static void study_file(void) __naked
     PUBLIC _study_play
     PUBLIC _study_goto
     PUBLIC _study_help
+    PUBLIC _study_exit
     nop
 _study_notat:
     nop
@@ -70,6 +72,8 @@ _study_play:
 _study_goto:
     nop
 _study_help:
+    nop
+_study_exit:
     ld de,study_menu_keys - _study_file
     add hl,de
     ld a,(hl)
@@ -80,7 +84,7 @@ study_menu_keys:
 #ifdef NETCHESSZX_BOARD_3D
     DEFB 0x98
 #endif
-    DEFB 0x99, 0x9a, 0x9b
+    DEFB 0x99, 0x9a, 0x9b, 0x8a
 #endasm
 }
 #else
@@ -95,13 +99,14 @@ static void study_view(void) { SPECTRUM_STUDY_CONTEXT(0)->key = STUDY_KEY_VIEW; 
 static void study_play(void) { SPECTRUM_STUDY_CONTEXT(0)->key = STUDY_KEY_PLAY; }
 static void study_goto(void) { SPECTRUM_STUDY_CONTEXT(0)->key = STUDY_KEY_GOTO; }
 static void study_help(void) { SPECTRUM_STUDY_CONTEXT(0)->key = STUDY_KEY_HELP; }
+static void study_exit(void) { SPECTRUM_STUDY_CONTEXT(0)->key = 0x8au; }
 #endif
 
 /* PLAY is five wide because its group rolls five-character actions into it;
    START becomes STOP while playing. THEME holds BOARD, ASSET, FLIP, optional
    VIEW, and the notation toggle (COORD or SAN, as in Setup's NOTAT row;
-   written when the menu opens). HELP opens topic 7. */
-static char menu_labels[] = "FILE\0PLAY \0THEME\0HELP";
+   written when the menu opens). HELP opens topic 7; EXIT leaves review. */
+static char menu_labels[] = "FILE\0PLAY \0THEME\0HELP\0EXIT";
 static char menu_groups[] = "START" "GOTO " "BOARD" "ASSET" "FLIP "
 #ifdef NETCHESSZX_BOARD_3D
                             "VIEW "
@@ -111,17 +116,21 @@ static char menu_groups[] = "START" "GOTO " "BOARD" "ASSET" "FLIP "
 #define MENU_START_LABEL menu_groups
 #define MENU_NOTAT_LABEL (menu_groups + sizeof(menu_groups) - 6u)
 
-const spectrum_study_menu_t spectrum_study_menu = {
-    4u, menu_labels, menu_groups,
+/* One per child label, then FILE, HELP and EXIT. */
+static void (*const menu_callbacks[STUDY_MENU_CALLBACKS])(void) = {
+    study_play, study_goto, study_board, study_asset, study_flip,
 #ifdef NETCHESSZX_BOARD_3D
-    {0u, 2u, 5u, 0u},
-    {study_file, study_play, study_goto, study_board, study_asset,
-     study_flip, study_view, study_notat, study_help}
-#else
-    {0u, 2u, 4u, 0u},
-    {study_file, study_play, study_goto, study_board, study_asset,
-     study_flip, study_notat, study_help}
+    study_view,
 #endif
+    study_notat, study_file, study_help, study_exit
+};
+
+const spectrum_study_menu_t spectrum_study_menu = {
+    5u, menu_labels, menu_groups, menu_callbacks,
+    {STUDY_MENU_TAB(STUDY_MENU_CALLBACKS - 3u, 0u), STUDY_MENU_TAB(0u, 2u),
+     STUDY_MENU_TAB(2u, STUDY_MENU_CALLBACKS - 5u),
+     STUDY_MENU_TAB(STUDY_MENU_CALLBACKS - 2u, 0u),
+     STUDY_MENU_TAB(STUDY_MENU_CALLBACKS - 1u, 0u)}
 };
 
 #if STUDY_ASM_KERNELS
@@ -543,17 +552,19 @@ static uint8_t goto_step(void)
         return goto_record();
     }
     {
-        uint8_t backward = (uint8_t)(w->cursor > w->target);
-        uint16_t left = backward ? (uint16_t)(w->cursor - w->target)
-                                 : (uint16_t)(w->target - w->cursor);
-        w->batch_count = left < 4u ? (uint8_t)left : 4u;
-        w->input_pos = backward ? (uint8_t)((w->batch_count - 1u) * STUDY_RECORD_SIZE)
-                               : 0u;
-        w->io_offset = backward ? (uint32_t)(w->cursor - w->batch_count)
-                               : (uint32_t)w->cursor;
+        uint16_t cursor = w->cursor;
+        uint16_t target = w->target;
+        uint8_t backward = (uint8_t)(cursor > target);
+        uint16_t left = backward ? (uint16_t)(cursor - target)
+                                 : (uint16_t)(target - cursor);
+        uint8_t count = left < 4u ? (uint8_t)left : 4u;
+        uint8_t len = (uint8_t)(count * STUDY_RECORD_SIZE);
+        w->batch_count = count;
+        w->input_pos = backward ? (uint8_t)(len - STUDY_RECORD_SIZE) : 0u;
+        w->io_offset = (uint32_t)(backward ? (uint16_t)(cursor - count) : cursor);
+        w->io_op = STUDY_READ_CACHE;
+        w->io_len = len;
     }
-    w->io_op = STUDY_READ_CACHE;
-    w->io_len = (uint8_t)(w->batch_count * STUDY_RECORD_SIZE);
     return effect(STUDY_IO, 13u);
 #else
     if (w->cursor > w->target) {
@@ -609,9 +620,7 @@ typedef char study_step_asm_contract[
     STUDY_PANEL_Y(0) == 0x33 && STUDY_PANEL_Y(1) == 0x39 &&
     STUDY_PANEL_WHITE_MARK_COL == 0x29 && STUDY_PANEL_BLACK_MARK_COL == 0x33 &&
     NETCHESSZX_ATTR_TEXT == 7 && STUDY_PANEL_MARK == 0x3e &&
-#if defined(NETCHESSZX_SPECTRANEXT)
-    NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(60u) == 0xb4 &&
-#elif defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_NEXT)
     NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(60u) == 0x5a &&
 #else
     NETCHESSZX_SESSION_FRAME_RATE == 50 &&
@@ -715,13 +724,9 @@ ss_wait:
     xor 3
     ld e,a
 ss_second:
-#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT)
+#ifdef NETCHESSZX_NEXT
     ld a,(_net_uart_direct_idle_ticks)
-#ifdef NETCHESSZX_SPECTRANEXT
-    cp 0xb4
-#else
     cp 0x5a
-#endif
     ld d,60
     jr z,ss_frame
 #endif
@@ -1066,7 +1071,12 @@ ss_setup:
     jr nz,ss_setup_status
     ld (hl),0
 ss_setup_status:
+#ifdef NETCHESSZX_NEXT
     ld hl,ss_game_setup
+#else
+    EXTERN game_setup_msg       ; the DAT copy keeps STUDY in a divMMC tail slot
+    ld hl,game_setup_msg
+#endif
     call _spectrum_gui_set_status
 ; playing and menu_open clear together: neither call reads them.
 ss_exit:
@@ -1191,9 +1201,11 @@ ss_bad_pgn:
 ss_bad_history:
     DEFM "INVALID GAME HISTORY"
     DEFB 0
+#ifdef NETCHESSZX_NEXT
 ss_game_setup:
     DEFM "GAME SETUP"
     DEFB 0
+#endif
     SECTION code_compiler
 #endasm
 }
@@ -1422,5 +1434,35 @@ uint8_t study_step_ovl(uint8_t *ctx) __z88dk_fastcall
 repaint:
     /* The panel window, or CHAT (REVIEW_IO hands it on): one call site. */
     return effect(STUDY_IO, 11u);
+}
+#endif
+
+#if STUDY_ASM_KERNELS && defined(NETCHESSZX_SPECTRANEXT)
+#include "spectrum/study/study_run_layout.h"
+#define STUDY_STAGE NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR
+typedef char study_stage_contract[
+    NETCHESSZX_LOWRAM_SPXN_BSS_ADDR - STUDY_STAGE >= 1024 ? 1 : -1];
+
+/* Copy the controller to the overlay loading stage; spectrum_study_run of
+   study.c enters it there once this overlay has returned. */
+uint8_t study_install_ovl(void) __naked
+{
+#asm
+    ld hl,study_run_image
+    ld de,STUDY_STAGE
+    ld bc,study_run_end - study_run_image
+    ldir
+    ld l,1
+    ret
+study_run_image:
+    PHASE STUDY_STAGE
+#endasm
+#define SR_STAGED
+#include "spectrum/study/study_run_asm.inc"
+#asm
+    DEPHASE
+study_run_end:
+    ASSERT study_run_end - study_run_image <= 1024
+#endasm
 }
 #endif

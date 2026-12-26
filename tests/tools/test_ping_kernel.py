@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, sdcc_ix_helpers,
     symbol_address,
 )
@@ -20,7 +20,7 @@ TARGETS = (
     ("Classic 50Hz", (), (75,)),
     ("Classic 60Hz", ("NETCHESSZX_SESSION_FRAME_HZ=60",), (90,)),
     ("Next", ("NETCHESSZX_NEXT",), (75, 90)),
-    ("SpectraNext", ("NETCHESSZX_SPECTRANEXT",), (150, 180)),
+    ("SpectraNext", ("NETCHESSZX_SPECTRANEXT",), (150,)),
 )
 
 
@@ -35,7 +35,7 @@ def compile_unit(output: Path, defines: tuple[str, ...], oracle: bool) -> None:
         "-compiler=sdcc", "-Cs--no-reg-params", "--opt-code-size",
         "--fomit-frame-pointer", "-Cs--max-allocs-per-node50000",
         "-DNETCHESSZX_SDCC_IY", f"-I{ROOT / 'src'}",
-        f"-custom-copt-rules={ROOT / 'tools/netchesszx_bool_copt'}",
+        f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
         *flags, "-S", str(ROOT / "src/spectrum/session/ping.c"),
         "-o", str(output),
     ], cwd=output.parent, capture_output=True, text=True, errors="replace")
@@ -52,7 +52,7 @@ def descriptors(rates: tuple[int, ...]) -> list[tuple[int, ...]]:
     # zero plus canonical and noncanonical true values.
     rows = []
     for direct in rates:
-        mqtt = 144 if direct in (90, 180) else 120
+        mqtt = 144 if direct == 90 else 120
         for misses in BOUNDARIES:
             for pending in BOUNDARIES:
                 for is_mqtt in BOOLEANS:
@@ -257,7 +257,7 @@ def run_target(label: str, defines: tuple[str, ...], rates: tuple[int, ...]) -> 
         # Custom COPT frame loads call the shrink_kernels.asm helpers.
         kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
         frame = tmp / "frame_helpers.asm"
-        frame.write_text("SECTION code_user\nPUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d\n" + kernels[
+        frame.write_text("SECTION code_user\nPUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d\n" + kernels[
             kernels.index("_netchesszx_asm_ld_hl_ix4:"):
             kernels.index("_netchesszx_asm_leave_ix:")], encoding="ascii")
         harness = tmp / "ping_vector.asm"

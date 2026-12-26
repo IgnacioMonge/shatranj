@@ -5,6 +5,9 @@ PUBLIC _esx_frename
 EXTERN _esx_buf, _esx_result
 IFDEF NETCHESSZX_NEXT_BANKING
 INCLUDE "asm/next/extension_bank_layout.asm"
+DEFC ESX_DRIVE = '$'
+ELSE
+DEFC ESX_DRIVE = '*'
 ENDIF
 _esx_frename:
     push iy
@@ -12,7 +15,7 @@ _esx_frename:
     push hl
     pop ix
     ld de, (_esx_buf)
-    ld a, '*'
+    ld a, ESX_DRIVE
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF

@@ -20,8 +20,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import compile_module
-from test_spectrum_asm_vectors import (
+from c2asm_vectors import SPXN_TARGETS, compile_module
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -1177,6 +1177,7 @@ OVERLAY_TARGETS = (
         (BUDGET, "-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING"),
         ["NETCHESSZX_NEXT"],
     ),
+    *((label, (BUDGET, *flags), []) for label, _, flags in SPXN_TARGETS),
 )
 
 

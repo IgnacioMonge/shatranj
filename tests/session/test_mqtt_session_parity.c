@@ -486,6 +486,9 @@ static uint8_t host_consume_pending_tx_link_down(void)
     return 1u;
 }
 
+static uint8_t host_unsub_count;
+static char host_unsub_topics[8][SPECTRUM_MQTT_TOPIC_MAX + 1u];
+
 uint8_t mqtt_send_raw_packet(const uint8_t *packet, uint8_t len)
 {
     uint8_t type = spectrum_mqtt_type(packet, len);
@@ -499,6 +502,17 @@ uint8_t mqtt_send_raw_packet(const uint8_t *packet, uint8_t len)
     char presence_side;
 
     if (type == 8u) {
+        return 1u;
+    }
+    if (type == 10u) {
+        if (len >= 6u && packet[4u] == 0u &&
+            (uint8_t)(6u + packet[5u]) == len &&
+            packet[5u] <= SPECTRUM_MQTT_TOPIC_MAX &&
+            host_unsub_count < 8u) {
+            memcpy(host_unsub_topics[host_unsub_count], packet + 6u, packet[5u]);
+            host_unsub_topics[host_unsub_count][packet[5u]] = '\0';
+            ++host_unsub_count;
+        }
         return 1u;
     }
     if (host_link_down_active) {
@@ -533,13 +547,6 @@ uint8_t mqtt_send_raw_packet(const uint8_t *packet, uint8_t len)
         host_side_seen &&
         ((presence_side == 'W') !=
          (host_side_color == SESSION_COLOR_WHITE)));
-    if (host_handshake_bye_pending &&
-        host_publish_route == SESSION_ROUTE_PRESENCE && retained &&
-        payload[0] == 'F' && payload[1] == ' ') {
-        host_publish_seen = 0u;
-        host_publish_peer_offline = 0u;
-        return 1u;
-    }
     if (host_rx_seen && netchesszx_mqtt_session_id != 0u &&
         (!host_side_seen ||
          host_side_session != netchesszx_mqtt_session_id ||
@@ -642,19 +649,26 @@ uint8_t mqtt_send_raw_packet(const uint8_t *packet, uint8_t len)
 
 volatile uint8_t spectrum_input_pending_event;
 
-/* MQTT_CONNECT waits only after a SUBSCRIBE: answer with its SUBACK. */
+/* MQTT_CONNECT waits after SUBSCRIBE or UNSUBSCRIBE: answer with its ACK. */
 int16_t mqtt_read_stream_packet(void)
 {
-    if (mqtt_packet_ovl[0u] != 0x82u) {
-        instrument_fail("unexpected MQTT wait packet type");
-        return 0;
+    if (mqtt_packet_ovl[0u] == 0x82u) {
+        host_mqtt_stream[0u] = 0x90u;
+        host_mqtt_stream[1u] = 3u;
+        host_mqtt_stream[2u] = mqtt_packet_ovl[2u];
+        host_mqtt_stream[3u] = mqtt_packet_ovl[3u];
+        host_mqtt_stream[4u] = 0u;
+        return 5;
     }
-    host_mqtt_stream[0u] = 0x90u;
-    host_mqtt_stream[1u] = 3u;
-    host_mqtt_stream[2u] = mqtt_packet_ovl[2u];
-    host_mqtt_stream[3u] = mqtt_packet_ovl[3u];
-    host_mqtt_stream[4u] = 0u;
-    return 5;
+    if (mqtt_packet_ovl[0u] == 0xa2u) {
+        host_mqtt_stream[0u] = 0xb0u;
+        host_mqtt_stream[1u] = 2u;
+        host_mqtt_stream[2u] = mqtt_packet_ovl[2u];
+        host_mqtt_stream[3u] = mqtt_packet_ovl[3u];
+        return 4;
+    }
+    instrument_fail("unexpected MQTT wait packet type");
+    return 0;
 }
 
 void mqtt_consume_stream_packet(uint8_t total) { (void)total; }
@@ -751,6 +765,7 @@ uint8_t mqtt_enter_stream_mode(void)
 }
 void mqtt_abort_stream_mode(void)
 {
+    mqtt_stream_active = 0u;
     if (host_local_bye_pending || host_handshake_bye_pending) {
         host_bye_transport_stopped = 1u;
     } else if (!host_explicit_tx_failed) {
@@ -1745,6 +1760,7 @@ static void reset_fixture(const MqttTranscript *transcript)
     netchesszx_session_state.start_pending = 0u;
     netchesszx_session_state.control_pending = 0u;
     netchesszx_session_state.mqtt_seat_probed = 0u;
+    mqtt_stream_active = 1u;
     netchesszx_session_configure(role, NETCHESSZX_TRANSPORT_MQTT, color);
     netchesszx_mqtt_session_id = transcript->role == SESSION_ROLE_HOST
         ? transcript->session_id : 0u;
@@ -1867,6 +1883,7 @@ uint8_t spectrum_net_mqtt_connect(uint8_t flags)
 {
     (void)flags;
     ++host_mqtt_start_calls;
+    mqtt_stream_active = 1u;
     return 1u;
 }
 
@@ -3052,6 +3069,591 @@ static void check_restore_ra_color_guard(void)
     }
 }
 
+static void check_mqtt_audit_regressions(void)
+{
+    SessionConfig cfg;
+    SessionState state;
+    SessionWorkspace ws;
+    SessionEvent ev;
+    SessionAction actions[SESSION_ACTION_CAPACITY];
+    uint8_t scratch[64];
+    uint8_t n;
+    uint8_t req_id = 0u;
+    uint8_t tx_id = 0u;
+    uint8_t i;
+    int saw_ack_reset;
+    int saw_nack_draw;
+    int saw_decision;
+
+    /* A4 (MQTT canonical): late CANCEL RESET after ACK RESET TX OK replays
+       ACK RESET; fresh RESET still prompts; MOVE invalidates accepted_reset. */
+    cfg.transport = SESSION_TRANSPORT_MQTT;
+    cfg.role = SESSION_ROLE_HOST;
+    cfg.host_color = SESSION_COLOR_WHITE;
+    cfg.session_id = 77u;
+    session_init(&state, &cfg);
+    state.link_up = 1u;
+    state.active_link = 1u;
+    state.peer_ready = 1u;
+    state.phase = SESSION_PHASE_ACTIVE;
+    state.current_ply = 4u;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"RESET";
+    ev.data.rx.length = 5u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_REQUEST_DECISION) {
+            req_id = actions[i].data.decision.request_id;
+        }
+    }
+    if (req_id == 0u) {
+        printf("FAIL: A4 MQTT initial RESET did not prompt\n");
+        ++failures;
+        return;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_USER_DECISION;
+    ev.data.user.request_id = req_id;
+    ev.data.user.decision = SESSION_DECISION_ACCEPT;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_SEND) {
+            tx_id = actions[i].data.send.tx_id;
+        }
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TX_RESULT;
+    ev.data.tx.tx_id = tx_id;
+    ev.data.tx.result = SESSION_TX_OK;
+    (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                       SESSION_ACTION_CAPACITY);
+    if (state.current_ply != 0u) {
+        printf("FAIL: A4 MQTT RESET did not reset ply\n");
+        ++failures;
+        return;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"CANCEL RESET";
+    ev.data.rx.length = 12u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    saw_ack_reset = 0;
+    tx_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_SEND &&
+            actions[i].data.send.length == 9u &&
+            memcmp(actions[i].data.send.payload, "ACK RESET", 9u) == 0) {
+            saw_ack_reset = 1;
+            tx_id = actions[i].data.send.tx_id;
+        }
+    }
+    if (!saw_ack_reset) {
+        printf("FAIL: A4 MQTT late CANCEL RESET did not replay ACK RESET\n");
+        ++failures;
+        return;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TX_RESULT;
+    ev.data.tx.tx_id = tx_id;
+    ev.data.tx.result = SESSION_TX_OK;
+    (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                       SESSION_ACTION_CAPACITY);
+
+    /* Fresh RESET must still prompt. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"RESET";
+    ev.data.rx.length = 5u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    req_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_REQUEST_DECISION) {
+            req_id = actions[i].data.decision.request_id;
+        }
+    }
+    if (req_id == 0u) {
+        printf("FAIL: A4 MQTT fresh RESET did not prompt\n");
+        ++failures;
+        return;
+    }
+
+    /* M1 (MQTT canonical): DRAW declined -> RESET declined -> DRAW auto-NACKs
+       without a 3rd prompt. */
+    session_init(&state, &cfg);
+    state.link_up = 1u;
+    state.active_link = 1u;
+    state.peer_ready = 1u;
+    state.phase = SESSION_PHASE_ACTIVE;
+    state.current_ply = 4u;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"DRAW";
+    ev.data.rx.length = 4u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    req_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_REQUEST_DECISION) {
+            req_id = actions[i].data.decision.request_id;
+        }
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_USER_DECISION;
+    ev.data.user.request_id = req_id;
+    ev.data.user.decision = SESSION_DECISION_REJECT;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    tx_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TX_RESULT;
+    ev.data.tx.tx_id = tx_id;
+    ev.data.tx.result = SESSION_TX_OK;
+    (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                       SESSION_ACTION_CAPACITY);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"RESET";
+    ev.data.rx.length = 5u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    req_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_REQUEST_DECISION) {
+            req_id = actions[i].data.decision.request_id;
+        }
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_USER_DECISION;
+    ev.data.user.request_id = req_id;
+    ev.data.user.decision = SESSION_DECISION_REJECT;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    tx_id = 0u;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TX_RESULT;
+    ev.data.tx.tx_id = tx_id;
+    ev.data.tx.result = SESSION_TX_OK;
+    (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                       SESSION_ACTION_CAPACITY);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.link_id = 1u;
+    ev.data.rx.route = SESSION_ROUTE_GAME;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.payload = (const uint8_t *)"DRAW";
+    ev.data.rx.length = 4u;
+    n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                     SESSION_ACTION_CAPACITY);
+    saw_nack_draw = 0;
+    saw_decision = 0;
+    for (i = 0u; i < n; ++i) {
+        if (actions[i].type == SESSION_ACT_REQUEST_DECISION) saw_decision = 1;
+        if (actions[i].type == SESSION_ACT_SEND &&
+            actions[i].data.send.length == 9u &&
+            memcmp(actions[i].data.send.payload, "NACK DRAW", 9u) == 0) {
+            saw_nack_draw = 1;
+        }
+    }
+    if (saw_decision || !saw_nack_draw) {
+        printf("FAIL: M1 MQTT repeated DRAW after declined RESET prompted or skipped NACK\n");
+        ++failures;
+        return;
+    }
+
+    /* R4 (MQTT canonical): rejected illegal MOVE 1 must not clobber the
+       accepted TAKEBACK 1 duplicate latch while position stays at ply 0. */
+    {
+        uint8_t delivery_id = 0u;
+        int saw_ack1 = 0;
+        int saw_nack2 = 0;
+
+        session_init(&state, &cfg);
+        state.config.role = SESSION_ROLE_GUEST;
+        state.local_color = SESSION_COLOR_BLACK;
+        state.link_up = 1u;
+        state.active_link = 1u;
+        state.peer_ready = 1u;
+        state.phase = SESSION_PHASE_ACTIVE;
+        state.current_ply = 0u;
+
+        /* 1) MOVE 1 e2e4 accepted. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"MOVE 1 e2e4 e4";
+        ev.data.rx.length = 14u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_DELIVER_GAME)
+                delivery_id = actions[i].data.game.delivery_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_GAME_RESULT;
+        ev.data.game.delivery_id = delivery_id;
+        ev.data.game.value = 1u;
+        ev.data.game.result = SESSION_GAME_ACCEPTED;
+        ev.data.game.detail = (const uint8_t *)"e4";
+        ev.data.game.detail_length = 2u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        /* 2) TAKEBACK 1 accepted. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"TAKEBACK 1";
+        ev.data.rx.length = 10u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        req_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_REQUEST_DECISION)
+                req_id = actions[i].data.decision.request_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_USER_DECISION;
+        ev.data.user.request_id = req_id;
+        ev.data.user.decision = SESSION_DECISION_ACCEPT;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        delivery_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_DELIVER_GAME)
+                delivery_id = actions[i].data.game.delivery_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_GAME_RESULT;
+        ev.data.game.delivery_id = delivery_id;
+        ev.data.game.value = 1u;
+        ev.data.game.result = SESSION_GAME_ACCEPTED;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        /* 3) Illegal MOVE 1 e2e5 rejected. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"MOVE 1 e2e5 e5";
+        ev.data.rx.length = 14u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        delivery_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_DELIVER_GAME)
+                delivery_id = actions[i].data.game.delivery_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_GAME_RESULT;
+        ev.data.game.delivery_id = delivery_id;
+        ev.data.game.value = 1u;
+        ev.data.game.result = SESSION_GAME_REJECTED;
+        ev.data.game.detail = (const uint8_t *)"ILLEGAL";
+        ev.data.game.detail_length = 7u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        /* 4) Duplicate TAKEBACK 1 MUST still reply ACK 1 with zero decision prompts. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"TAKEBACK 1";
+        ev.data.rx.length = 10u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        saw_decision = 0;
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_REQUEST_DECISION) saw_decision = 1;
+            if (actions[i].type == SESSION_ACT_SEND) {
+                tx_id = actions[i].data.send.tx_id;
+                if (actions[i].data.send.length == 5u &&
+                    memcmp(actions[i].data.send.payload, "ACK 1", 5u) == 0) {
+                    saw_ack1 = 1;
+                }
+            }
+        }
+        if (saw_decision || !saw_ack1) {
+            printf("FAIL: R4 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1\n");
+            ++failures;
+            return;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        /* 5) TAKEBACK 2 NACKs without clearing accepted TAKEBACK 1 latch. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"TAKEBACK 2";
+        ev.data.rx.length = 10u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_SEND) {
+                tx_id = actions[i].data.send.tx_id;
+                if (actions[i].data.send.length == 6u &&
+                    memcmp(actions[i].data.send.payload, "NACK 2", 6u) == 0) {
+                    saw_nack2 = 1;
+                }
+            }
+        }
+        if (!saw_nack2) {
+            printf("FAIL: R4 MQTT TAKEBACK 2 did not NACK 2\n");
+            ++failures;
+            return;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        /* 6) Legal MOVE 1 d2d4 clears the latch -> new TAKEBACK 1 prompts. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"MOVE 1 d2d4 d4";
+        ev.data.rx.length = 14u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        delivery_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_DELIVER_GAME)
+                delivery_id = actions[i].data.game.delivery_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_GAME_RESULT;
+        ev.data.game.delivery_id = delivery_id;
+        ev.data.game.value = 1u;
+        ev.data.game.result = SESSION_GAME_ACCEPTED;
+        ev.data.game.detail = (const uint8_t *)"d4";
+        ev.data.game.detail_length = 2u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        tx_id = 0u;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_SEND) tx_id = actions[i].data.send.tx_id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TX_RESULT;
+        ev.data.tx.tx_id = tx_id;
+        ev.data.tx.result = SESSION_TX_OK;
+        (void)session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                           SESSION_ACTION_CAPACITY);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_RX;
+        ev.data.rx.link_id = 1u;
+        ev.data.rx.route = SESSION_ROUTE_GAME;
+        ev.data.rx.flags = SESSION_RX_LIVE;
+        ev.data.rx.payload = (const uint8_t *)"TAKEBACK 1";
+        ev.data.rx.length = 10u;
+        n = session_step(&state, &ev, &ws, scratch, sizeof(scratch), actions,
+                         SESSION_ACTION_CAPACITY);
+        saw_decision = 0;
+        for (i = 0u; i < n; ++i) {
+            if (actions[i].type == SESSION_ACT_REQUEST_DECISION &&
+                actions[i].data.decision.control == SESSION_REQUEST_TAKEBACK) {
+                saw_decision = 1;
+            }
+        }
+        if (!saw_decision) {
+            printf("FAIL: R4 MQTT new TAKEBACK 1 after legal MOVE did not prompt\n");
+            ++failures;
+            return;
+        }
+    }
+
+    /* M7 (Spectrum MQTT color switch): live H W 77 -> live H B 78 unsubscribes
+       old IN (w2b) and old IN_ACK (ack_b) so the broker cannot echo own sends. */
+    host_unsub_count = 0u;
+    host_step_active = 0u;
+    actual_count = 0u;
+    mqtt_stream_active = 1u;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                 NETCHESSZX_TRANSPORT_MQTT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_mqtt_session_id = 77u;
+    if (!mqtt_connect_transport_subscribe_side_ovl() || host_unsub_count != 0u) {
+        printf("FAIL: M7 first side subscribe should not unsubscribe\n");
+        ++failures;
+        return;
+    }
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                 NETCHESSZX_TRANSPORT_MQTT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_mqtt_session_id = 78u;
+    if (!mqtt_connect_transport_subscribe_side_ovl() || host_unsub_count != 2u ||
+        strstr(host_unsub_topics[0], "/w2b") == 0 ||
+        strstr(host_unsub_topics[1], "/ack_b") == 0) {
+        printf("FAIL: M7 color switch did not unsubscribe old w2b and ack_b (count=%u, %s, %s)\n",
+               (unsigned)host_unsub_count,
+               host_unsub_count > 0u ? host_unsub_topics[0] : "",
+               host_unsub_count > 1u ? host_unsub_topics[1] : "");
+        ++failures;
+        return;
+    }
+
+    /* F5 (Spectrum MQTT color change after host departure F with reused SID):
+       H W 77 -> F W 77 (peer_ready_state cleared, host_color_ready kept) ->
+       live H B 77 MUST set COLOR_CHANGED | ACTIVATE_SIDE | READY_WAIT (0x0B)
+       so the guest unsubscribes w2b/ack_b, subscribes b2w/ack_w, and publishes
+       O W 77 + J 77. Same in the reverse direction (H B 77 -> F B 77 -> H W 77).
+       Unchanged color (H W 77 -> F W 77 -> H W 77) keeps PUBLISH_SETUP | READY_WAIT. */
+    {
+        uint8_t bad_color = 0u;
+        uint8_t flags;
+        uint8_t dir;
+
+        for (dir = 0u; dir < 2u; ++dir) {
+            const char *first_h = dir == 0u ? "H W 77" : "H B 77";
+            const char *next_h = dir == 0u ? "H B 77" : "H W 77";
+            const char *old_in = dir == 0u ? "/w2b" : "/b2w";
+            const char *old_ack = dir == 0u ? "/ack_b" : "/ack_w";
+
+            netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN,
+                                         NETCHESSZX_TRANSPORT_MQTT,
+                                         NETCHESSZX_COLOR_WHITE);
+            netchesszx_host_color_ready = 0u;
+            netchesszx_mqtt_session_id = 0u;
+            netchesszx_session_peer_ready_state = 0u;
+            mqtt_stream_active = 1u;
+            host_unsub_count = 0u;
+
+            /* 1) Initial live H establishes color and subscriptions. */
+            flags = netchesszx_session_mqtt_host_flags(first_h, 0u, 0u, &bad_color);
+            if (bad_color != 0u ||
+                !(flags & NETCHESSZX_SESSION_MQTT_HOST_ACTIVATE_SIDE) ||
+                !mqtt_connect_transport_subscribe_side_ovl()) {
+                printf("FAIL: F5 dir=%u initial %s did not activate (flags=0x%02x)\n",
+                       (unsigned)dir, first_h, (unsigned)flags);
+                ++failures;
+                return;
+            }
+            /* Retained H probe still stays RETAINED_WAIT without mutating side. */
+            if (netchesszx_session_mqtt_host_flags(next_h, 0u, 1u, &bad_color) !=
+                NETCHESSZX_SESSION_MQTT_HOST_RETAINED_WAIT) {
+                printf("FAIL: F5 dir=%u retained H did not return RETAINED_WAIT\n",
+                       (unsigned)dir);
+                ++failures;
+                return;
+            }
+            /* 2) Host goes offline (F): clears peer_ready_state, keeps SID 77 and host_color_ready. */
+            netchesszx_session_peer_ready_state = 0u;
+            /* 3) Host returns with same color + same SID: PUBLISH_SETUP | READY_WAIT, no ACTIVATE_SIDE. */
+            flags = netchesszx_session_mqtt_host_flags(first_h, 0u, 0u, &bad_color);
+            if (bad_color != 0u ||
+                flags != (NETCHESSZX_SESSION_MQTT_HOST_PUBLISH_SETUP |
+                          NETCHESSZX_SESSION_MQTT_HOST_READY_WAIT)) {
+                printf("FAIL: F5 dir=%u same-color %s flags=0x%02x\n",
+                       (unsigned)dir, first_h, (unsigned)flags);
+                ++failures;
+                return;
+            }
+            /* 4) Host leaves again, then returns with flipped color + same SID 77. */
+            netchesszx_session_peer_ready_state = 0u;
+            host_unsub_count = 0u;
+            flags = netchesszx_session_mqtt_host_flags(next_h, 0u, 0u, &bad_color);
+            if (bad_color != 0u ||
+                flags != (NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED |
+                          NETCHESSZX_SESSION_MQTT_HOST_ACTIVATE_SIDE |
+                          NETCHESSZX_SESSION_MQTT_HOST_READY_WAIT)) {
+                printf("FAIL: F5 dir=%u flipped %s after F flags=0x%02x\n",
+                       (unsigned)dir, next_h, (unsigned)flags);
+                ++failures;
+                return;
+            }
+            if (!mqtt_connect_transport_subscribe_side_ovl() ||
+                host_unsub_count != 2u ||
+                strstr(host_unsub_topics[0], old_in) == 0 ||
+                strstr(host_unsub_topics[1], old_ack) == 0) {
+                printf("FAIL: F5 dir=%u flipped %s did not unsubscribe %s/%s (count=%u)\n",
+                       (unsigned)dir, next_h, old_in, old_ack, (unsigned)host_unsub_count);
+                ++failures;
+                return;
+            }
+        }
+    }
+}
+
 int main(void)
 {
     uint8_t i;
@@ -3069,6 +3671,7 @@ int main(void)
     }
     check_action_capacity_atomic();
     check_restore_ra_color_guard();
+    check_mqtt_audit_regressions();
     if (instrument_failures != 0) {
         printf("mqtt Spectrum parity INSTRUMENT: %d failures, %u transcripts\n",
                instrument_failures, mqtt_session_transcript_count);

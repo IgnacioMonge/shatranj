@@ -36,12 +36,15 @@ static uint8_t fixture_chunk;
 static uint8_t fixture_disconnected;
 static uint8_t fixture_ended;
 static uint8_t fixture_send_count;
+static uint8_t fixture_computer;
 static uint8_t fixture_fail_send;
 static uint8_t fixture_offline;
 static uint8_t fixture_started;
 static uint8_t fixture_peer_left;
 static uint8_t fixture_setup_exit;
 static uint8_t fixture_ack_text_sends;
+static uint8_t fixture_busy_count;
+static char fixture_busy_ply[8];
 static char fixture_sends[2][24];
 static uint8_t fixture_finish_sends;
 static uint8_t fixture_finish_disconnects;
@@ -70,7 +73,6 @@ uint8_t netchesszx_session_role;
 #define SESSION_APP_RESTORE_PREPARE_FRAME(chunk) (fixture_chunk = (chunk))
 #define SESSION_APP_RESTORE_FRAME() (fixture_chunk ? "RS01" : "RS00")
 #define SESSION_APP_DISCONNECT() (++fixture_disconnected)
-#define SESSION_APP_DISCONNECT_WITH(message) ((void)0)
 #define SESSION_APP_MQTT_PEER_LOST() ((void)0)
 #define SESSION_APP_PEER_LEFT() (++fixture_peer_left)
 #define SESSION_APP_SHOW_READY(message) ((void)0)
@@ -91,7 +93,6 @@ uint8_t netchesszx_session_role;
 #define SESSION_APP_NOTICE_CONTROL_TIMEOUT(kind) ((void)0)
 #define SESSION_APP_REFRESH_STATUS() ((void)0)
 #define SESSION_APP_SHOW_ENDPOINT() ((void)0)
-#define SESSION_APP_SHOW_PERSISTENT(text) ((void)0)
 #define SESSION_APP_HIDE_MENU() ((void)0)
 #define SESSION_APP_SHOW_CURSOR() ((void)0)
 #define SESSION_APP_SUPPRESS_KEY() ((void)0)
@@ -101,7 +102,6 @@ uint8_t netchesszx_session_role;
 #define SESSION_APP_NOTICE_WAIT_MSG(id) ((void)0)
 #define SESSION_APP_START_GAME() ((void)0)
 #define SESSION_APP_RESET_START() (++fixture_started)
-#define SESSION_APP_END_GAME(message) ((void)0)
 #define SESSION_APP_END_DRAW() do { \
     ++fixture_ended; \
     netchesszx_session_game_ended(); \
@@ -123,14 +123,23 @@ uint8_t netchesszx_session_role;
 #define SESSION_APP_WAIT_FOR_ACK() ((void)0)
 #define SESSION_APP_OPPONENT_TURN() ((void)0)
 #define SESSION_APP_GAME_NOT_STARTED() ((void)0)
-#define SESSION_APP_SEND_BUSY_MOVE_REPLY(ply, control) 1u
+static uint8_t fixture_send_busy_move_reply(const char *ply, uint8_t control)
+{
+    (void)control;
+    ++fixture_busy_count;
+    strncpy(fixture_busy_ply, ply, sizeof(fixture_busy_ply) - 1u);
+    fixture_busy_ply[sizeof(fixture_busy_ply) - 1u] = '\0';
+    return 1u;
+}
+#define SESSION_APP_SEND_BUSY_MOVE_REPLY(ply, control) \
+    fixture_send_busy_move_reply((ply), (control))
+#define SESSION_APP_COMPUTER_ACTIVE() fixture_computer
 #define SESSION_APP_MOVE_IS_LEGAL(move) 1u
 #define SESSION_APP_SHOW_LOCAL_MOVE(move) ((void)0)
 #define SESSION_APP_CLEAR_MOVE_HINTS() ((void)0)
 #define SESSION_APP_SHOW_LOCAL_RESIGN() ((void)0)
 #define SESSION_APP_SHOW_WAITING_RESIGN_ACK() ((void)0)
 #define SESSION_APP_NOTICE_LOAD_CANCELLED() ((void)0)
-#define SESSION_APP_STOP_INPUT_SHOW_CURSOR() ((void)0)
 #define SESSION_APP_STOP_EDIT_CLEAR() ((void)0)
 #define SESSION_APP_ADD_INPUT_HISTORY(text) ((void)0)
 #define SESSION_APP_REMOTE_MOVE_WORKSPACE() ((void)0)
@@ -234,6 +243,7 @@ static void fixture_reset(uint8_t failed_send)
 {
     memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
     fixture_send_count = 0u;
+    fixture_computer = 0u;
     fixture_takeback_local = 0u;
     fixture_takeback_ply = 0u;
     fixture_disconnected = 0u;
@@ -245,6 +255,37 @@ static void fixture_reset(uint8_t failed_send)
     fixture_setup_exit = 0u;
     fixture_ack_text_sends = 0u;
     fixture_confirmation = CONFIRM_NONE;
+}
+
+static void check_session_clears(void)
+{
+    fixture_reset(0u);
+    netchesszx_session_set_control_pending(CONTROL_PENDING_DRAW_CANCEL);
+    netchesszx_session_set_last_accepted_takeback_ply(9u);
+    netchesszx_session_takeback_history_clear();
+    assert(netchesszx_session_view()->last_accepted_takeback_ply == 0u);
+    assert(netchesszx_session_view()->control_pending == CONTROL_PENDING_DRAW_CANCEL);
+    netchesszx_session_set_takeback_pending_ply(8u);
+    netchesszx_session_set_last_control_accept(CONTROL_REJECT_DRAW);
+    netchesszx_session_new_move_committed();
+    assert(!netchesszx_session_view()->takeback_pending_ply);
+    assert(!netchesszx_session_view()->control_pending);
+    assert(netchesszx_session_view()->last_control_accept == CONTROL_ACCEPT_NONE);
+
+    netchesszx_session_set_game_ply(8u);
+    netchesszx_session_set_resign_pending(1u);
+    netchesszx_session_set_restore_rx_mask(RESTORE_RX_RECEIVE);
+    netchesszx_session_peer_wait();
+    assert(!netchesszx_session_view()->restore_rx_mask);
+    assert(!netchesszx_session_view()->game_ply);
+    /* No peer is left to ACK it: the wait room must not retransmit RESIGN. */
+    assert(!netchesszx_session_view()->resign_pending);
+    netchesszx_session_set_game_ply(9u);
+    netchesszx_session_set_start_pending(1u);
+    netchesszx_session_disconnected();
+    assert(!netchesszx_session_view()->start_pending);
+    assert(!netchesszx_session_view()->resign_pending);
+    assert(netchesszx_session_view()->game_ply == 9u);
 }
 
 /* A BYE the peer sent ends a live game for recovery before the link is torn
@@ -321,6 +362,10 @@ static void check_production_answer_replay(void)
 
     note_answer_replay(NETCHESSZX_SESSION_EVENT_RESET);
     SESSION_BEGIN_EVENT(NETCHESSZX_SESSION_EVENT_CHAT);
+    assert(netchesszx_session_view()->answer_replay_polls == window);
+    assert(fixture_replay_reset() == SESSION_DISPATCH_HANDLED);
+    fixture_send_count = 0u;
+    SESSION_BEGIN_EVENT(NETCHESSZX_SESSION_EVENT_DRAW);
     assert(netchesszx_session_view()->answer_replay_polls == 0u);
     assert(fixture_replay_reset() == SESSION_DISPATCH_UNHANDLED);
 
@@ -442,7 +487,7 @@ FIXTURE_FLATTEN static void check_production_declined_replay(void)
     assert(fixture_confirmation == CONFIRM_NONE);
     assert(fixture_send_count == 1u && strcmp(fixture_sends[0], "NACK 5") == 0);
     /* After another event the same request is a genuine one again. */
-    SESSION_BEGIN_EVENT(NETCHESSZX_SESSION_EVENT_CHAT);
+    SESSION_BEGIN_EVENT(NETCHESSZX_SESSION_EVENT_DRAW);
     fixture_send_count = 0u;
     SESSION_BEGIN_EVENT(NETCHESSZX_SESSION_EVENT_TAKEBACK);
     assert(session_control_handle_event(NETCHESSZX_SESSION_EVENT_TAKEBACK,
@@ -659,6 +704,17 @@ int main(void)
     uint8_t failed_send;
     unsigned pending;
 
+    netchesszx_transport = NETCHESSZX_TRANSPORT_DIRECT;
+    for (pending = 0u; pending < 2u; ++pending) {
+        fixture_reset(0u);
+        netchesszx_session_game_started();
+        fixture_computer = (uint8_t)pending;
+        assert(send_local_move("e2e4") == LOCAL_MOVE_SENT);
+        assert(fixture_send_count == 1u - fixture_computer);
+        assert(netchesszx_session_view()->pending_local_ply == 1u);
+        assert(strcmp(netchesszx_session_view()->pending_local_move, "e2e4") == 0);
+    }
+
     for (pending = 0u; pending < 256u; ++pending) {
         assert(CONTROL_IS_RESET(pending) ==
             (pending == CONTROL_PENDING_RESET || pending == CONTROL_PENDING_RESET_WAIT ||
@@ -667,6 +723,7 @@ int main(void)
             (pending == CONTROL_PENDING_DRAW_SENT || pending == CONTROL_PENDING_DRAW_WAIT ||
              pending == CONTROL_PENDING_DRAW_CANCEL));
     }
+    check_session_clears();
     check_production_answer_replay();
     check_production_declined_replay();
     check_game_over_reset_supersedes_restart_offer();
@@ -752,6 +809,72 @@ int main(void)
     assert(fixture_offline == 0u);
     assert(fixture_disconnected == 0u);
     check_real_decision_clock();
+
+    /* S-5a: resign_pending marks session busy (rejects RQ). */
+    fixture_reset(0u);
+    netchesszx_session_peer_ready_state = 1u;
+    netchesszx_session_game_started();
+    netchesszx_session_set_resign_pending(1u);
+    assert(session_busy());
+    assert(restore_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RQ,
+                                fixture_sends[0]) == SESSION_DISPATCH_HANDLED);
+    assert(fixture_send_count == 1u && strcmp(fixture_sends[0], "RN") == 0);
+
+    /* S-5b: RESTORE_RX_RECEIVE gets decision kind 9 and expires to RN without clearing other confirm. */
+    fixture_reset(0u);
+    netchesszx_session_set_restore_rx_mask(RESTORE_RX_RECEIVE);
+    assert(session_decision_kind() == 9u);
+    fixture_confirmation = CONFIRM_TAKEBACK_ACCEPT;
+    assert(session_expire_decision(9u) == 1u);
+    assert(fixture_send_count == 1u && strcmp(fixture_sends[0], "RN") == 0);
+    assert(netchesszx_session_view()->restore_rx_mask == 0u);
+    assert(fixture_confirmation == CONFIRM_TAKEBACK_ACCEPT);
+
+    /* S-6: RN clears only CONFIRM_RESTORE_ACCEPT, not CONFIRM_TAKEBACK_ACCEPT. */
+    fixture_reset(0u);
+    netchesszx_session_set_restore_rx_mask(RESTORE_TX_PENDING);
+    fixture_confirmation = CONFIRM_TAKEBACK_ACCEPT;
+    assert(restore_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RN,
+                                fixture_sends[0]) == SESSION_DISPATCH_HANDLED);
+    assert(fixture_confirmation == CONFIRM_TAKEBACK_ACCEPT);
+    assert(netchesszx_session_view()->restore_rx_mask == 0u);
+
+    /* S-7: live RESET while resign_pending replies NACK RESET BUSY. */
+    fixture_reset(0u);
+    netchesszx_session_game_started();
+    netchesszx_session_set_resign_pending(1u);
+    assert(session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESET,
+                                        fixture_sends[0]) == SESSION_DISPATCH_HANDLED);
+    assert(fixture_send_count == 1u &&
+           strcmp(fixture_sends[0], msg_nack_reset_busy) == 0);
+
+    /* S-13: incoming CHAT does not clear replay window. */
+    fixture_reset(0u);
+    note_answer_replay(NETCHESSZX_SESSION_EVENT_RESET);
+    session_begin_event(NETCHESSZX_SESSION_EVENT_CHAT);
+    assert(netchesszx_session_view()->answer_replay_polls != 0u);
+    session_begin_event(NETCHESSZX_SESSION_EVENT_DRAW);
+    assert(netchesszx_session_view()->answer_replay_polls == 0u);
+
+    /* S-14: MOVE during RESTORE_TX_AWAIT_ACK replies NACK BUSY even for ply <= game_ply. */
+    {
+        netchesszx_session_ping_t ping;
+        char move_buf[SPECTRUM_LINK_PAYLOAD_MAX];
+
+        fixture_reset(0u);
+        fixture_busy_count = 0u;
+        fixture_busy_ply[0] = '\0';
+        netchesszx_session_game_started();
+        netchesszx_session_state.game_ply = 2u;
+        netchesszx_session_set_restore_rx_mask(RESTORE_TX_AWAIT_ACK);
+        netchesszx_session_ping_reset(&ping);
+        strcpy(move_buf, "MOVE 1 e2e4");
+        assert(session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, move_buf,
+                                  &ping) == SESSION_DISPATCH_HANDLED);
+        assert(fixture_send_count == 0u && fixture_busy_count == 1u &&
+               strcmp(fixture_busy_ply, "1") == 0);
+    }
+
     puts("compact transition owner ordering and real-time deadlines ok");
     return 0;
 }

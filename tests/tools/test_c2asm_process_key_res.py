@@ -33,32 +33,42 @@ some case.
 from __future__ import annotations
 
 import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_confirm_res import (
+from c2asm_calls import (
+    APP_DEFINES,
+    COMPARE_LOGS,
     COVER_SIZE,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_ASM_RUN,
+    PAIR_START,
+    PAIR_VERDICT,
+    SCRAMBLE,
+    SOURCE,
+    STUB_DEPTH_TABLE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    deepest,
     helpers,
     instrument,
-    marker_lines,
-    seen,
+    log_vars,
+    measure_ticks,
+    names_for,
+    offsets,
+    run_cases,
+    run_mutants,
+    step_case,
 )
-from test_spectrum_asm_vectors import required_tool
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
-SOURCE = "src/spectrum/app/app.c"
 ENTRY = "process_local_key"
 REFERENCE = "process_local_key_reference"
 FACTS = "session_app_facts"
-APP_DEFINES = (
-    "-DNETCHESSZX_PORT=5000",
-    "-DNETCHESSZX_MQTT_HOST_TOKEN=broker.hivemq.com",
-    "-DNETCHESSZX_MQTT_PORT=1883",
-    "-DNETCHESSZX_MQTT_CODE_TOKEN=NC0000",
-)
 # Static callees the ASM names only from #asm: SDCC must still emit them.
 STATIC_CALLEES = (
     "input_stop_and_show_cursor",
@@ -98,11 +108,7 @@ VARIABLES = (
     ("note_gap", 1),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES:
-    OFFSET[_name] = _at
-    _at += _size
+OFFSET = offsets(VARIABLES)
 STATE = OFFSET["_netchesszx_session_state"]
 PEER = OFFSET["_netchesszx_session_peer_ready_state"]
 ROLE = OFFSET["_netchesszx_session_role"]
@@ -228,15 +234,7 @@ VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 
 def harness(cover: bool) -> str:
     return f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
+{PAIR_START}
     xor a
     ld (impl_entry),a
     ld hl,log_ref
@@ -250,60 +248,11 @@ next_case:
     ld a,64
     ld (impl_entry),a
     ld hl,_{ENTRY}
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_ASM_RUN}
+{COMPARE_LOGS}
+{step_case(CASE_SIZE)}
     jp nz,next_case
-    jr finish
-case_abi:
-    ld a,2
-    ld (mismatch),a
-    jr finish
-case_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT}
 ; HL = entry. Seed the image and 0x588c, call with the key in L and the other
 ; registers scrambled, log the result.
 run_case:
@@ -337,107 +286,14 @@ entry_call:
     ld (end_sp),sp
     ld (end_ix),ix
     ld (end_iy),iy
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld a,(result)
     call log_a
     jp log_vars
-
-; A = stub index: log it and keep, per implementation and stub, the deepest
-; stack below the caller (callee return address included).
-stub_enter:
-    call log_a
-    push bc
-    push de
-    push hl
-    ld e,a
-    ld a,(impl_entry)
-    add a,e
-    ld e,a
-    ld d,0
-    ld hl,(run_sp)
-    ld bc,(sp_probe)
-    or a
-    sbc hl,bc
-    dec hl
-    dec hl
-    ld a,l
-    ld hl,depth
-    add hl,de
-    cp (hl)
-    jr c,stub_enter_kept
-    ld (hl),a
-stub_enter_kept:
-    pop hl
-    pop de
-    pop bc
-    ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
+{STUB_DEPTH_TABLE}
+{LOG_BYTES}
+{LOG_STR}
+{log_vars(VARS_SIZE)}
 
 ; Flip bit 0 of the scripted variable after this call, if any.
 mutate:
@@ -486,21 +342,7 @@ stub_queue:
     pop hl
     ld h,b
     ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{SCRAMBLE}
 _spectrum_app_overlay_load_error:
     DEFM "File read failed"
     DEFB 0
@@ -677,6 +519,19 @@ def families() -> list[tuple[str, dict]]:
         out.append(
             case(f"over {over} k{key} c{confirm}", over=over, key=key, confirm=confirm)
         )
+    # After the game with chat editor open and no confirm: S types into chat,
+    # never opening statistics (M2).
+    for editor, key, role in product((1, 2, 0x80), (S, BREAK, ENTER), (0, 1)):
+        out.append(
+            case(
+                f"over editor e{editor} k{key} r{role}",
+                editor=editor,
+                confirm=0,
+                over=1,
+                key=key,
+                role=role,
+            )
+        )
     # Y/N prompts.
     for confirm in (0, 3, 4, 13):
         out.append(case(f"over FILE stats c{confirm}", over=1, key=S,
@@ -759,6 +614,23 @@ def families() -> list[tuple[str, dict]]:
                         hot=hot,
                     )
                 )
+    # Editor active when a remote Y/N prompt arrives: keys stay in the editor.
+    for editor, confirm, key in product(
+        (1, 3, 0x80), (1, 3), (BREAK, MENU, ENTER, ord("y"), ord("n"))
+    ):
+        submits = (0, 2) if key == ENTER else (2,)
+        hots = (0, 1) if key in (ord("y"), ord("n")) else (0,)
+        for submit, hot in product(submits, hots):
+            out.append(
+                case(
+                    f"editor-confirm {editor} c{confirm} k{key} s{submit} h{hot}",
+                    editor=editor,
+                    confirm=confirm,
+                    key=key,
+                    submit=submit,
+                    hot=hot,
+                )
+            )
     # ENTER, the game-over gate, the cursor keys.
     for ply, over in product((0, 0x0100, 0x0001, 0x8000), (0, 1)):
         out.append(case(f"enter ply {ply:04x} o{over}", menu=ENTER, ply=ply, over=over))
@@ -852,6 +724,36 @@ MUTANTS = (
         BOTH,
     ),
     ("page tests bit 7", r"rr\s+l(\s+jp\s+c,pkey_page)", r"rl\tl\1", BOTH),
+    (
+        "editor-confirm ignores editor",
+        r"(jp\s+c,pkey_page\s+ld\s+a,\(_spectrum_editor_active\)\s+or\s+a\s+jr\s+)z(,pkey_no_ed_cfm)",
+        r"\1nz\2",
+        BOTH,
+    ),
+    (
+        "editor-confirm ignores confirm",
+        r"(ld\s+a,\(_confirm_action\)\s+or\s+a\s+jr\s+)z(,pkey_offer)",
+        r"\1nz\2",
+        BOTH,
+    ),
+    (
+        "game-over stats ignore editor",
+        r"(ld\s+a,\(_confirm_action\)\s+or\s+a\s+jr\s+z,)pkey_offer",
+        r"\1pkey_no_ed_cfm",
+        BOTH,
+    ),
+    (
+        "editor-confirm MENU not cancel",
+        r"(ld\s+a,c\s+cp\s+)0x90(\s+jr\s+nz,pkey_edit_go)",
+        r"\g<1>0x91\2",
+        BOTH,
+    ),
+    (
+        "editor-confirm drops L key",
+        r"(pkey_edit_go:\s+)ld\s+l,c\s+(jp\s+pkey_edit)",
+        r"\1\2",
+        BOTH,
+    ),
     (
         "statistics for the host",
         r"(call\s+_session_fact_role\s+jr\s+)nz",
@@ -1087,38 +989,6 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> tuple:
     return body, f"_{FACTS}:\n" + facts
 
 
-def run_cases(label: str, vector: Vector, inputs, depth=None, cover=None) -> None:
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        ram = vector.run(seed, counter=400_000_000)
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    batch[index][0],
-                    "abi" if ram.byte("mismatch") == 2 else "log",
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        if depth is not None:
-            for i, value in enumerate(ram.data("depth", DEPTH_SIZE)):
-                depth[i] = max(depth[i], value)
-        if cover is not None:
-            for i, value in enumerate(ram.data("cover", COVER_SIZE)):
-                cover[i] |= value
-
-
 def vector_text(cover: bool, native: str, reference: str, facts: str) -> str:
     return (
         harness(cover)
@@ -1129,10 +999,6 @@ def vector_text(cover: bool, native: str, reference: str, facts: str) -> str:
         + facts
         + helpers()
     )
-
-
-def names_for(defines: tuple[str, ...]) -> list[str]:
-    return [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
 
 
 def check_depth(label: str, depth: bytearray) -> str:
@@ -1180,37 +1046,7 @@ def key0_ticks(vector: Vector, entry: str, editor: int, confirm: int) -> int:
     image = bytearray(vector.original)
     image[vector.address("_spectrum_editor_active") - 0x8000] = editor
     image[vector.address("_confirm_action") - 0x8000] = confirm
-    binary = vector.binary.with_name("ticks.bin")
-    binary.write_bytes(image)
-    ram = binary.with_suffix(".ram")
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address(entry):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "100000",
-            "-output",
-            str(ram),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
-    return int(match.group(1))
+    return measure_ticks(vector, image, entry, 100_000)[0]
 
 
 def run_target(
@@ -1221,8 +1057,8 @@ def run_target(
     names = names_for(defines)
     vector = Vector(tmp, "key", vector_text(False, native, reference, facts), names)
     assert len(vector.original) < 0x7000, "vector overlaps the stack"
-    depth = bytearray(DEPTH_SIZE)
-    run_cases(label, vector, cases, depth=depth)
+    rams = run_cases(label, vector, cases, BATCH_SIZE)
+    depth = deepest(rams, "depth", DEPTH_SIZE)
     stack = check_depth(label, depth)
     size = vector.address("process_key_native_end") - vector.address(f"_{ENTRY}")
     c_size = vector.address(f"_{FACTS}") - vector.address(f"_{REFERENCE}")
@@ -1232,20 +1068,9 @@ def run_target(
     cover_vector = Vector(
         tmp, "key_cover", vector_text(True, native_cover, reference_cover, facts), names
     )
-    hit = bytearray(COVER_SIZE)
-    run_cases(label + " cover", cover_vector, base, cover=hit)
-    missed_native = [i for i in native_live if not seen(hit, i)]
-    missed_reference = [i for i in reference_live if not seen(hit, i)]
-    assert not missed_native, (
-        label,
-        "ASM markers missed",
-        marker_lines(native_cover, missed_native),
-    )
-    assert not missed_reference, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_reference),
-    )
+    hit = cover_hits(run_cases(label + " cover", cover_vector, base, BATCH_SIZE))
+    check_covered(label, "ASM", hit, native_cover, native_live)
+    check_covered(label, "C", hit, reference_cover, reference_live)
 
     timer = Vector(tmp, "key_ticks", ticks_text(native, reference, facts, names), names)
     ticks = []
@@ -1276,11 +1101,8 @@ def run_mutant(job) -> tuple[str, str, bool]:
         vector_text(False, mutated, reference, facts),
         names_for(defines),
     )
-    try:
-        run_cases(label, vector, cases)
-    except AssertionError:
-        return label, description, True
-    return label, description, False
+    outcome = run_cases(label, vector, cases, BATCH_SIZE, strict=False)
+    return label, description, isinstance(outcome, str)
 
 
 def main() -> int:
@@ -1290,15 +1112,7 @@ def main() -> int:
     # app.c takes minutes per compile: build the four variants together.
     with tempfile.TemporaryDirectory(prefix="c2asm_key_") as name:
         root = Path(name)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, root, 4)
         for index, (label, defines) in enumerate(targets):
             work = root / f"run{index}"
             work.mkdir()
@@ -1322,12 +1136,7 @@ def main() -> int:
         ]
         for t in range(len(targets)):
             (root / f"m{t}").mkdir()
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            outcomes = list(pool.map(run_mutant, mutant_jobs))
-    survivors = [
-        (label, description) for label, description, caught in outcomes if not caught
-    ]
-    assert not survivors, ("mutants survived", survivors)
+        run_mutants(run_mutant, mutant_jobs)
     print(
         f"[OK] process key: ASM = C on {len(cases)} cases x {len(targets)} targets, "
         f"stack no deeper, {len(MUTANTS)} mutants caught"

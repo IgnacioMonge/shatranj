@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/review_io_ovl.c"
 SAN = ROOT / "src/spectrum/overlay/pgn_san_ovl.c"
@@ -258,7 +258,7 @@ records:
 # The C oracle uses these small SDCC runtime helpers. Link the installed
 # toolchain's implementations, as the production resident does.
 def copy_helpers() -> str:
-    from test_spectrum_asm_vectors import required_tool
+    from asm_harness import required_tool
     directory = Path(required_tool("zcc")).parent.parent / "libsrc/l/sdcc"
     return "\n".join((directory / (name + ".asm")).read_text() for name in (
         "____sdcc_2_copy_src_mhl_dst_deix", "____sdcc_4_ldi_nosave_bc",

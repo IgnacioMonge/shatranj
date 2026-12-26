@@ -90,9 +90,7 @@ EXTERN _spectrum_journal_pend
 EXTERN _spectrum_stj_info
 EXTERN _spectrum_stj_info_load
 EXTERN _spectrum_net_background_drain
-EXTERN _spectrum_net_runtime_fat_date
-EXTERN _spectrum_net_runtime_fat_time
-EXTERN _spectrum_net_runtime_fat_day_delta
+
 
 ; LOAD accepts only a complete STJ1 or STJ2 file: exactly 76 (STJ1) or 108
 ; (STJ2) + 2 * record_count bytes, valid magic/version/flags/size/reserved,
@@ -117,6 +115,12 @@ ELSE
     call stj_drain
     call stj_file_check
     jp nz, stj_fail_data_close
+    ld a, (_spectrum_journal_pend)
+    or a
+    jp p, stj_load_armed_ok
+    and 0x41
+    jp nz, stj_fail_load_io     ; armed NEW/partial must be settled via SAVELOAD first
+stj_load_armed_ok:
     ld a, (STJ_HDR + 5)
     and 1
     xor 1
@@ -133,13 +137,19 @@ ELSE
     call stj_seek_fd            ; the body follows the header and INFO
     jr nz, stj_load_body_lost
     ld hl, (STJ_HDR + 8)
+    ld a, (stj_note_words)
+    ld e, a
+    ld d, 0
+    or a
+    sbc hl, de                  ; drop trailing torn note before continuing
     ld a, h
     or l
     jr z, stj_load_close
+    push hl
     ld hl, stj_new
     call stj_create_tmp_fd
+    pop hl
     jr z, stj_load_body_lost
-    ld hl, (STJ_HDR + 8)
     add hl, hl
     call stj_copy_hl
     jr nz, stj_load_body_lost
@@ -161,8 +171,9 @@ stj_load_close:
     xor a
     jp stj_ok
 
-; HL = 60-byte snapshot, C = staged pend. Settle an armed switch before the
-; new LOAD can overwrite SHATJRNL.NEW.
+; HL = 60-byte snapshot, C = staged pend. An armed switch with NEW or a
+; partial restore (0x81/0xC0/0xC1) was already settled by saveload.c before
+; entering LOAD; an armed ply-0 switch (0x80) only closes any old live handle.
 stj_load_snap:
     push bc
     ld de, (CTX_BUF)
@@ -171,107 +182,16 @@ stj_load_snap:
     ld a, (_spectrum_journal_pend)
     or a
     jp p, stj_snap_stage
-    bit 0, a
-    jr nz, stj_snap_adopt
     and 0x40
-stj_snap_fd:
     push af
     call stj_close_live
     pop af
     ld (_spectrum_journal_fd), a
-    jr stj_snap_stage
-stj_snap_adopt:
-    call stj_adopt_new
 stj_snap_stage:
     pop bc
     ld a, c
     ld (_spectrum_journal_pend), a
     ret
-
-; Adopt the previously applied SHATJRNL.NEW into a live TMP. stj_fd remains
-; the current LOAD handle; the destination is left open at EOF.
-stj_adopt_new:
-    ld a, (stj_fd)
-    ld (stj_src), a
-    call stj_close_live
-    ld hl, stj_new
-    call stj_open_fd
-    jr z, stj_adopt_lost
-    call stj_adopt_read
-    jr c, stj_adopt_src_failed
-    ld a, (_esx_result)
-    ld c, a
-    push bc
-    cp STJ_CHUNK_SIZE
-    jr z, stj_adopt_open_dst
-    or a
-    jr z, stj_adopt_eof_first
-    call stj_adopt_read
-    jr c, stj_adopt_src_pop_failed
-    ld hl, (_esx_result)
-    ld a, h
-    or l
-    jr nz, stj_adopt_src_pop_failed
-stj_adopt_eof_first:
-    call stj_close_file
-stj_adopt_open_dst:
-    ld hl, stj_tmp
-    call stj_create_tmp_fd
-    pop bc
-    jr z, stj_adopt_close_src
-    ld a, c
-    or a
-    jr z, stj_adopt_done
-stj_adopt_write:
-    call stj_write_tmp_c
-    jr nz, stj_adopt_failed
-    ld a, (stj_fd)
-    or a
-    jr z, stj_adopt_done
-stj_adopt_loop:
-    call stj_adopt_read
-    jr c, stj_adopt_failed
-    ld a, (_esx_result)
-    ld c, a
-    or a
-    jr nz, stj_adopt_write
-stj_adopt_done:
-    call stj_close_file
-    ld hl, stj_new
-    call _esx_funlink
-    ld a, (stj_tmp_fd)
-    ld b, a
-    xor a
-    ld (stj_tmp_fd), a
-    ld a, (_spectrum_journal_pend)
-    and 0x40
-    or b
-    jr stj_adopt_state
-stj_adopt_src_pop_failed:
-    pop bc
-stj_adopt_src_failed:
-    call stj_close_file
-    jr stj_adopt_disable
-stj_adopt_failed:
-    call stj_close_tmp
-    call stj_close_file
-stj_adopt_disable:
-    ld a, 0x7f
-    jr stj_adopt_state
-stj_adopt_close_src:
-    call stj_close_file
-stj_adopt_lost:
-    ld a, 0x40
-stj_adopt_state:
-    ld (_spectrum_journal_fd), a
-    ld a, (stj_src)
-    ld (stj_fd), a
-    ret
-stj_adopt_read:
-    ld a, (stj_fd)
-    ld (_esx_handle), a
-    ld bc, STJ_CHUNK_SIZE
-    jp stj_io_read_any
 stj_open_fd_path:
     ld hl, stj_path
 stj_open_fd:
@@ -297,12 +217,19 @@ stj_seek_hl:
     or a
     ret
 stj_close_file:
-    ld a, (stj_fd)
+    ld hl, stj_fd
+    jr stj_close_hl
+stj_close_tmp:
+    ld hl, stj_tmp_fd
+stj_close_hl:
+    ld a, (hl)
     or a
-    ret z
+    jr nz, stj_close_go
+    ld l, a
+    ret
+stj_close_go:
     ld (_esx_handle), a
-    xor a
-    ld (stj_fd), a
+    ld (hl), 0
     jp _esx_fclose
 ENDIF
 
@@ -331,11 +258,11 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ELSE
     ld hl, stj_swap_name
     ld (stj_ctx), hl
-    jp _stj_save_ovl
-ENDIF
+    jr _stj_save_ovl
 stj_swap_name:
     defm "SHATSWAP.TMP"
     defb 0
+ENDIF
 
 _stj_save_ovl:
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -345,6 +272,7 @@ ELSE
     ld (stj_tmp_fd), a
     ld (stj_live), a
     ld (stj_src), a
+    ld (stj_odd), a
     inc a
     call stj_build_path
     jp nz, stj_fail_name
@@ -377,9 +305,15 @@ stj_save_fd:
     ld a, c
     and 0x3f
     jr z, stj_save_hdr
-    ld hl, stj_tmp
     cp 0x3f
-    jr z, stj_save_named        ; disabled: reread the surviving prefix
+    jr nz, stj_save_live        ; disabled: reread the surviving prefix
+    ld hl, stj_tmp
+    ld a, (stj_path + stj_dir_len)
+    cp 'C'
+    jr nz, stj_save_named
+    ld hl, stj_cpu_tmp
+    jr stj_save_named
+stj_save_live:
     ld (stj_live), a
     ld (stj_src), a
     ld (_esx_handle), a
@@ -409,37 +343,51 @@ stj_save_hdr:
 stj_save_loop:
     ld a, (stj_src)
     ld (_esx_handle), a
+    ld hl, STJ_CHUNK
     ld bc, STJ_CHUNK_SIZE
-    call stj_io_read_any
+    ld a, (stj_odd)
+    or a
+    jr z, stj_save_read
+    inc hl
+    dec c
+stj_save_read:
+    call stj_io_read_any_hl
     jp c, stj_fail_io
     ld a, (_esx_result)
+    or a
+    jr z, stj_save_eof
+    ld hl, stj_odd
+    add a, (hl)
     ld c, a
-    cp STJ_CHUNK_SIZE
-    jr z, stj_save_full
-    bit 0, c
-    jr z, stj_save_last
-    dec c                       ; torn record at the tail: drop it
-    ld hl, stj_flags
-    set 6, (hl)
-stj_save_last:
+    and 1
+    ld (hl), a
+    res 0, c
     call stj_save_put
     jp nz, stj_fail_io
-    jr stj_save_patch
-stj_save_full:
-    call stj_save_put
-    jp nz, stj_fail_io
+    ld a, (stj_odd)
+    or a
+    jr z, stj_save_loop
+    ld hl, STJ_CHUNK
+    add hl, bc
+    ld a, (hl)
+    ld (STJ_CHUNK), a
     jr stj_save_loop
+stj_save_eof:
+    ld a, (stj_odd)
+    or a
+    jr z, stj_save_patch
+    ld hl, stj_flags
+    set 6, (hl)                 ; torn record at true EOF: drop it
 stj_save_patch:
     ld hl, (stj_left)
     srl h
     rr l
     ld (stj_n), hl
     call stj_seek_fd_zero
-    jp nz, stj_fail_io
+    jr nz, stj_fail_io
     call stj_put_header
-    jp nz, stj_fail_io
+    jr nz, stj_fail_io
     call stj_close_tmp
-    call stj_live_eof
     call stj_close_file
     ld a, l
     or a
@@ -447,7 +395,7 @@ stj_save_patch:
     call stj_open_fd_path
     jr z, stj_fail_io_closed
     call stj_file_check
-    jp nz, stj_fail_io
+    jr nz, stj_fail_io
     call stj_close_file
     ld a, l
     or a
@@ -457,12 +405,12 @@ stj_ok:
     ld hl, 1
     ret
 
-; C = even byte count in STJ_CHUNK. Z on success.
+; C = even byte count in STJ_CHUNK. Z on success, BC = C preserved.
 stj_save_put:
+    ld b, 0
     ld a, c
     or a
     ret z
-    ld b, 0
     ld hl, (stj_left)
     add hl, bc
     ld (stj_left), hl
@@ -490,6 +438,10 @@ stj_fail_io_closed:
     call stj_live_eof
     ld hl, stj_path
     call _esx_funlink
+    ld a, 3
+    jr stj_err
+stj_fail_load_io:
+    call stj_close_file
     ld a, 3
     jr stj_err
 stj_fail_data_close:
@@ -605,8 +557,15 @@ stj_xfs_load:
     ld bc, 60
     ldir
     ld hl, (STJ_HDR + 8)
+    ld a, (stj_note_words)
+    ld e, a
+    ld d, 0
+    or a
+    sbc hl, de                  ; drop trailing torn note before continuing
     add hl, hl
     ld (stj_left), hl
+    xor a
+    ld (stj_odd), a
     call stj_xfs_settle_pending
     ld hl, stj_path
     ld (stj_src_path), hl
@@ -717,6 +676,11 @@ stj_xfs_save_fd:
     jr stj_xfs_save_target
 stj_xfs_save_fd_tmp:
     ld hl, stj_tmp
+    ld a, (stj_path + stj_dir_len)
+    cp 'C'
+    jr nz, stj_xfs_source
+    ld hl, stj_cpu_tmp
+stj_xfs_source:
     ld (stj_src_path), hl
 stj_xfs_save_target:
     ld hl, stj_mkdir
@@ -775,8 +739,13 @@ stj_xfs_save_opened:
     ld (stj_dst_path), hl
     ld hl, STJ2_HDR_SIZE
     ld (stj_write_base), hl
+    xor a
+    ld (stj_odd), a
 stj_xfs_save_loop:
+    ld a, (stj_odd)
+    ld c, a
     ld a, STJ_CHUNK_SIZE
+    sub c
     ld (stj_take), a
     call stj_xfs_read_chunk
     jr z, stj_xfs_save_got
@@ -797,35 +766,32 @@ stj_xfs_save_loop:
 stj_xfs_save_got:
     ld a, (stj_chunk_n)
     or a
-    jr z, stj_xfs_save_patch
-    bit 0, a
-    jr z, stj_xfs_save_even
-    dec a                       ; torn record at EOF: drop it
-    ld (stj_chunk_n), a
-    ld hl, stj_flags
-    set 6, (hl)
-stj_xfs_save_even:
+    jr z, stj_xfs_save_eof
+    call stj_xfs_advance_pos
+    jp c, stj_xfs_save_fail     ; 64 KiB source: the 16-bit position wrapped
+    ld hl, stj_odd
     ld a, (stj_chunk_n)
+    add a, (hl)
+    ld c, a
+    and 1
+    ld (hl), a
+    res 0, c
+    call stj_xfs_save_put_c
+    jp nz, stj_xfs_save_fail
+    ld a, (stj_odd)
+    or a
+    jr z, stj_xfs_save_loop
+    ld hl, STJ_CHUNK
+    add hl, bc
+    ld a, (hl)
+    ld (STJ_CHUNK), a
+    jr stj_xfs_save_loop
+stj_xfs_save_eof:
+    ld a, (stj_odd)
     or a
     jr z, stj_xfs_save_patch
-    ld c, a
-    ld b, 0
-    ld hl, (stj_left)
-    add hl, bc
-    ld (stj_left), hl
-    push bc
-    ld de, STJ_CHUNK
-    ld hl, (stj_jcrc)
-    call stj_crc
-    ld (stj_jcrc), hl
-    pop bc
-    call stj_xfs_write_chunk
-    jp nz, stj_xfs_save_fail
-    call stj_xfs_advance_pos
-    jr c, stj_xfs_save_fail     ; 64 KiB source: the 16-bit position wrapped
-    ld a, (stj_chunk_n)
-    cp STJ_CHUNK_SIZE
-    jr z, stj_xfs_save_loop
+    ld hl, stj_flags
+    set 6, (hl)                 ; torn record at true EOF: drop it
 stj_xfs_save_patch:
     ld hl, (stj_left)
     srl h
@@ -907,6 +873,9 @@ stj_xfs_ok:
 
 ; Create an empty destination, closing it before another path is opened.
 stj_xfs_create_dst:
+    ld hl, stj_mkdir
+    call stj_xfs_stage_path
+    call _esx_mkdir
     ld hl, (stj_dst_path)
     call stj_xfs_stage_path
     call _esx_fcreate
@@ -930,14 +899,15 @@ stj_xfs_take_store:
     ld (stj_take), a
     ret
 
-; Read up to stj_take bytes from src_path at read_base + pos.
+; Read up to stj_take bytes from src_path at read_base + pos across short
+; reads on the same open handle until full or true 0-byte EOF.
 stj_xfs_read_chunk:
     ld hl, (stj_src_path)
     call stj_xfs_stage_path
     call _esx_fopen
     ld a, (_esx_handle)
     or a
-    jr z, stj_xfs_io_bad
+    jp z, stj_xfs_io_bad
     ld hl, (stj_pos)
     ld de, (stj_read_base)
     add hl, de
@@ -945,13 +915,38 @@ stj_xfs_read_chunk:
     ld a, l
     dec a
     or h
-    jr nz, stj_xfs_io_bad_close
+    jp nz, stj_xfs_io_bad_close
     ld a, (stj_take)
     ld c, a
     ld b, 0
-    call stj_io_read_any
+    ld a, (stj_odd)
+    ld e, a
+    ld d, 0
+    ld hl, STJ_CHUNK
+    add hl, de
+stj_xrc_lp:
+    push hl
+    push bc
+    call stj_io_read_any_hl
+    pop bc
+    pop hl
     jr c, stj_xfs_io_bad_close
-    ld a, (_esx_result)
+    ld de, (_esx_result)
+    ld a, d
+    or e
+    jr z, stj_xrc_done
+    ld a, d
+    or a
+    jr nz, stj_xfs_io_bad_close
+    ld a, c
+    sub e
+    jr c, stj_xfs_io_bad_close
+    add hl, de
+    ld c, a
+    jr nz, stj_xrc_lp
+stj_xrc_done:
+    ld a, (stj_take)
+    sub c
     ld (stj_chunk_n), a
     jp stj_xfs_close
 
@@ -1006,6 +1001,34 @@ stj_xfs_close:
     or a
     ret
 
+; Write C even bytes from STJ_CHUNK at stj_write_base + stj_left, updating
+; stj_jcrc and stj_left while preserving stj_pos. Z on success.
+stj_xfs_save_put_c:
+    ld b, 0
+    ld a, c
+    or a
+    ret z
+    ld (stj_chunk_n), a
+    push bc
+    ld de, STJ_CHUNK
+    ld hl, (stj_jcrc)
+    call stj_crc
+    ld (stj_jcrc), hl
+    ld hl, (stj_pos)
+    push hl
+    ld hl, (stj_left)
+    ld (stj_pos), hl
+    call stj_xfs_write_chunk
+    pop hl
+    ld (stj_pos), hl
+    pop bc
+    ret nz
+    ld hl, (stj_left)
+    add hl, bc
+    ld (stj_left), hl
+    xor a
+    ret
+
 ENDIF
 
 IFNDEF NETCHESSZX_SPECTRANEXT
@@ -1038,15 +1061,6 @@ stj_eof_lost:
     ld (_spectrum_journal_fd), a
     ret
 
-stj_close_tmp:
-    ld a, (stj_tmp_fd)
-    or a
-    ret z
-    ld (_esx_handle), a
-    xor a
-    ld (stj_tmp_fd), a
-    jp _esx_fclose
-
 ; Copy HL bytes stj_fd -> stj_tmp_fd after full validation. Z on success.
 stj_copy_hl:
     ld (stj_left), hl
@@ -1066,7 +1080,7 @@ stj_write_tmp_c:
     ld a, (stj_tmp_fd)
     ld (_esx_handle), a
     ld hl, STJ_CHUNK
-    jp stj_io_write
+    jr stj_io_write
 ENDIF
 
 ; HL = (stj_left) > 0. Clamps to STJ_CHUNK_SIZE, records stj_chunk_n, updates
@@ -1092,30 +1106,57 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ld (_esx_handle), a
 ENDIF
     ld hl, STJ_CHUNK
-    jp stj_io_read
+    jr stj_io_read
 
 stj_io_write:
     push bc
     ld (_esx_buf), hl
     ld (_esx_count), bc
     call _esx_fwrite
-    jr stj_io_check
-
-stj_io_read:
-    push bc
-    ld (_esx_buf), hl
-    ld (_esx_count), bc
-    call _esx_fread
-stj_io_check:
     pop bc
     ld hl, (_esx_result)
     or a
     sbc hl, bc
     ret
 
-; Reads into STJ_CHUNK; BC = byte count.
+; Read exactly BC bytes (BC < 256) into HL across short reads, preserving BC.
+; Z on success.
+ASSERT STJ_HDR_SIZE < 256 && STJ_INFO_SIZE < 256 && STJ_CHUNK_SIZE < 256
+stj_io_read:
+    push bc
+stj_io_read_lp:
+    ld a, c
+    or a
+    jr z, stj_io_read_ok
+    push hl
+    push bc
+    ld (_esx_buf), hl
+    ld (_esx_count), bc
+    call _esx_fread
+    pop bc
+    pop hl
+    jr c, stj_io_read_err
+    ld de, (_esx_result)
+    ld a, d
+    or e
+    jr z, stj_io_read_err
+    add hl, de
+    ld a, c
+    sub e
+    ld c, a
+    jr stj_io_read_lp
+stj_io_read_ok:
+    pop bc
+    ret
+stj_io_read_err:
+    pop bc
+    or 1
+    ret
+
+; Reads into STJ_CHUNK (or HL for stj_io_read_any_hl); BC = byte count.
 stj_io_read_any:
     ld hl, STJ_CHUNK
+stj_io_read_any_hl:
     ld (_esx_buf), hl
     ld (_esx_count), bc
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1265,17 +1306,17 @@ stj_header_crc:
     ld c, a
     jp stj_crc
 
+IFNDEF NETCHESSZX_SPECTRANEXT
 ; Validate the complete file at its current position. Z on success.
 stj_file_check:
     call stj_read_header
     ret nz
     ld hl, (STJ_HDR + 8)
     add hl, hl
-    jr nc, stj_file_body
+    jp nc, stj_body_check
     or 1
     ret
-stj_file_body:
-    jp stj_body_check
+ENDIF
 
 ; Reads bytes 0..75 and, for STJ2, INFO into _spectrum_stj_info_load's 32
 ; data bytes (only its byte 32 marks it staged, set by LOAD after the whole
@@ -1315,19 +1356,49 @@ stj_body_check:
     ld (stj_left), hl
     ld hl, 0xffff
     ld (stj_jcrc), hl
+    inc hl                      ; HL = 0
+    ld (stj_note_words), hl     ; clears stj_note_words and stj_note_left
 stj_bc_loop:
     ld hl, (stj_left)
     ld a, h
     or l
-    jr z, stj_bc_eof
+    jp z, stj_bc_eof
     call stj_read_next_chunk
     ret nz                      ; short read: smaller than record_count
-    ld hl, STJ_CHUNK + 1        ; high byte of each little-endian record
+    ld hl, STJ_CHUNK            ; little-endian records: lo then hi
     ld a, c
     srl a
     ld b, a
 stj_bc_record:
-    ld a, (hl)
+    ld e, (hl)                  ; E = lo
+    inc hl
+    ld a, (hl)                  ; A = hi
+    inc hl
+    ld d, a                     ; keep hi in D across note-state check
+    ld a, (stj_note_left)
+    or a
+    ld a, d                     ; restore hi in A (LD preserves Z)
+    jr z, stj_bc_normal
+    ; Inside an open STJ2 note: consume valid text words; reject non-text.
+    sub 0xa0
+    cp 0x5f
+    jr nc, stj_bc_bad_record
+    ld a, e
+    sub 0x20
+    cp 0x5f
+    jr nc, stj_bc_bad_record
+    ex de, hl
+    ld hl, stj_note_words
+    inc (hl)
+    inc hl
+    dec (hl)
+    jr nz, stj_bc_note_keep
+    dec hl
+    ld (hl), 0
+stj_bc_note_keep:
+    ex de, hl
+    jr stj_bc_record_next
+stj_bc_normal:
     bit 7, a
     jr nz, stj_bc_control
     and 0x70                    ; v1 promotion is 0..4
@@ -1336,25 +1407,44 @@ stj_bc_record:
     jr stj_bc_record_next
 stj_bc_control:
     cp 0x80                    ; 0x80xx must be exactly UNDO_ONE
-    jr nz, stj_bc_record_next   ; note text/start, reserved: carried
-    dec hl
-    ld a, (hl)
-    inc hl
+    jr nz, stj_bc_ctrl_other
+    ld a, e
     or a
     jr nz, stj_bc_bad_record
+    jr stj_bc_record_next
+stj_bc_ctrl_other:
+    cp 0x81
+    jr nz, stj_bc_record_next   ; note text/reserved: carried
+    ld a, (stj_info_n)
+    or a
+    jr z, stj_bc_record_next    ; STJ1: carry without note state
+    ld a, e
+    cp 33                       ; NETCHESSZX_JOURNAL_NOTE_MAX + 1
+    jr nc, stj_bc_bad_record
+    inc a
+    srl a                       ; ceil(len / 2) text words
+    jr z, stj_bc_record_next    ; 0-length note clears in 1 word
+    ld d, a
+    ld e, 1
+    ld (stj_note_words), de     ; stj_note_words = 1, stj_note_left = A
 stj_bc_record_next:
-    inc hl
-    inc hl
     djnz stj_bc_record
     ld de, STJ_CHUNK
     ld hl, (stj_jcrc)
     call stj_crc
     ld (stj_jcrc), hl
-    jr stj_bc_loop
+    jp stj_bc_loop
 stj_bc_bad_record:
     or 1
     ret
 stj_bc_eof:
+    ld a, (stj_note_left)
+    or a
+    jr z, stj_bc_eof_read
+    ld a, (STJ_HDR + 5)
+    bit 0, a                    ; HISTORY_COMPLETE forbids open trailing note
+    jr nz, stj_bc_bad_record
+stj_bc_eof_read:
 IFNDEF NETCHESSZX_SPECTRANEXT
     ld a, (stj_fd)
     ld (_esx_handle), a
@@ -1371,7 +1461,9 @@ ENDIF
     sbc hl, de
     ret
 
-; A = 0 load (8.3 name as given), 1 save (a two-digit slot gets the FAT stamp).
+; A = 0 load (8.3 name as given), 1 save (a two-digit slot gets the FAT
+; stamp YMDHmm, the six characters RECOVERY's CAPTURE leaves after the
+; snapshot in the caller's buffer).
 stj_build_path:
     ld (stj_chunk_n), a
     ld hl, stj_dir
@@ -1381,11 +1473,13 @@ stj_build_path:
     ld hl, (stj_ctx)
     ld a, (hl)
     or a
-    jr z, stj_path_bad
+    jp z, stj_path_bad
     ld a, (stj_chunk_n)
     or a
     jr z, stj_cp8
     ld a, (hl)
+    cp 'C'                      ; C1..C9, CA: the ten CPU slots
+    jr z, stj_slot_length       ; only FILEUI writes two-character names
     sub '0'
     cp 10
     jr nc, stj_cp8
@@ -1395,6 +1489,7 @@ stj_build_path:
     sub '0'
     cp 10
     jr nc, stj_cp8
+stj_slot_length:
     inc hl
     inc hl
     ld a, (hl)
@@ -1409,7 +1504,22 @@ stj_build_path:
     ld a, (hl)
     ld (de), a
     inc de
-    call stj_write_stamp
+    ld hl, (CTX_BUF)
+    ld bc, 60
+    add hl, bc
+    ld c, 6
+    ldir
+    ld a, (stj_path + stj_dir_len)
+    cp 'C'
+    jr nz, stj_suf
+    ; Reject an empty or incomplete history before staging an overwrite.
+    ld a, (_spectrum_journal_fd)
+    and 0x40
+    ret nz
+    ld a, (_spectrum_journal_pend)
+    or a
+    ret nz
+    ld (_spectrum_stj_info + 20), a  ; no network link
     jr stj_suf
 stj_cp8:
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1463,6 +1573,9 @@ stj_cpext_c:
 stj_cpext_end:
     ld (de), a                  ; A = 0: Z flag reports success
     ret
+stj_path_bad:
+    or 1
+    ret
 stj_suf:
     ld hl, stj_ext
 stj_cpsuf:
@@ -1473,9 +1586,6 @@ stj_cpsuf:
     or a
     jr nz, stj_cpsuf
     xor a
-    ret
-stj_path_bad:
-    or 1
     ret
 
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -1589,188 +1699,10 @@ stj_name_bad:
     defb 0x22, 0x2a, 0x2b, 0x2c, 0x2e, 0x2f, 0x3a, 0x3b, 0x3c, 0x3d
     defb 0x3e, 0x3f, 0x5b, 0x5c, 0x5d, 0x7c, 0x7f
 
-; DE = dest for the 6-char FAT stamp YMDHmm (base 32 + decimal minute).
-; Same rules as saveload_write_stamp(): runtime date moved by the day delta,
-; year 2020..2051, otherwise 000000.
-stj_t EQU stj_n                 ; year, month, day, hour, minute (5 bytes)
-stj_write_stamp:
-    push de
-    ld iy, 0x5c3a
-    call _spectrum_net_runtime_fat_day_delta
-    push hl
-    call _spectrum_net_runtime_fat_date
-    ld a, h
-    srl a
-    ld b, a                     ; year since 1980
-    ld a, l
-    rlca
-    rlca
-    rlca
-    and 7
-    bit 0, h
-    jr z, stj_ex_m
-    or 8
-stj_ex_m:
-    ld c, a                     ; month
-    ld a, l
-    and 31
-    ld e, a                     ; day
-    pop hl
-    call stj_adjust_date
-    ld l, b
-    ld h, c
-    ld (stj_t), hl
-    ld a, e
-    ld (stj_t + 2), a
-    call _spectrum_net_runtime_fat_time
-    ld a, h
-    rrca
-    rrca
-    rrca
-    and 31
-    ld (stj_t + 3), a
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld a, h
-    and 63
-    ld (stj_t + 4), a
-    ld hl, stj_t
-    ld de, stj_limits
-    ld b, 5
-stj_chk:
-    ld a, (de)
-    inc de
-    ld c, a
-    ld a, (hl)
-    cp c
-    jr c, stj_stamp0
-    ex de, hl
-    cp (hl)
-    ex de, hl
-    jr nc, stj_stamp0
-    inc de
-    inc hl
-    djnz stj_chk
-    ld hl, stj_t
-    ld a, (hl)
-    sub 40
-    ld (hl), a
-    jr stj_stamp_out
-stj_stamp0:
-    ld hl, stj_t
-    ld b, 5
-stj_zero:
-    ld (hl), 0
-    inc hl
-    djnz stj_zero
-stj_stamp_out:
-    pop de
-    ld hl, stj_t
-    ld b, 4
-stj_b32:
-    ld a, (hl)
-    inc hl
-    cp 10
-    jr c, stj_b32d
-    add a, 'A' - 10 - '0'
-stj_b32d:
-    add a, '0'
-    ld (de), a
-    inc de
-    djnz stj_b32
-    ld a, (hl)
-    ld b, '0' - 1
-stj_tens:
-    inc b
-    sub 10
-    jr nc, stj_tens
-    add a, '0' + 10
-    ex de, hl
-    ld (hl), b
-    inc hl
-    ld (hl), a
-    inc hl
-    ex de, hl                   ; DE = past the stamp
-    ret
-
-; B=year, C=month, E=day, HL=signed day delta.
-stj_adjust_date:
-    ld a, h
-    or l
-    ret z
-    bit 7, h
-    jr nz, stj_adj_neg
-stj_adj_pos:
-    ld a, h
-    or l
-    ret z
-    inc e
-    ld a, c
-    call stj_month_days
-    cp e
-    jr nc, stj_adj_pos1
-    ld e, 1
-    inc c
-    ld a, c
-    cp 13
-    jr c, stj_adj_pos1
-    ld c, 1
-    inc b
-stj_adj_pos1:
-    dec hl
-    jr stj_adj_pos
-
-stj_adj_neg:
-    ld a, l
-    cpl
-    ld l, a
-    ld a, h
-    cpl
-    ld h, a
-    inc hl
-stj_adj_neg_lp:
-    ld a, h
-    or l
-    ret z
-    dec e
-    jr nz, stj_adj_neg1
-    dec c
-    jr nz, stj_adj_neg_md
-    ld c, 12
-    dec b
-stj_adj_neg_md:
-    ld a, c
-    call stj_month_days
-    ld e, a
-stj_adj_neg1:
-    dec hl
-    jr stj_adj_neg_lp
-
-; A=month, B=year. Returns A=days in month. Preserves B,C,E,HL.
-stj_month_days:
-    cp 2
-    jr nz, stj_md_n2
-    ld a, b
-    and 3
-    ld a, 28
-    ret nz
-    inc a
-    ret
-stj_md_n2:
-    cp 8
-    jr c, stj_md_lo
-    inc a
-stj_md_lo:
-    and 1
-    add a, 30
-    ret
-
 stj_magic:                      ; the STJ2 header SAVE writes
     defm "STJ2"
     defb 2, 0, STJ2_HDR_SIZE, 0
-stj_limits:                     ; [lo, hi) for year, month, day, hour, minute
-    defb 40, 72, 1, 13, 1, 32, 0, 24, 0, 60
+
 stj_ext:
     defm ".STJ"
     defb 0
@@ -1783,6 +1715,9 @@ stj_mkdir:
     defm "/CFG"
     defb 0
 stj_mkdir_end:
+stj_cpu_tmp:
+    defm "/CFG/SHATJRNL.CPU"
+    defb 0
 stj_tmp:
     defm "/CFG/SHATJRNL.TMP"
     defb 0
@@ -1806,6 +1741,9 @@ stj_dir_len EQU 12              ; "/SYS/CONFIG/", stj_tmp's prefix
 stj_dir:
 stj_tmp:
     defm "/SYS/CONFIG/SHATJRNL.TMP"
+    defb 0
+stj_cpu_tmp:
+    defm "/SYS/CONFIG/SHATJRNL.CPU"
     defb 0
 stj_new:
     defm "/SYS/CONFIG/SHATJRNL.NEW"
@@ -1849,4 +1787,10 @@ stj_left:
 stj_chunk_n:
     defb 0
 stj_info_n:                     ; INFO bytes of the header in hand (0/32)
+    defb 0
+stj_odd:
+    defb 0
+stj_note_words:                 ; adjacent pair cleared/loaded as 16-bit word
+    defb 0
+stj_note_left:
     defb 0

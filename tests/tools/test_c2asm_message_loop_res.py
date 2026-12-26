@@ -37,28 +37,35 @@ C. Last, seeded mutants of the ASM must each fail some case.
 from __future__ import annotations
 
 import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import helpers, instrument, marker_lines, seen
-from test_spectrum_asm_vectors import required_tool
-
-SOURCE = "src/spectrum/app/app.c"
-ENTRY = "game_message_loop"
-FACTS = "session_app_facts"
-REFERENCE = "message_loop_reference"
-# Production app.c defines outside c2asm_vectors.RESIDENT_FLAGS; the key
-# handler stays C so this vector depends only on its own ASM.
-APP_DEFINES = (
-    "-DNETCHESSZX_PORT=5000",
-    "-DNETCHESSZX_MQTT_HOST_TOKEN=broker.hivemq.com",
-    "-DNETCHESSZX_MQTT_PORT=1883",
-    "-DNETCHESSZX_MQTT_CODE_TOKEN=NC0000",
+from c2asm_calls import (
+    APP_DEFINES,
+    COVER_SIZE,
+    FACTS,
+    LOG_BYTES,
+    PAIR_START,
+    SCRAMBLE,
+    SOURCE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    deepest,
+    helpers,
+    instrument,
+    measure_ticks,
+    names_for,
+    offsets,
+    run_mutants,
+    step_case,
 )
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+
+ENTRY = "game_message_loop"
+REFERENCE = "message_loop_reference"
 
 # Variables the loop or its fact entries read or write, then the scripted
 # case parameters; one case record is this image, copied before each run.
@@ -71,18 +78,15 @@ VARIABLES = (
     ("_netchesszx_session_role", 1),
     ("_setup_restart_requested", 1),
     ("_net_uart_direct_idle_ticks", 1),
+    ("_mqtt_payload_count", 1),
 )
 QUEUE_SIZE = 64
 QUEUE_PAD = 8
 MUT_ENTRIES = 4
 PARAMS = (("queue", QUEUE_SIZE), ("mut", 3 * MUT_ENTRIES))
 IMAGE = VARIABLES + PARAMS
-OFFSET = {}
-_at = 0
-for _name, _size in IMAGE:
-    OFFSET[_name] = _at
-    _at += _size
-IMAGE_SIZE = _at
+OFFSET = offsets(IMAGE)
+IMAGE_SIZE = sum(size for _, size in IMAGE)
 VARS_SIZE = sum(size for _, size in VARIABLES)
 ST = OFFSET["_netchesszx_session_state"]
 TRANSPORT = OFFSET["_netchesszx_transport"]
@@ -91,9 +95,9 @@ READY = OFFSET["_netchesszx_host_color_ready"]
 COLOR = OFFSET["_netchesszx_local_color"]
 RESTART = OFFSET["_setup_restart_requested"]
 IDLE_TICKS = OFFSET["_net_uart_direct_idle_ticks"]
+MQTT_COUNT = OFFSET["_mqtt_payload_count"]
 BATCH_SIZE = 50
 LOG_SIZE = 6144
-COVER_SIZE = 1024
 MAX_CALLS = 120
 PAYLOAD_SIZE = 49
 
@@ -115,7 +119,7 @@ STUBS = (
     ("_spectrum_gui_restore_side_panels", V),
     ("_reset_board_moves_chat", V),
     ("_clear_disconnected_session_state", V),
-    ("_spectrum_gui_set_board_view", LOG_L + V),
+    ("_board_view_local", V),
     ("_spectrum_gui_set_connected", LOG_L + V),
     ("_status_show_endpoint", V),
     ("_spectrum_gui_notify_msg", "    call log_hl\n" + V),
@@ -255,17 +259,10 @@ def stubs() -> str:
 IMAGE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in IMAGE)
 
 
-def harness(cover: bool) -> str:
+# Parts the session loop vector also uses.
+def run_loops(log_size: int) -> str:
+    """Run both, then compare the logs and the stack at each call."""
     return f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
     ld hl,log_ref
     ld (log_ptr),hl
     xor a
@@ -282,12 +279,12 @@ next_case:
     or a
     jp nz,case_abi
     ld hl,(log_ref_end)
-    ld de,log_ref+{LOG_SIZE}
+    ld de,log_ref+{log_size}
     or a
     sbc hl,de
     jp nc,case_overflow
     ld hl,(log_asm_end)
-    ld de,log_asm+{LOG_SIZE}
+    ld de,log_asm+{log_size}
     or a
     sbc hl,de
     jp nc,case_overflow
@@ -333,14 +330,49 @@ depth_same:
     inc de
     djnz depth_loop
 depth_done:
-    ld hl,(case_ptr)
-    ld de,{IMAGE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+"""
+
+
+STUB_ARGS = """
+; Point the argument cursor at the stub first stack argument.
+args_at:
+    ld hl,4
+    add hl,sp
+    ld (argp),hl
+    ld (argbase),hl
+    ret
+
+; HL = next stack word.
+arg_word_hl:
+    push de
+    ld hl,(argp)
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (argp),hl
+    ex de,hl
+    pop de
+    ret
+
+arg_word:
+    call arg_word_hl
+    jp log_hl
+
+arg_byte:
+    ld hl,(argp)
+    ld a,(hl)
+    inc hl
+    ld (argp),hl
+    jp log_a
+"""
+
+
+def harness(cover: bool) -> str:
+    return f"""
+{PAIR_START}
+{run_loops(LOG_SIZE)}
+{step_case(IMAGE_SIZE)}
     jp nz,next_case
     jr finish
 case_deep:
@@ -407,27 +439,7 @@ entry_call:
     ld (end_ix),ix
     ld (end_iy),iy
     ld sp,(base_sp)
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld hl,vars
     ld b,{VARS_SIZE}
     call log_block
@@ -482,39 +494,7 @@ stub_enter_kept:
     pop de
     pop bc
     ret
-
-; Point the argument cursor at the stub first stack argument.
-args_at:
-    ld hl,4
-    add hl,sp
-    ld (argp),hl
-    ld (argbase),hl
-    ret
-
-; HL = next stack word.
-arg_word_hl:
-    push de
-    ld hl,(argp)
-    ld e,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (argp),hl
-    ex de,hl
-    pop de
-    ret
-
-arg_word:
-    call arg_word_hl
-    jp log_hl
-
-arg_byte:
-    ld hl,(argp)
-    ld a,(hl)
-    inc hl
-    ld (argp),hl
-    jp log_a
-
+{STUB_ARGS}
 ; The stub owns the first B argument bytes: overwrite them.
 clobber:
     ld hl,(argbase)
@@ -639,29 +619,7 @@ bump_sched_loop:
     djnz bump_sched_loop
     pop bc
     ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
+{LOG_BYTES}
 ; The variables, then the bytes of each registered buffer.
 log_vars:
     push hl
@@ -743,21 +701,7 @@ stub_queue:
     pop hl
     ld h,b
     ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{SCRAMBLE}
 test_result: DEFB 255
 mismatch: DEFB 0
 abi_bad: DEFB 0
@@ -823,6 +767,7 @@ def record(
     color: int = 0,
     restart: int = 0,
     ticks: int = 90,
+    mqtt_count: int = 0,
 ) -> bytes:
     data = bytearray(bg.byte() for _ in range(IMAGE_SIZE))
     for at, value in (
@@ -832,6 +777,7 @@ def record(
         (COLOR, color),
         (RESTART, restart),
         (IDLE_TICKS, ticks),
+        (MQTT_COUNT, mqtt_count),
     ):
         data[at] = value
     assert len(script) <= QUEUE_SIZE - QUEUE_PAD, len(script)
@@ -854,14 +800,16 @@ OPEN = [1, 1]
 
 
 def step(
-    kind=0, expire=1, key=1, restart=0, poll=0, event=0x40, retained=0x0D, tail=(1,)
+    kind=0, expire=1, key=1, restart=0, poll=0, event=0x40, retained=0x0D, tail=(1,),
+    skip_key=False,
 ) -> list[int]:
     out = [kind, expire] if kind else [0]
     if kind and not expire:
         return out
-    out += [key, restart]
-    if not key or restart:
-        return out
+    if not skip_key:
+        out += [key, restart]
+        if not key or restart:
+            return out
     out += [poll, event, retained]
     if poll == 2:
         return out
@@ -935,6 +883,30 @@ def base_specs():
     for key in (1, 2):
         out.append(
             (f"key {key} restart at entry", OPEN + step(key=key), {"restart": 1})
+        )
+    for mqtt_count in (1, 0x80):
+        out.append(
+            (
+                f"mqtt queued {mqtt_count} present",
+                OPEN
+                + step(skip_key=True, poll=1, event=0x11, retained=1, tail=(1,))
+                + step(skip_key=True, tail=(0,)),
+                {"mqtt_count": mqtt_count},
+            )
+        )
+        out.append(
+            (
+                f"mqtt queued {mqtt_count} idle stop",
+                OPEN + step(skip_key=True, tail=(0,)),
+                {"mqtt_count": mqtt_count},
+            )
+        )
+        out.append(
+            (
+                f"direct ignores mqtt_count {mqtt_count}",
+                OPEN + step(key=1, tail=(0,)),
+                {"transport": 0, "mqtt_count": mqtt_count},
+            )
         )
     for poll, idle in product((0, 2, 3, 0x80, 0xFF), (0, 1, 0x80, 0xFF)):
         script = OPEN + step(poll=poll, tail=(idle,))
@@ -1055,6 +1027,7 @@ FLIPS = (
     (COLOR, 1),
     (RESTART, 1),
     (IDLE_TICKS, 1),
+    (MQTT_COUNT, 1),
 )
 
 
@@ -1097,7 +1070,7 @@ MUTANTS = (
         r"(call\s+_session_fact_host_color_ready\s+)jr\s+z,app_ml_view_done",
         r"\1nop",
     ),
-    ("board view flag 2", r"(jr\s+z,app_ml_view\s+ld\s+l,)1", r"\g<1>2"),
+    ("board view always", r"jr\s+z,app_ml_view_done", ""),
     (
         "connected code swapped",
         r"(dec\s+a\s+ld\s+l,)1(\s+jr\s+z,app_ml_link)",
@@ -1134,6 +1107,16 @@ MUTANTS = (
         "decision kind kept",
         r"(inc\s+hl\s+inc\s+hl\s+inc\s+hl\s+)ld\s+\(hl\),a(\s+app_ml_key:)",
         r"\1nop\2",
+    ),
+    (
+        "queued mqtt payload polls key",
+        r"(app_ml_key:\s+call\s+_session_fact_transport\s+dec\s+a\s+jr\s+nz,app_ml_read_key\s+)ld\s+a,\(_mqtt_payload_count\)\s+or\s+a\s+jr\s+nz,app_ml_poll\s+",
+        r"\1",
+    ),
+    (
+        "direct skips key on stale mqtt count",
+        r"(app_ml_key:\s+call\s+_session_fact_transport\s+dec\s+a\s+)jr\s+nz,app_ml_read_key",
+        r"\1nop",
     ),
     ("retry count kept", r"(inc\s+hl\s+xor\s+a\s+)ld\s+\(hl\),a(\s+ret)", r"\1nop\2"),
     ("chat-sent ping kept", r"(cp\s+2\s+)jr\s+nz,(app_ml_restart)", r"\1jr\t\2"),
@@ -1198,7 +1181,8 @@ def first_difference(a: bytes, b: bytes) -> int:
     return min(len(a), len(b))
 
 
-def run_cases(label: str, vector: Vector, inputs, depth=None, cover=None) -> None:
+def run_cases(label: str, vector: Vector, inputs) -> list:
+    rams = []
     for start in range(0, len(inputs), BATCH_SIZE):
         batch = inputs[start : start + BATCH_SIZE]
 
@@ -1234,12 +1218,8 @@ def run_cases(label: str, vector: Vector, inputs, depth=None, cover=None) -> Non
                 )
             )
         assert index == len(batch), (label, start, index)
-        if depth is not None:
-            for i, value in enumerate(ram.data("depth_kind", 2)):
-                depth[i] = max(depth[i], value)
-        if cover is not None:
-            for i, value in enumerate(ram.data("cover", COVER_SIZE)):
-                cover[i] |= value
+        rams.append(ram)
+    return rams
 
 
 def vector_text(cover: bool, loop: str, facts: str, reference: str) -> str:
@@ -1254,10 +1234,6 @@ def vector_text(cover: bool, loop: str, facts: str, reference: str) -> str:
         + "reference_end:\n"
         + helpers()
     )
-
-
-def names_for(defines: tuple[str, ...]) -> list[str]:
-    return [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
 
 
 # One idle pass: no pending kind, a plain key, poll status 0 and the idle
@@ -1298,7 +1274,7 @@ _session_idle_step:
     ret
 _reset_board_moves_chat:
 _clear_disconnected_session_state:
-_spectrum_gui_set_board_view:
+_board_view_local:
 _spectrum_gui_set_connected:
 _status_show_endpoint:
 _spectrum_gui_notify_msg:
@@ -1337,40 +1313,10 @@ STUB_BODY_T = 7 + 7 + 7 + 10 + 11 + 7
 def run_ticks(vector: Vector, entry: str, passes: int) -> int:
     image = bytearray(vector.original)
     image[vector.address("t_passes") - 0x8000] = passes
-    binary = vector.binary.with_name("ticks.bin")
-    binary.write_bytes(image)
-    ram = binary.with_suffix(".ram")
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address(entry):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "1000000",
-            "-output",
-            str(ram),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
-    memory = ram.read_bytes()
+    ticks, memory = measure_ticks(vector, image, entry)
     assert memory[vector.address("trapped")] == 0, (entry, passes)
     assert memory[vector.address("t_passes")] == 0, (entry, passes)
-    return int(match.group(1))
+    return ticks
 
 
 def idle_pass_ticks(vector: Vector, entry: str) -> int:
@@ -1382,8 +1328,7 @@ def run_target(label, defines, loop, facts, reference, base, tmp: Path):
     vector = Vector(tmp, "loop", vector_text(False, loop, facts, reference), names)
     assert len(vector.original) < 0x6000, "vector too close to the stack"
     cases = base + flip_cases(vector)
-    depth = bytearray(2)
-    run_cases(label, vector, cases, depth=depth)
+    depth = deepest(run_cases(label, vector, cases), "depth_kind", 2)
     loop_size = vector.address("loop_native_end") - vector.address(f"_{ENTRY}")
     facts_size = vector.address("facts_end") - vector.address(f"_{FACTS}")
     reference_size = vector.address("reference_end") - vector.address(f"_{REFERENCE}")
@@ -1393,20 +1338,9 @@ def run_target(label, defines, loop, facts, reference, base, tmp: Path):
     cover_vector = Vector(
         tmp, "loop_cover", vector_text(True, loop_cover, facts, reference_cover), names
     )
-    hit = bytearray(COVER_SIZE)
-    run_cases(label + " cover", cover_vector, base, cover=hit)
-    missed_loop = [i for i in loop_live if not seen(hit, i)]
-    missed_reference = [i for i in reference_live if not seen(hit, i)]
-    assert not missed_loop, (
-        label,
-        "ASM markers missed",
-        marker_lines(loop_cover, missed_loop),
-    )
-    assert not missed_reference, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_reference),
-    )
+    hit = cover_hits(run_cases(label + " cover", cover_vector, base))
+    check_covered(label, "ASM", hit, loop_cover, loop_live)
+    check_covered(label, "C", hit, reference_cover, reference_live)
 
     timer = Vector(
         tmp,
@@ -1455,15 +1389,7 @@ def main() -> int:
     # app.c takes minutes per compile: build the four variants together.
     with tempfile.TemporaryDirectory(prefix="c2asm_message_loop_") as name:
         root = Path(name)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, root, 4)
         runs = {}
         for index, (label, defines) in enumerate(targets):
             work = root / f"run{index}"
@@ -1489,12 +1415,7 @@ def main() -> int:
                         index,
                     )
                 )
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            outcomes = list(pool.map(run_mutant, mutant_jobs))
-    survivors = [
-        (label, description) for label, description, caught in outcomes if not caught
-    ]
-    assert not survivors, ("mutants survived", survivors)
+        run_mutants(run_mutant, mutant_jobs)
     counts = sorted({len(cases) for cases, _ in runs.values()})
     timing = ", ".join(f"{c}/{a} {label}" for label, (_, (c, a)) in runs.items())
     print(

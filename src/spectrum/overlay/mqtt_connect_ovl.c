@@ -8,6 +8,10 @@
 #include "spectrum/config/session.h"
 #include "spectrum/platform/input.h"
 
+#if !defined(NETCHESSZX_NEXT) && !defined(NETCHESSZX_HOST_TEST)
+#define MQTT_PUBLISH_BUILDER
+#endif
+
 #define MQTT_KEY_CANCEL 0x8au
 
 static const char mqtt_meta_suffix[] = "meta";
@@ -101,6 +105,9 @@ static const char *mqtt_broker_host_ovl(void)
 #include "spxn.h"
 /* The resident builds spxn.c with SPXN_OMIT_STATUS: this is the only caller. */
 #include "spxn_status.c"
+extern uint8_t mqtt_stream_len;
+extern uint16_t mqtt_discard_remaining;
+#include "spectrum/transport/mqtt_stream_mode.inc"
 #endif
 
 #define WAIT_LONG 2000u
@@ -142,24 +149,39 @@ static void mqtt_topic_ovl(char *out, const char *suffix)
     (void)spectrum_append_text(p, suffix);
 }
 
-static uint8_t mqtt_subscribe_suffix_ovl(const char *suffix) NETCHESSZX_FASTCALL
+static uint8_t mqtt_subscribe_or_unsub_suffix_ovl(const char *suffix,
+                                                  uint8_t unsubscribe)
 {
     char topic[SPECTRUM_MQTT_TOPIC_MAX + 1u];
-    uint16_t id;
     uint8_t len;
+    uint16_t id;
 
     mqtt_topic_ovl(topic, suffix);
     id = mqtt_alloc_id_ovl();
     len = spectrum_mqtt_subscribe(mqtt_packet_ovl,
                                   SPECTRUM_MQTT_PACKET_MAX, id, topic);
-    if (len == 0u || !mqtt_send_raw_packet(mqtt_packet_ovl, len) ||
-        !mqtt_wait_packet_ovl(SPECTRUM_MQTT_SUBACK)) {
+    if (len == 0u) {
         return 0u;
     }
-    return (uint8_t)(mqtt_packet_ovl[1u] == 3u &&
+    if (unsubscribe) {
+        mqtt_packet_ovl[0u] = 0xa2u;
+        --mqtt_packet_ovl[1u];
+        --len;
+    }
+    if (!mqtt_send_raw_packet(mqtt_packet_ovl, len) ||
+        !mqtt_wait_packet_ovl(unsubscribe ? SPECTRUM_MQTT_UNSUBACK
+                                          : SPECTRUM_MQTT_SUBACK)) {
+        return 0u;
+    }
+    return (uint8_t)(mqtt_packet_ovl[1u] == (unsubscribe ? 2u : 3u) &&
                      mqtt_packet_ovl[2u] == (uint8_t)(id >> 8) &&
                      mqtt_packet_ovl[3u] == (uint8_t)id &&
-                     mqtt_packet_ovl[4u] <= 2u);
+                     (unsubscribe || mqtt_packet_ovl[4u] <= 2u));
+}
+
+static uint8_t mqtt_subscribe_suffix_ovl(const char *suffix) NETCHESSZX_FASTCALL
+{
+    return mqtt_subscribe_or_unsub_suffix_ovl(suffix, 0u);
 }
 
 /* Callee, as the session actions call it. */
@@ -179,13 +201,24 @@ static uint8_t mqtt_connect_transport_publish_ovl(const char *suffix,
 
 static uint8_t mqtt_subscribe_all_ovl(void)
 {
-    return mqtt_subscribe_suffix_ovl(spectrum_net_mqtt_in_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_in_ack_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_peer_presence_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_presence_suffix());
+    if ((mqtt_stream_active & 2u) != 0u &&
+        (!mqtt_subscribe_or_unsub_suffix_ovl(
+             spectrum_net_mqtt_side_suffix(0u), 1u) ||
+         !mqtt_subscribe_or_unsub_suffix_ovl(
+             spectrum_net_mqtt_out_ack_suffix(), 1u))) {
+        return 0u;
+    }
+    if (!mqtt_subscribe_suffix_ovl(spectrum_net_mqtt_in_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_in_ack_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_peer_presence_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_presence_suffix())) {
+        return 0u;
+    }
+    mqtt_stream_active |= 2u;
+    return 1u;
 }
 
 uint8_t net_preflight_ovl(void)
@@ -193,13 +226,32 @@ uint8_t net_preflight_ovl(void)
     struct spxn_status status;
     char *p = last_ip;
     uint8_t i;
+    uint8_t tries;
 
     last_ip[0] = '\0';
     spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_OK] = 0u;
     spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_RETRY] =
         SPECTRUM_OVL_PREFLIGHT_RETRY_DEFAULT;
-    if (spxn_status(&status) != SPXN_OK) {
-        return 1u;
+    /* The cartridge answers at once, so a cold start gives its WiFi the
+       ESP's wait for an address: 8 queries, 1 s apart. Without one the
+       start stays offline. A warm return asks once, as before. */
+    for (tries = spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_QUIET]
+             ? 1u : 8u; ; ) {
+        if (spxn_status(&status) != SPXN_OK) {
+            return 1u;
+        }
+        if (status.ip4host[0] | status.ip4host[1] |
+            status.ip4host[2] | status.ip4host[3]) {
+            break;
+        }
+        if (--tries == 0u) {
+            spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_RETRY] =
+                SPECTRUM_OVL_PREFLIGHT_RETRY_AGAIN;
+            return 1u;
+        }
+        for (i = 50u; i != 0u; --i) {
+            spectrum_frame_wait();
+        }
     }
     for (i = 0u; i < 4u; ++i) {
         p = spectrum_append_u16(p, status.ip4host[i]);
@@ -208,12 +260,6 @@ uint8_t net_preflight_ovl(void)
         }
     }
     *p = '\0';
-    if (status.ip4host[0] == 0u && status.ip4host[1] == 0u &&
-        status.ip4host[2] == 0u && status.ip4host[3] == 0u) {
-        spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_RETRY] =
-            SPECTRUM_OVL_PREFLIGHT_RETRY_AGAIN;
-        return 1u;
-    }
     spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_OK] = 1u;
     return 1u;
 }
@@ -225,7 +271,9 @@ static uint8_t mqtt_connect_transport_start_ovl(void)
 
     mqtt_next_id = 1u;
     spxn_close();
-    if (spxn_resolve(mqtt_broker_host_ovl(), ip4be) != SPXN_OK ||
+    /* Stage ?D/?E overlay rodata out of Page B before ROM_GETHOSTBYNAME. */
+    (void)spectrum_append_text((char *)mqtt_packet_ovl, mqtt_broker_host_ovl());
+    if (spxn_resolve((const char *)mqtt_packet_ovl, ip4be) != SPXN_OK ||
         spxn_connect(ip4be, netchesszx_mqtt_port) != SPXN_OK ||
         !mqtt_enter_stream_mode()) {
         mqtt_abort_stream_mode();
@@ -562,8 +610,12 @@ mca_copyz:
     inc de
     jr mca_copyz
 
-; HL = topic suffix. L = 1 on a SUBACK that grants the new packet id.
+; HL = topic suffix. L = 1 on SUBACK (mca_subscribe) or UNSUBACK (mca_sub_go
+; with BC = 0x010b) matching the new packet id.
 mca_subscribe:
+    ld bc,0x0009                        ; B = 0 (SUB), C = 9 (SUBACK)
+mca_sub_go:
+    push bc
     call mca_topic_id
     push hl
     ld de,MQTT_ASM_PKT+MQTT_ASM_TOPIC_OFS
@@ -579,15 +631,33 @@ mca_subscribe:
     pop af
     pop af
     inc sp
-    ld c,9
+    pop de                              ; DE = packet id
+    pop bc                              ; B = 0 (SUB) or 1 (UNSUB), C = 9/11
+    ld a,l
+    or a
+    ret z
+    inc b
+    dec b
+    jr z,mca_sub_send
+    ld hl,MQTT_ASM_PKT
+    ld (hl),0xa2                        ; 0x82 -> 0xA2 (UNSUBSCRIBE)
+    inc hl
+    dec (hl)                            ; drop trailing QoS byte
+    dec a
+    ld l,a
+mca_sub_send:
+    push bc
+    push de
     call mca_send_wait
     pop de
+    pop bc
     inc l
     dec l
     ret z
     ld hl,MQTT_ASM_PKT+1
-    ld a,(hl)
-    cp 3
+    ld a,3
+    sub b                               ; 3 (SUBACK) or 2 (UNSUBACK)
+    cp (hl)
     jr nz,mca_zero
     inc hl
     ld a,(hl)
@@ -597,11 +667,15 @@ mca_subscribe:
     ld a,(hl)
     cp e
     jr nz,mca_zero
+    dec b
+    jr z,mca_sub_ok
     inc hl
     ld a,(hl)
     cp 3
+    jr nc,mca_zero
+mca_sub_ok:
     ld l,1
-    ret c
+    ret
 mca_zero:
     ld l,0
     ret
@@ -659,8 +733,18 @@ mca_send_len:
     ret
 
 ; Own presence too: its retained snapshot reveals a seat already held by
-; another client (MQTT_SEAT_TAKEN).
+; another client (MQTT_SEAT_TAKEN). On a side switch, unsubscribe the old IN
+; topics (now OUT and OUT_ACK) so the broker does not echo local traffic back.
 _mqtt_connect_transport_subscribe_side_ovl:
+    ld a,(_mqtt_stream_active)
+    bit 1,a
+    jr z,mca_sub_side_new
+    ld l,0
+    call _spectrum_net_mqtt_side_suffix
+    call mca_unsub_or_quit
+    call _spectrum_net_mqtt_out_ack_suffix
+    call mca_unsub_or_quit
+mca_sub_side_new:
     call _spectrum_net_mqtt_in_suffix
     call mca_sub_or_quit
     call _spectrum_net_mqtt_in_ack_suffix
@@ -668,11 +752,20 @@ _mqtt_connect_transport_subscribe_side_ovl:
     call _spectrum_net_mqtt_peer_presence_suffix
     call mca_sub_or_quit
     call _spectrum_net_mqtt_presence_suffix
-    jp mca_subscribe
+    call mca_sub_or_quit
+    ld hl,_mqtt_stream_active
+    set 1,(hl)
+    ld l,1
+    ret
 
-; Subscribe HL; a failure returns 0 from the caller.
+; Unsubscribe/subscribe HL; a failure returns 0 from the caller.
+mca_unsub_or_quit:
+    ld bc,0x010b                        ; B = 1 (UNSUB), C = 11 (UNSUBACK)
+    jr mca_sub_or_quit_go
 mca_sub_or_quit:
-    call mca_subscribe
+    ld bc,0x0009                        ; B = 0 (SUB), C = 9 (SUBACK)
+mca_sub_or_quit_go:
+    call mca_sub_go
     inc l
     dec l
     ret nz
@@ -824,7 +917,8 @@ static void mqtt_topic_ovl(char *out, const char *suffix) NETCHESSZX_CALLEE
     (void)spectrum_append_text(p, suffix);
 }
 
-static uint8_t mqtt_subscribe_suffix_ovl(const char *suffix) __z88dk_fastcall
+static uint8_t mqtt_subscribe_or_unsub_suffix_ovl(const char *suffix,
+                                                  uint8_t unsubscribe)
 {
     char topic[SPECTRUM_MQTT_TOPIC_MAX + 1u];
     uint8_t len;
@@ -836,14 +930,28 @@ static uint8_t mqtt_subscribe_suffix_ovl(const char *suffix) __z88dk_fastcall
                                   SPECTRUM_MQTT_PACKET_MAX,
                                   id,
                                   topic);
-    if (len == 0u || !mqtt_send_packet_ovl(len) ||
-        !mqtt_wait_packet_ovl(SPECTRUM_MQTT_SUBACK)) {
+    if (len == 0u) {
         return 0u;
     }
-    return (uint8_t)(mqtt_packet_ovl[1u] == 3u &&
+    if (unsubscribe) {
+        mqtt_packet_ovl[0u] = 0xa2u;
+        --mqtt_packet_ovl[1u];
+        --len;
+    }
+    if (!mqtt_send_packet_ovl(len) ||
+        !mqtt_wait_packet_ovl(unsubscribe ? SPECTRUM_MQTT_UNSUBACK
+                                          : SPECTRUM_MQTT_SUBACK)) {
+        return 0u;
+    }
+    return (uint8_t)(mqtt_packet_ovl[1u] == (unsubscribe ? 2u : 3u) &&
                      mqtt_packet_ovl[2u] == (uint8_t)(id >> 8) &&
                      mqtt_packet_ovl[3u] == (uint8_t)id &&
-                     mqtt_packet_ovl[4u] <= 2u);
+                     (unsubscribe || mqtt_packet_ovl[4u] <= 2u));
+}
+
+static uint8_t mqtt_subscribe_suffix_ovl(const char *suffix) __z88dk_fastcall
+{
+    return mqtt_subscribe_or_unsub_suffix_ovl(suffix, 0u);
 }
 
 static uint8_t mqtt_connect_transport_publish_ovl(const char *suffix,
@@ -866,14 +974,27 @@ static uint8_t mqtt_connect_transport_publish_ovl(const char *suffix,
 static uint8_t mqtt_subscribe_all_ovl(void)
 {
     /* Own presence too: its retained snapshot reveals a seat already held
-       by another client (MQTT_SEAT_TAKEN). */
-    return mqtt_subscribe_suffix_ovl(spectrum_net_mqtt_in_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_in_ack_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_peer_presence_suffix()) &&
-           mqtt_subscribe_suffix_ovl(
-               spectrum_net_mqtt_presence_suffix());
+       by another client (MQTT_SEAT_TAKEN). On a side switch, unsubscribe the
+       old IN topics (now OUT and OUT_ACK) so the broker cannot echo local
+       traffic back. */
+    if ((mqtt_stream_active & 2u) != 0u &&
+        (!mqtt_subscribe_or_unsub_suffix_ovl(
+             spectrum_net_mqtt_side_suffix(0u), 1u) ||
+         !mqtt_subscribe_or_unsub_suffix_ovl(
+             spectrum_net_mqtt_out_ack_suffix(), 1u))) {
+        return 0u;
+    }
+    if (!mqtt_subscribe_suffix_ovl(spectrum_net_mqtt_in_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_in_ack_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_peer_presence_suffix()) ||
+        !mqtt_subscribe_suffix_ovl(
+            spectrum_net_mqtt_presence_suffix())) {
+        return 0u;
+    }
+    mqtt_stream_active |= 2u;
+    return 1u;
 }
 
 static uint8_t at_cmd_fast(const char *cmd) __z88dk_fastcall
@@ -882,21 +1003,19 @@ static uint8_t at_cmd_fast(const char *cmd) __z88dk_fastcall
 }
 #endif
 
-/* Each row keeps its state in its last four characters. A step patches them
-   before printing: the overlay image is RAM on every target, and Next pages
-   keep the previous run's patch. */
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_SESSION_TEST)
-#define PREFLIGHT_ROW_DATA static const char
+/* Each row stores only its prefix; preflight_patch builds "<prefix><state>"
+   in mqtt_packet_ovl (unused while preflight runs) so rodata stays immutable
+   and drops the 16 repeated "WAIT" bytes. */
+#if MQTT_CONNECT_ASM
 #define PREFLIGHT_ASM_STEPS 1
 #else
 #include <string.h>
-#define PREFLIGHT_ROW_DATA static char
 #define PREFLIGHT_ASM_STEPS 0
 #endif
-PREFLIGHT_ROW_DATA preflight_row_uart[] = PREFLIGHT_ROW_UART "UART WAIT";
-PREFLIGHT_ROW_DATA preflight_row_esp[] = PREFLIGHT_ROW_ESP "ESP WAIT";
-PREFLIGHT_ROW_DATA preflight_row_wifi[] = PREFLIGHT_ROW_WIFI "WIFI WAIT";
-PREFLIGHT_ROW_DATA preflight_row_ip[] = PREFLIGHT_ROW_IP "IP WAIT";
+static const char preflight_row_uart[] = PREFLIGHT_ROW_UART "UART ";
+static const char preflight_row_esp[] = PREFLIGHT_ROW_ESP "ESP ";
+static const char preflight_row_wifi[] = PREFLIGHT_ROW_WIFI "WIFI ";
+static const char preflight_row_ip[] = PREFLIGHT_ROW_IP "IP ";
 static const char preflight_ip_fail[] = PREFLIGHT_ROW_IP "NO IP  ";
 
 #if MQTT_CONNECT_ASM
@@ -955,24 +1074,22 @@ preflight_show:
 #endasm
 }
 
-/* Returns the row: preflight_fail_ovl prints it. */
+/* Returns the formatted row in MQTT_ASM_PKT: preflight_fail_ovl prints it. */
 static const char *preflight_row_fail_ovl(const char *row) __z88dk_fastcall __naked
 {
     (void)row;
 #asm
     ld de,preflight_state_fail
 preflight_patch:
-    push hl
-    xor a
-    ld b,a
-    ld c,a
-    cpir
-    ld bc,-5
-    add hl,bc
-    ex de,hl
+    push de
+    ld de,MQTT_ASM_PKT
+    call mca_copyz
+    pop hl
     ld bc,4
     ldir
-    pop hl
+    xor a
+    ld (de),a
+    ld hl,MQTT_ASM_PKT
     ret
 preflight_state_wait:
     DEFM "WAIT"
@@ -983,23 +1100,32 @@ preflight_state_fail:
 #endasm
 }
 #else
-static const char *preflight_patch_ovl(char *row, const char *state)
+static const char *preflight_patch_ovl(const char *row, const char *state)
 {
-    memcpy(row + strlen(row) - 4u, state, 4u);
-    return row;
+    char *p = (char *)mqtt_packet_ovl;
+    uint8_t i;
+
+    while (*row != '\0') {
+        *p++ = *row++;
+    }
+    for (i = 0u; i < 4u; ++i) {
+        *p++ = state[i];
+    }
+    *p = '\0';
+    return (const char *)mqtt_packet_ovl;
 }
 
-static void preflight_wait_ovl(char *row)
+static void preflight_wait_ovl(const char *row)
 {
     preflight_line_ovl(preflight_patch_ovl(row, "WAIT"));
 }
 
-static void preflight_ok_ovl(char *row)
+static void preflight_ok_ovl(const char *row)
 {
     preflight_line_ovl(preflight_patch_ovl(row, "OK  "));
 }
 
-static const char *preflight_row_fail_ovl(char *row)
+static const char *preflight_row_fail_ovl(const char *row)
 {
     return preflight_patch_ovl(row, "FAIL");
 }
@@ -1411,6 +1537,9 @@ mqw_tail:
     pop de
     pop bc
     pop hl
+    ld a,(_mqtt_stream_active)
+    or a
+    jr z,mqw_active
     bit 7,d
     jr nz,mqw_active
     ld (hl),e
@@ -1454,6 +1583,9 @@ static uint8_t mqtt_queue_publish_payload_ovl(uint8_t len) __z88dk_fastcall
                                               &packet_id,
                                               &flags);
     mqtt_puback_id(packet_id);
+    if (!mqtt_stream_active) {
+        return 0u;
+    }
     if (payload_len < 0) {
         return 1u;
     }
@@ -1514,7 +1646,10 @@ static uint8_t mqtt_wait_packet_ovl(uint8_t wanted) __z88dk_fastcall
 
 #include "spectrum/session/mqtt_connect_actions_ovl.c"
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
+#include "common/protocol/mqtt_session_protocol.h"
+#include "common/protocol/mqtt_session_presence.inc"
 #include "spectrum/session/mqtt_presence_ovl.c"
 
 #define MQTT_PRESENCE_PAYLOAD(ctx) \

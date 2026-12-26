@@ -26,7 +26,6 @@ private:
     void ensureImages();
     void ensureBoardStrip();
 
-    QImage mosaicImage_;
     QImage wordmarkImage_;
     QImage boardImage_;
     QImage boardStrip_;

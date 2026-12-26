@@ -11,6 +11,9 @@ extern void net_uart_flow_enable(void);
 extern void net_uart_flow_disable(void);
 extern char line_buf[];
 
+static const char spectrum_next_at_ping[] = "AT";
+static const char spectrum_next_at_uart_115200[] = "AT+UART_CUR=115200,8,1,0,0";
+
 static uint8_t spectrum_next_flow_cmd(const char *cmd, uint16_t frames)
 {
     /* The generic AT recovery accepts a reboot banner; negotiation needs its ACK. */
@@ -25,14 +28,14 @@ static uint8_t spectrum_next_negotiate_flow(void)
     }
     if (spectrum_next_flow_cmd("AT+UART_CUR=115200,8,1,0,3", 30u)) {
         net_uart_flow_enable();
-        if (spectrum_next_flow_cmd("AT", 8u)) {
+        if (spectrum_next_flow_cmd(spectrum_next_at_ping, 8u)) {
             return 1u;
         }
     }
     /* A lost reply can still mean the ESP changed: restore and verify both ends. */
     net_uart_flow_disable();
-    return (uint8_t)(spectrum_next_flow_cmd("AT+UART_CUR=115200,8,1,0,0", 30u) &&
-                     spectrum_next_flow_cmd("AT", 8u));
+    return (uint8_t)(spectrum_next_flow_cmd(spectrum_next_at_uart_115200, 30u) &&
+                     spectrum_next_flow_cmd(spectrum_next_at_ping, 8u));
 }
 
 static uint8_t spectrum_next_ensure_command_mode(void)

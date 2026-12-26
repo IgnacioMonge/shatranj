@@ -572,6 +572,7 @@ static uint8_t direct_tx_ok_control_reply(SessionState *state,
             state->phase = SESSION_PHASE_ACTIVE;
             state->accepted_draw = 0u;
             state->current_ply = 0u;
+            session_clear_position_latches(state);
             session_clear_duplicate(state);
             if (!session_emit_session(actions, &count,
                                      SESSION_CHANGED_STARTED)) {
@@ -597,6 +598,8 @@ static uint8_t direct_tx_ok_control_reply(SessionState *state,
                 return 0u;
             }
         }
+        state->accepted_reset = 1u;
+        state->rejected_draw = 0u;
         session_clear_duplicate(state);
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
@@ -615,6 +618,7 @@ static uint8_t direct_tx_ok_control_reply(SessionState *state,
         }
         state->phase = SESSION_PHASE_OVER;
         state->accepted_draw = 1u;
+        session_clear_position_latches(state);
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
         state->pending_request_id = 0u;
@@ -631,6 +635,7 @@ static uint8_t direct_tx_ok_control_reply(SessionState *state,
                 return 0u;
             }
             state->phase = SESSION_PHASE_OVER;
+            session_clear_position_latches(state);
         }
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
@@ -662,6 +667,7 @@ static uint8_t direct_tx_ok_crossed_control(SessionState *state,
     case DIRECT_TX_ACK_DRAW_CROSSED:
         state->phase = SESSION_PHASE_OVER;
         state->accepted_draw = 1u;
+        session_clear_position_latches(state);
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
         state->pending_request_id = 0u;
@@ -685,6 +691,8 @@ static uint8_t direct_tx_ok_crossed_control(SessionState *state,
         state->phase = SESSION_PHASE_ACTIVE;
         state->accepted_draw = 0u;
         state->current_ply = 0u;
+        state->accepted_reset = 1u;
+        state->rejected_draw = 0u;
         session_clear_duplicate(state);
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
@@ -735,6 +743,9 @@ static uint8_t direct_tx_ok_rejection_restore(SessionState *state,
     case DIRECT_TX_NACK_DRAW:
     case DIRECT_TX_NACK_TAKEBACK:
     case DIRECT_TX_RN:
+        if (tx_kind == DIRECT_TX_NACK_RESET) {
+            state->accepted_reset &= (uint8_t)~0x01u;
+        }
         /* A declined DRAW keeps its latch until the position changes: a
            retransmission that crossed the NACK is re-NACKed, not re-asked. */
         if (tx_kind != DIRECT_TX_RN &&
@@ -793,11 +804,13 @@ static uint8_t direct_tx_ok_rejection_restore(SessionState *state,
         }
         break;
     case DIRECT_TX_RA:
-        state->pending_value = 0u;
-        state->pending_control = 0u;
-        state->pending_origin = DIRECT_ORIGIN_NONE;
-        state->pending_request_id = 0u;
-        state->restore_phase = DIRECT_RESTORE_APPLIED;
+        if (state->restore_phase != DIRECT_RESTORE_APPLIED) {
+            state->pending_value = 0u;
+            state->pending_control = 0u;
+            state->pending_origin = DIRECT_ORIGIN_NONE;
+            state->pending_request_id = 0u;
+            state->restore_phase = DIRECT_RESTORE_APPLIED;
+        }
         if (!direct_arm_liveness(state, actions, &count)) {
             return 0u;
         }
@@ -1177,6 +1190,7 @@ static uint8_t direct_handle_move(SessionState *state,
         state->current_ply = state->pending_value;
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
+        session_clear_position_latches(state);
         session_clear_duplicate(state);
     } else if (state->pending_control == SESSION_REQUEST_MOVE &&
                state->pending_request_id == 0u) {
@@ -1262,7 +1276,43 @@ static uint8_t direct_begin_decision(SessionState *state,
                                            actions, &count) ? count : 0u;
     }
     if (state->pending_request_id != 0u) {
+        if (state->config.role == SESSION_ROLE_HOST &&
+            state->pending_control == control &&
+            state->pending_origin == DIRECT_ORIGIN_REMOTE &&
+            state->pending_value == value) {
+            state->liveness_misses = 0u;
+            return direct_rearm_liveness_after_rx(state, actions, &count)
+                       ? count
+                       : 0u;
+        }
         return 0u;
+    }
+    if (control == SESSION_REQUEST_DRAW && state->rejected_draw) {
+        return direct_send_duplicate_reply(state, control, value, 0u,
+                                           tx_scratch, tx_capacity,
+                                           actions, &count)
+                   ? count
+                   : 0u;
+    }
+    if (control == SESSION_REQUEST_TAKEBACK &&
+        (state->accepted_reset & 0x02u) != 0u) {
+        if (value == (uint16_t)(state->current_ply + 1u)) {
+            return direct_send_duplicate_reply(state,
+                                               control,
+                                               value,
+                                               1u,
+                                               tx_scratch,
+                                               tx_capacity,
+                                               actions,
+                                               &count)
+                       ? count
+                       : 0u;
+        }
+        return direct_send_value_reply(state, value, 0, 0u, 0u,
+                                       tx_scratch, tx_capacity, actions,
+                                       &count, DIRECT_TX_NACK_MOVE)
+                   ? count
+                   : 0u;
     }
     if (state->last_rx_kind == control && state->last_value == value &&
         state->last_result != 0u) {
@@ -1422,6 +1472,7 @@ static uint8_t direct_handle_numeric_ack(SessionState *state,
         state->current_ply = value;
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
+        session_clear_position_latches(state);
         session_clear_duplicate(state);
         detail_ptr = payload + 4u;
         while (detail_ptr < payload + length &&
@@ -1534,8 +1585,10 @@ static uint8_t direct_handle_control_request_rx(SessionState *state,
             state->pending_origin == DIRECT_ORIGIN_REMOTE &&
             state->pending_value == value && state->pending_request_id != 0u);
         uint8_t accepted = (uint8_t)(
-            state->last_rx_kind == SESSION_REQUEST_TAKEBACK &&
-            state->last_value == value && state->last_result == SESSION_GAME_ACCEPTED);
+            ((state->accepted_reset & 0x02u) != 0u &&
+             value == (uint16_t)(state->current_ply + 1u)) ||
+            (state->last_rx_kind == SESSION_REQUEST_TAKEBACK &&
+             state->last_value == value && state->last_result == SESSION_GAME_ACCEPTED));
 
         /* An accepted domain delivery may already be undoing the board. */
         if (matched && (state->timer_mask & (1u << SESSION_TIMER_CONTROL)) != 0u) {
@@ -1562,6 +1615,8 @@ static uint8_t direct_handle_control_request_rx(SessionState *state,
 
         if (!matched &&
             ((control == SESSION_REQUEST_DRAW && state->accepted_draw) ||
+             (control == SESSION_REQUEST_RESET &&
+              (state->accepted_reset & 0x01u) != 0u) ||
              (state->last_rx_kind == control && state->last_result == SESSION_DECISION_ACCEPT))) {
             return direct_send_duplicate_reply(state, control, 0u, 1u,
                                                 tx_scratch, tx_capacity, actions, &count) ? count : 0u;
@@ -1687,6 +1742,13 @@ static uint8_t direct_handle_restore_rx(SessionState *state,
         if (state->pending_control == SESSION_REQUEST_RESTORE &&
             state->pending_origin == DIRECT_ORIGIN_REMOTE) {
             if (state->pending_request_id != 0u) {
+                if (state->config.role == SESSION_ROLE_HOST) {
+                    state->liveness_misses = 0u;
+                    return direct_rearm_liveness_after_rx(state, actions,
+                                                          &count)
+                               ? count
+                               : 0u;
+                }
                 return 0u;
             }
             if (state->restore_phase == DIRECT_RESTORE_RECEIVE) {
@@ -1777,6 +1839,7 @@ static uint8_t direct_handle_restore_rx(SessionState *state,
         state->phase =
             (uint8_t)(state->restore_mask >> DIRECT_RESTORE_PHASE_SHIFT);
         state->current_ply = state->pending_value;
+        session_clear_position_latches(state);
         session_emit_game(actions, &count, SESSION_DELIVER_RESTORE, 0u,
                          state->current_ply, workspace->restore,
                          SESSION_RESTORE_BYTES);
@@ -1885,6 +1948,7 @@ static uint8_t direct_handle_control_reply_rx(SessionState *state,
         state->phase = SESSION_PHASE_ACTIVE;
         state->accepted_draw = 0u;
         state->current_ply = 0u;
+        session_clear_position_latches(state);
         session_clear_duplicate(state);
         session_emit_game(actions, &count, SESSION_DELIVER_CONTROL_RESULT,
                          SESSION_CONTROL_ACCEPTED,
@@ -1906,6 +1970,7 @@ static uint8_t direct_handle_control_reply_rx(SessionState *state,
         }
         state->phase = SESSION_PHASE_OVER;
         state->accepted_draw = 1u;
+        session_clear_position_latches(state);
         state->withdrawn_control = 0u;
         state->pending_control = 0u;
         state->pending_origin = DIRECT_ORIGIN_NONE;
@@ -2133,6 +2198,7 @@ static uint8_t direct_handle_rx(SessionState *state,
         state->phase = SESSION_PHASE_ACTIVE;
         state->accepted_draw = 0u;
         state->current_ply = 0u;
+        session_clear_position_latches(state);
         if (!session_emit_session(actions, &count, SESSION_CHANGED_STARTED) ||
             !direct_arm_liveness(state, actions, &count)) {
             return 0u;
@@ -2427,6 +2493,9 @@ static uint8_t direct_apply_user_decision(SessionState *state,
         }
         return 1u;
     }
+    if (control == SESSION_REQUEST_DRAW && !accepted) {
+        state->rejected_draw = 1u;
+    }
     state->last_rx_kind = control;
     state->last_value = control == SESSION_REQUEST_TAKEBACK ? state->pending_value : 0u;
     state->last_result = accepted ? SESSION_DECISION_ACCEPT
@@ -2521,6 +2590,7 @@ static uint8_t direct_handle_game_result(SessionState *state,
         if (accepted) {
             state->current_ply = state->pending_value;
             state->withdrawn_control = 0u;
+            session_clear_position_latches(state);
         }
         state->last_rx_kind = SESSION_REQUEST_MOVE;
         state->last_value = state->pending_value;
@@ -2544,9 +2614,13 @@ static uint8_t direct_handle_game_result(SessionState *state,
             state->current_ply = state->pending_value == 0u
                                      ? 0u
                                      : (uint16_t)(state->pending_value - 1u);
+            session_clear_position_latches(state);
             session_clear_duplicate(state);
         }
         if (origin == DIRECT_ORIGIN_REMOTE) {
+            if (accepted) {
+                state->accepted_reset |= 0x02u;
+            }
             state->last_rx_kind = SESSION_REQUEST_TAKEBACK;
             state->last_value = state->pending_value;
             state->last_result = event->data.game.result;
@@ -2581,6 +2655,7 @@ static uint8_t direct_handle_game_result(SessionState *state,
             state->accepted_draw = 0u;
             state->pending_value = event->data.game.value;
             state->current_ply = event->data.game.value;
+            session_clear_position_latches(state);
         }
         if (!direct_send_text(state, accepted ? "RA" : "RN", tx_scratch,
                               tx_capacity, actions, &count,
@@ -2621,7 +2696,7 @@ static uint8_t direct_handle_liveness_timeout(SessionState *state,
     }
     if (state->config.role == SESSION_ROLE_HOST) {
         ++state->liveness_misses;
-        if (state->liveness_misses >= SESSION_DIRECT_PING_MISSES) {
+        if (state->liveness_misses >= SESSION_DIRECT_HOST_PING_MISSES) {
             return direct_finish(state, actions, count, state->active_link);
         }
         direct_emit_timer_set(state, actions, &count,

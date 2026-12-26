@@ -1,6 +1,8 @@
 #ifndef NETCHESSZX_SPECTRUM_SESSION_TRANSITIONS_H
 #define NETCHESSZX_SPECTRUM_SESSION_TRANSITIONS_H
 
+#include <stddef.h>
+#include <string.h>
 #include "common/protocol/game_protocol.h"
 #include "spectrum/session/identity.h"
 #include "spectrum/session/state.h"
@@ -12,6 +14,42 @@ static uint8_t netchesszx_session_active_peer_ready(void)
     return (uint8_t)(!netchesszx_session_view()->game_status_active ||
                      netchesszx_session_peer_view());
 }
+
+static void netchesszx_session_takeback_history_clear(void)
+{
+    netchesszx_session_set_takeback_pending_ply(0u);
+    netchesszx_session_set_last_accepted_takeback_ply(0u);
+    netchesszx_session_set_last_control_accept(CONTROL_ACCEPT_NONE);
+}
+
+#define netchesszx_session_new_move_committed() do { \
+    netchesszx_session_set_control_pending(0u); \
+    netchesszx_session_takeback_history_clear(); \
+} while (0)
+
+typedef char session_phase_clear_layout_check[
+    offsetof(netchesszx_session_state_t, game_status_active) ==
+        offsetof(netchesszx_session_state_t, restore_rx_mask) + 1u &&
+    offsetof(netchesszx_session_state_t, game_over) ==
+        offsetof(netchesszx_session_state_t, restore_rx_mask) + 2u &&
+    offsetof(netchesszx_session_state_t, start_pending) ==
+        offsetof(netchesszx_session_state_t, restore_rx_mask) + 3u &&
+    offsetof(netchesszx_session_state_t, control_pending) ==
+        offsetof(netchesszx_session_state_t, restore_rx_mask) + 4u ? 1 : -1];
+/* The app disposes of pending moves and undo separately. */
+static void netchesszx_session_phase_clear(void);
+
+#define netchesszx_session_disconnected() do { \
+    netchesszx_session_set_resign_pending(0u); \
+    netchesszx_session_phase_clear(); \
+} while (0)
+/* The peer is gone but the broker link stays: like a disconnect, nobody is
+   left to acknowledge a pending RESIGN. */
+#define netchesszx_session_peer_wait() do { \
+    netchesszx_session_set_resign_pending(0u); \
+    netchesszx_session_phase_clear(); \
+    netchesszx_session_set_game_ply(0u); \
+} while (0)
 
 #define LOCAL_MOVE_NET_FAIL 0u
 #define LOCAL_MOVE_REJECTED 1u
@@ -49,6 +87,161 @@ static uint8_t netchesszx_session_active_peer_ready(void)
     } \
     SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_LOAD_WAITING_APPROVAL); \
     goto done; \
+} while (0)
+
+#define SESSION_CONFIRM_PROMPT(kind, msg) \
+    session_confirm_prompt((uint16_t)((kind) | ((uint16_t)(msg) << 8)))
+
+#define SESSION_GAME_OVER_IDLE() session_game_over_idle()
+
+/* The session tests drive the reject through its former statement form. */
+#define SESSION_REJECT_CONFIRM(done, failed) do { \
+    if (session_reject_confirm()) { goto done; } \
+    goto failed; \
+} while (0)
+
+/* Local input outcomes: ok = handled (result 1); cursor_ok = handled after
+   stopping input and showing the cursor; done = result already set. */
+#define SESSION_LOCAL_MOVE_REQUEST(input, move, result, done, ok, cursor_ok) do { \
+    if (netchesszx_session_view()->game_over) { \
+        SESSION_APP_GAME_NOT_STARTED(); \
+        goto cursor_ok; \
+    } \
+    if ((netchesszx_session_view()->control_pending && \
+         !CONTROL_IS_CANCEL(netchesszx_session_view()->control_pending)) || \
+        netchesszx_session_view()->takeback_pending_ply != 0u) { \
+        SESSION_APP_WAIT_FOR_ACK(); \
+        goto cursor_ok; \
+    } \
+    if (!netchesszx_session_view()->game_status_active) { \
+        if (!game_start_local(0u)) { goto ok; } \
+        if (!netchesszx_session_view()->game_status_active) { \
+            goto cursor_ok; \
+        } \
+    } \
+    if (!SESSION_APP_HAS_LOCAL_TURN()) { \
+        SESSION_APP_OPPONENT_TURN(); \
+        goto cursor_ok; \
+    } \
+    if (netchesszx_session_view()->pending_local_ply != 0u) { \
+        SESSION_APP_WAIT_FOR_ACK(); \
+        goto cursor_ok; \
+    } \
+    SESSION_APP_ADD_INPUT_HISTORY(input); \
+    (result) = send_local_move(move); \
+    if ((result) == LOCAL_MOVE_REJECTED) { \
+        SESSION_APP_SHOW_CURSOR(); \
+    } else { \
+        SESSION_APP_STOP_EDIT_CLEAR(); \
+    } \
+    (result) = (uint8_t)((result) != LOCAL_MOVE_NET_FAIL); \
+    goto done; \
+} while (0)
+
+#define SESSION_LOCAL_COMMAND(input, ok, cursor_ok) do { \
+    if (spectrum_streq((input), command_resign)) { \
+        if (SESSION_APP_CONFIRMATION() != CONFIRM_NONE) { goto cursor_ok; } \
+        if (!local_action_ready()) { goto ok; } \
+        SESSION_APP_CONFIRM(CONFIRM_RESIGN_SEND); \
+        SESSION_APP_STOP_EDIT_CLEAR(); \
+        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_RESIGN_CONFIRM); \
+    } else if (spectrum_streq((input), command_draw)) { \
+        if (SESSION_APP_CONFIRMATION() != CONFIRM_NONE) { goto cursor_ok; } \
+        if (netchesszx_session_view()->pending_local_ply != 0u) { \
+            SESSION_APP_WAIT_FOR_ACK(); \
+            goto ok; \
+        } \
+        if (!local_action_ready()) { goto ok; } \
+        SESSION_APP_CONFIRM(CONFIRM_DRAW_SEND); \
+        SESSION_APP_STOP_EDIT_CLEAR(); \
+        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_DRAW_REQUEST); \
+    } else if (spectrum_streq((input), command_takeback)) { \
+        if (SESSION_APP_CONFIRMATION() != CONFIRM_NONE) { goto cursor_ok; } \
+        if (!local_action_ready()) { \
+            goto cursor_ok; \
+        } \
+        if (netchesszx_session_view()->pending_local_ply != 0u) { \
+            SESSION_APP_WAIT_FOR_ACK(); \
+            goto cursor_ok; \
+        } \
+        if (!SESSION_APP_TAKEBACK_IS_LOCAL() || \
+            SESSION_APP_TAKEBACK_PLY() != netchesszx_session_view()->game_ply) { \
+            SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_NO_TAKEBACK); \
+            goto cursor_ok; \
+        } \
+        SESSION_APP_CONFIRM(CONFIRM_TAKEBACK_SEND); \
+        SESSION_APP_STOP_EDIT_CLEAR(); \
+        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_TAKEBACK_CONFIRM); \
+    } else { \
+        break; \
+    } \
+    goto ok; \
+} while (0)
+
+#define SESSION_LOCAL_CHAT_READY(ok) do { \
+    if (netchesszx_session_view()->pending_local_ply != 0u) { \
+        SESSION_APP_WAIT_FOR_ACK(); \
+        goto ok; \
+    } \
+} while (0)
+
+#define SESSION_PEER_GATE(cancel, done) do { \
+    if (!netchesszx_session_peer_view()) { \
+        if (cancel) { \
+            SESSION_APP_DISCONNECT_SETUP(); \
+            SESSION_APP_SUPPRESS_KEY(); \
+        } else { \
+            SESSION_APP_NOTICE_WAIT(); \
+        } \
+        goto done; \
+    } \
+} while (0)
+
+#define SESSION_TRANSFER_GATE(cancel, done, failed) do { \
+    if (restore_transfer_pending()) { \
+        if (cancel) { \
+            if (restore_cancel_pending_request()) { goto done; } \
+            goto failed; \
+        } else { \
+            SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_LOAD_WAITING_APPROVAL); \
+            SESSION_APP_SUPPRESS_KEY(); \
+        } \
+        goto done; \
+    } \
+} while (0)
+
+#define SESSION_EDITOR_GATE(done) do { \
+    if (netchesszx_session_view()->pending_local_ply != 0u) { \
+        SESSION_APP_WAIT_FOR_ACK(); \
+        goto done; \
+    } \
+} while (0)
+
+#define SESSION_GAME_OVER_GATE(done) do { \
+    if (netchesszx_session_view()->game_over) { \
+        SESSION_APP_HIDE_MENU(); \
+        if (netchesszx_session_view()->resign_pending) { \
+            SESSION_APP_SHOW_WAITING_RESIGN_ACK(); \
+        } else if (netchesszx_session_view()->control_pending) { \
+            SESSION_APP_WAIT_FOR_ACK(); \
+        } else { \
+            SESSION_GAME_OVER_IDLE(); \
+        } \
+        SESSION_APP_SUPPRESS_KEY(); \
+        goto done; \
+    } \
+} while (0)
+
+/* Reached only with no Y/N prompt up, so session_busy() adds no case. */
+#define SESSION_RESET_REQUEST() do { \
+    if (!netchesszx_session_view()->game_status_active) { \
+        SESSION_APP_GAME_NOT_STARTED(); \
+    } else if (session_busy()) { \
+        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_RESET_WAIT); \
+    } else { \
+        SESSION_CONFIRM_PROMPT(CONFIRM_RESET_SEND, SPECTRUM_GUI_MSG_RESET_CONFIRM); \
+        SESSION_APP_SUPPRESS_KEY(); \
+    } \
 } while (0)
 
 #define MQTT_SETUP_REANNOUNCE_TICKS 200u

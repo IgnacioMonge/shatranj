@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
+from asm_harness import ROOT, required_tool, sdcc_ix_helpers
 
 
 def lowram(name: str) -> int:
@@ -46,7 +46,7 @@ KERNELS = (
     + asm_slice(
         "asm/spectrum/shrink_kernels.asm",
         "netchesszx_put_timer_digit_de_b:",
-        "_netchesszx_asm_timer_tick_one_second:",
+        "; DE = hours, BC = minutes, HL = seconds.",
     )
     + asm_slice(
         "asm/spectrum/shrink_kernels.asm",

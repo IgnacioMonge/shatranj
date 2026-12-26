@@ -8,15 +8,15 @@ KEY_EVENT_MENU   EQU 0x90
 IFNDEF NETCHESSZX_NEXT_EXTENSION
 PUBLIC _spectrum_key_poll
 PUBLIC _spectrum_input_poll_event
+IFNDEF NETCHESSZX_NEXT_RESIDENT
 PUBLIC spectrum_input_queue_clear
 PUBLIC spectrum_input_queue_latch
+ENDIF
 ENDIF
 
 IFDEF NETCHESSZX_NEXT_EXTENSION
 EXTERN key_event_0
 EXTERN key_event_1
-EXTERN spectrum_input_queue_clear
-EXTERN spectrum_input_queue_latch
 ELSE
 SECTION bss_user
 PUBLIC _spectrum_input_pending_event
@@ -34,7 +34,10 @@ _spectrum_input_poll_event:
     ld (key_event_1), a
     ld h, a
     ret
+ENDIF
 
+; Next scans and latches on page 32. Polling still works with MMU1 remapped.
+IFNDEF NETCHESSZX_NEXT_RESIDENT
 spectrum_input_queue_clear:
     xor a
     ld (key_event_0), a

@@ -519,6 +519,10 @@ static void test_controls_and_liveness(void)
     check(f.count == 0u && f.state.liveness_misses == 1u,
           "malformed direct move does not credit liveness");
     timeout(&f, SESSION_TIMER_LIVENESS);
+    check(f.state.liveness_misses == 2u &&
+              find_action(&f, SESSION_ACT_SESSION_CHANGED) == 0,
+          "host tolerates second liveness miss");
+    timeout(&f, SESSION_TIMER_LIVENESS);
     check(find_action(&f, SESSION_ACT_SESSION_CHANGED) != 0,
           "invalid direct payloads do not defer peer loss");
 
@@ -2597,6 +2601,217 @@ static void test_chat_while_control_pending(void)
           "pending move workspace still blocks chat");
 }
 
+static void test_host_duplicate_decision_and_duplicate_restore_ack(void)
+{
+    Fixture f;
+    char restore[SESSION_RESTORE_BYTES + 1u];
+    char chunk[36];
+    uint8_t round;
+    SessionState before;
+
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    rx(&f, 1u, "DRAW");
+    check(f.state.pending_request_id != 0u &&
+              f.state.pending_control == SESSION_REQUEST_DRAW,
+          "host opens remote draw decision");
+    for (round = 0u; round < 10u; ++round) {
+        timeout(&f, SESSION_TIMER_LIVENESS);
+        check(f.state.liveness_misses == 1u && find_ended_action(&f) == 0,
+              "host first liveness miss keeps prompt alive");
+        rx(&f, 1u, "DRAW");
+        check(f.count > 0u && f.state.liveness_misses == 0u &&
+                  find_ended_action(&f) == 0,
+              "host duplicate draw resets liveness misses");
+        expect_timer(&f, SESSION_TIMER_LIVENESS, SESSION_DIRECT_PING_TICKS,
+                     "host duplicate draw rearms liveness");
+    }
+
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    rx(&f, 1u, "RQ");
+    check(f.state.pending_request_id != 0u &&
+              f.state.pending_control == SESSION_REQUEST_RESTORE,
+          "host opens remote restore decision");
+    timeout(&f, SESSION_TIMER_LIVENESS);
+    check(f.state.liveness_misses == 1u && find_ended_action(&f) == 0,
+          "restore first liveness miss counted");
+    rx(&f, 1u, "RQ");
+    check(f.count > 0u && f.state.liveness_misses == 0u,
+          "host duplicate RQ resets liveness misses");
+    expect_timer(&f, SESSION_TIMER_LIVENESS, SESSION_DIRECT_PING_TICKS,
+                 "host duplicate RQ rearms liveness");
+
+    make_active(&f, SESSION_ROLE_GUEST, SESSION_COLOR_BLACK);
+    rx(&f, 1u, "DRAW");
+    before = f.state;
+    check(rx(&f, 1u, "DRAW") == 0u &&
+              memcmp(&f.state, &before, sizeof(before)) == 0,
+          "guest duplicate draw stays ignored");
+
+    memset(restore, 'A', SESSION_RESTORE_BYTES);
+    restore[SESSION_RESTORE_BYTES] = '\0';
+    make_active(&f, SESSION_ROLE_GUEST, SESSION_COLOR_BLACK);
+    rx(&f, 1u, "RQ");
+    user_decision(&f, SESSION_DECISION_ACCEPT);
+    expect_send(&f, "RY", 1u, "guest accepts restore");
+    tx_result(&f, SESSION_TX_OK);
+    memcpy(chunk, "RS00 ", 5u);
+    memcpy(chunk + 5u, restore, 30u);
+    chunk[35] = '\0';
+    rx(&f, 1u, chunk);
+    memcpy(chunk, "RS01 ", 5u);
+    memcpy(chunk + 5u, restore + 30u, 30u);
+    rx(&f, 1u, chunk);
+    game_result_phase(&f, SESSION_GAME_ACCEPTED, 1u, SESSION_PHASE_ACTIVE);
+    expect_send(&f, "RA", 1u, "restore acceptance sends RA");
+    tx_result(&f, SESSION_TX_OK);
+
+    local_request(&f, SESSION_REQUEST_MOVE, 0u, "e2e4");
+    expect_send(&f, "MOVE 2 e2e4", 1u, "guest sends move after restore");
+    tx_result(&f, SESSION_TX_OK);
+
+    memcpy(chunk, "RS00 ", 5u);
+    memcpy(chunk + 5u, restore, 30u);
+    rx(&f, 1u, chunk);
+    expect_send(&f, "RA", 1u, "duplicate chunk after apply re-sends RA");
+    tx_result(&f, SESSION_TX_OK);
+    check(f.state.pending_control == SESSION_REQUEST_MOVE &&
+              f.state.pending_value == 2u,
+          "duplicate RA TX preserves pending local move");
+    rx(&f, 1u, "ACK 2 e2e4");
+    check(f.state.pending_control == 0u && f.state.current_ply == 2u,
+          "preserved local move still accepts peer ACK");
+}
+
+static void test_late_cancel_reset_and_draw_reject_latch(void)
+{
+    Fixture f;
+    const SessionAction *decision;
+
+    /* A4: late CANCEL RESET after ACK RESET TX handoff must replay ACK RESET,
+       not NACK RESET; a fresh RESET must still prompt; a subsequent MOVE
+       invalidates accepted_reset so later CANCEL RESET returns NACK RESET. */
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    f.state.current_ply = 4u;
+    rx(&f, 1u, "RESET");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_RESET,
+          "A4 direct initial RESET prompts");
+    user_decision(&f, SESSION_DECISION_ACCEPT);
+    expect_send(&f, "ACK RESET", 1u, "A4 direct ACK RESET sent");
+    tx_result(&f, SESSION_TX_OK);
+    check(f.state.current_ply == 0u && f.state.phase == SESSION_PHASE_ACTIVE,
+          "A4 direct RESET applied to ply 0");
+
+    rx(&f, 1u, "CANCEL RESET");
+    expect_send(&f, "ACK RESET", 1u, "A4 direct late CANCEL RESET replays ACK RESET");
+    tx_result(&f, SESSION_TX_OK);
+
+    /* Fresh RESET must still prompt (not re-ACK automatically). */
+    rx(&f, 1u, "RESET");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_RESET,
+          "A4 direct fresh RESET still prompts");
+    user_decision(&f, SESSION_DECISION_REJECT);
+    expect_send(&f, "NACK RESET", 1u, "A4 direct fresh RESET rejected");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "CANCEL RESET");
+    expect_send(&f, "NACK RESET", 1u, "A4 direct CANCEL RESET after fresh NACK returns NACK");
+    tx_result(&f, SESSION_TX_OK);
+
+    /* Re-accept RESET, then advance with MOVE 1: CANCEL RESET now returns NACK. */
+    rx(&f, 1u, "RESET");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    user_decision(&f, SESSION_DECISION_ACCEPT);
+    tx_result(&f, SESSION_TX_OK);
+    local_request(&f, SESSION_REQUEST_MOVE, 1u, "e2e4");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "ACK 1");
+    check(f.state.current_ply == 1u, "A4 direct ply advanced to 1");
+    rx(&f, 1u, "CANCEL RESET");
+    expect_send(&f, "NACK RESET", 1u, "A4 direct CANCEL RESET after MOVE returns NACK");
+    tx_result(&f, SESSION_TX_OK);
+
+    /* M1: declining RESET must not clear a prior DRAW rejection in the same
+       position; a repeated DRAW auto-NACKs without a third prompt until the
+       position changes. */
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    f.state.current_ply = 4u;
+    rx(&f, 1u, "DRAW");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_DRAW,
+          "M1 direct first DRAW prompts");
+    user_decision(&f, SESSION_DECISION_REJECT);
+    expect_send(&f, "NACK DRAW", 1u, "M1 direct first DRAW rejected");
+    tx_result(&f, SESSION_TX_OK);
+
+    rx(&f, 1u, "RESET");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_RESET,
+          "M1 direct RESET prompts");
+    user_decision(&f, SESSION_DECISION_REJECT);
+    expect_send(&f, "NACK RESET", 1u, "M1 direct RESET rejected");
+    tx_result(&f, SESSION_TX_OK);
+
+    rx(&f, 1u, "DRAW");
+    check(find_action(&f, SESSION_ACT_REQUEST_DECISION) == 0,
+          "M1 direct repeated DRAW after declined RESET does not re-prompt");
+    expect_send(&f, "NACK DRAW", 1u, "M1 direct repeated DRAW auto-NACKs");
+    tx_result(&f, SESSION_TX_OK);
+
+    /* Advancing position with a MOVE clears the DRAW rejection latch. */
+    local_request(&f, SESSION_REQUEST_MOVE, 5u, "g1f3");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "ACK 5");
+    rx(&f, 1u, "DRAW");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_DRAW,
+          "M1 direct DRAW prompts again after MOVE");
+
+    /* R4: an illegal MOVE (NACK ILLEGAL) does not change position, so a late
+       duplicate of the previously accepted remote TAKEBACK 1 must still replay
+       ACK 1 with zero decision prompts until a legal MOVE changes position. */
+    make_active(&f, SESSION_ROLE_GUEST, SESSION_COLOR_WHITE);
+    rx(&f, 1u, "MOVE 1 e2e4");
+    game_result(&f, SESSION_GAME_ACCEPTED, 1u, "e4");
+    expect_send(&f, "ACK 1 e4", 1u, "R4 direct MOVE 1 e2e4 ACKed");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "TAKEBACK 1");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_TAKEBACK,
+          "R4 direct first TAKEBACK 1 prompts");
+    user_decision(&f, SESSION_DECISION_ACCEPT);
+    game_result(&f, SESSION_GAME_ACCEPTED, 1u, 0);
+    expect_send(&f, "ACK 1", 1u, "R4 direct TAKEBACK 1 ACKed");
+    tx_result(&f, SESSION_TX_OK);
+    /* Rejected illegal MOVE 1 leaves position unchanged at ply 0. */
+    rx(&f, 1u, "MOVE 1 e2e5");
+    game_result(&f, SESSION_GAME_REJECTED, 1u, "ILLEGAL");
+    expect_send(&f, "NACK 1 ILLEGAL", 1u, "R4 direct illegal MOVE 1 NACKed");
+    tx_result(&f, SESSION_TX_OK);
+    /* Duplicate TAKEBACK 1 MUST still reply ACK 1 without prompting. */
+    rx(&f, 1u, "TAKEBACK 1");
+    check(find_action(&f, SESSION_ACT_REQUEST_DECISION) == 0,
+          "R4 direct duplicate TAKEBACK 1 after illegal MOVE does not prompt");
+    expect_send(&f, "ACK 1", 1u, "R4 direct duplicate TAKEBACK 1 replays ACK 1");
+    tx_result(&f, SESSION_TX_OK);
+    /* Different TAKEBACK ply NACKs without clearing accepted_takeback. */
+    rx(&f, 1u, "TAKEBACK 2");
+    expect_send(&f, "NACK 2", 1u, "R4 direct TAKEBACK 2 NACKed");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "TAKEBACK 1");
+    expect_send(&f, "ACK 1", 1u, "R4 direct TAKEBACK 1 still replays ACK 1");
+    tx_result(&f, SESSION_TX_OK);
+    /* Legal MOVE 1 d2d4 advances position -> new TAKEBACK 1 prompts again. */
+    rx(&f, 1u, "MOVE 1 d2d4");
+    game_result(&f, SESSION_GAME_ACCEPTED, 1u, "d4");
+    expect_send(&f, "ACK 1 d4", 1u, "R4 direct MOVE 1 d2d4 ACKed");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "TAKEBACK 1");
+    decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
+    check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_TAKEBACK,
+          "R4 direct new TAKEBACK 1 after legal MOVE prompts");
+}
+
 int main(void)
 {
     test_hello_and_busy();
@@ -2637,6 +2852,8 @@ int main(void)
     test_48_byte_tx_scratch();
     test_typed_control_results();
     test_chat_while_control_pending();
+    test_host_duplicate_decision_and_duplicate_restore_ack();
+    test_late_cancel_reset_and_draw_reject_latch();
 
     if (failures != 0) {
         printf("direct session core tests failed: %d\n", failures);

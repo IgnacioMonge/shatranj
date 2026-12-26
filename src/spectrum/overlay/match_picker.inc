@@ -32,22 +32,18 @@ static __at(NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR + 2u)
     uint16_t match_pick_revision;
 #define MATCH_PICK_REVISION match_pick_revision
 #endif
-/* The stage tail holds app_workspace, the VIEW 3D cache and the STJ2 INFO
-   pair, live while Setup runs the picker. */
+/* The C variables and the rest of the stage tail are live while Setup runs
+   the picker. */
 typedef char match_picker_work_fits[
     sizeof(struct match_picker_work) <=
-        NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE -
-        NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE -
-        NETCHESSZX_LOWRAM_SPXN_C3D_CACHE_SIZE -
-        NETCHESSZX_LOWRAM_SPXN_STJ_INFO_SIZE ? 1 : -1];
+        NETCHESSZX_LOWRAM_SPXN_BSS_ADDR -
+        NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR ? 1 : -1];
 
 #define MATCH_NO_SELECTION 255u
 #define MATCH_PICK_CANCEL (-127)
 #define MATCH_PICK_CHANGED (-126)
 /* Guest cancellation keeps the cartridge name. Its unused saved-name tail
    holds picker state across GUI overlay calls; byte 0 stays MATCH_NAME_KEEP. */
-#define MATCH_PICK_REV_LO MATCH_SAVED_NAME[2]
-#define MATCH_PICK_REV_HI MATCH_SAVED_NAME[3]
 #define MATCH_PICK_PENDING (((uint8_t *)MATCH_SAVED_NAME)[4])
 
 /* BUSY stays 16-bit; only completed replies and driver errors are narrowed. */

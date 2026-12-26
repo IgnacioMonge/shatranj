@@ -26,6 +26,7 @@ uint8_t netchesszx_match_code_on;
 #endif
 
 uint8_t netchesszx_local_color;
+uint8_t netchesszx_cpu_level;
 char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE] =
     NETCHESS_PROTO_NAME_PREFIX;
 char netchesszx_peer_name[NETCHESS_PLAYER_NAME_SIZE];
@@ -178,6 +179,16 @@ static void test_moves_header_changes(void)
     expect_header_update("AD", NULL, "short name pads old full-width name");
     netchesszx_local_color = NETCHESSZX_COLOR_BLACK;
     expect_header_update("A_X", "AD", "colour swap remaps names");
+    strcpy(netchesszx_peer_name, "SHATRANJ");
+    expect_header_update("SHATRANJ", NULL, "CPU replaces peer as white");
+    expect_header_update(NULL, NULL, "unchanged CPU label is cached");
+    netchesszx_local_color = NETCHESSZX_COLOR_WHITE;
+    expect_header_update("AD", "SHATRANJ", "CPU as black");
+    netchesszx_player_name[0] = '\0';
+    expect_header_update("WHITE", NULL, "unnamed human keeps colour");
+    strcpy(netchesszx_peer_name, "A_X");
+    strcpy(netchesszx_player_name, "AD");
+    expect_header_update("AD", "A_X", "network peer name preserved");
     netchesszx_player_name[0] = '\0';
     netchesszx_peer_name[0] = '\0';
     expect_header_update("WHITE", "BLACK", "reset names restores defaults");
@@ -295,6 +306,27 @@ int main(void)
              sizeof(netchesszx_mqtt_code),
              "ABCDEFGHIJKLMNOP");
 
+    /* GAME: CPU has no link to show, whatever the phase bits hold. */
+#ifdef NETCHESSZX_NEXT
+#define EXPECTED_ENGINE "CX+1.0"
+#else
+#define EXPECTED_ENGINE "CX1.0"
+#endif
+    expect_status(STATUS_PHASE_CONNECTION_SETUP,
+                  SPECTRUM_STATUS_PLATFORM_COMPUTER,
+                  "SHATRANJ (" EXPECTED_ENGINE " LEVEL 5) VS YOU",
+                  "computer, first phase");
+    strcpy(netchesszx_player_name, "ABCDEFGHIJ");
+    netchesszx_cpu_level = 15u;
+    expect_status(STATUS_PHASE_GAME,
+                  SPECTRUM_STATUS_PLATFORM_COMPUTER,
+                  "SHATRANJ (" EXPECTED_ENGINE " LEVEL 0) VS ABCDEFGHIJ",
+                  "computer, THINK and full name");
+    netchesszx_cpu_level = 4u;
+    expect_status(STATUS_PHASE_GAME,
+                  SPECTRUM_STATUS_PLATFORM_COMPUTER,
+                  "SHATRANJ (" EXPECTED_ENGINE " LEVEL 9) VS ABCDEFGHIJ",
+                  "computer, highest level");
     expect_status(STATUS_PHASE_CONNECTION_SETUP,
                   NETCHESS_PLAT_UNKNOWN,
                   "CONNECTION SETUP",

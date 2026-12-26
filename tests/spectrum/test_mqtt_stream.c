@@ -575,8 +575,29 @@ static void test_puback_send_failure_aborts_suback_wait(void)
     check(!mqtt_wait_packet_ovl(SPECTRUM_MQTT_SUBACK),
           "PUBACK failure: fails SUBACK wait");
     fail_ack_send = 0u;
-    check(ensure_calls == 1u && !mqtt_stream_active && mqtt_stream_len == 0u,
-          "PUBACK failure: abort keeps empty stream without length underflow");
+    check(ensure_calls == 1u && !mqtt_stream_active && mqtt_stream_len == 0u &&
+              mqtt_payload_count == 0u && mqtt_payload_head == 0u,
+          "PUBACK failure: abort clears stream and payload queue");
+}
+
+static void test_mqtt_cancel_clears_queue_before_direct(void)
+{
+    uint8_t len;
+
+    mqtt_reset_session_state();
+    len = spectrum_mqtt_publish(MQTT_STREAM, MQTT_STREAM_MAX, 1u,
+                                "netchesszx/v1/NC0000/meta", "H W 77", 1u);
+    check(len != 0u, "F4 cancel: retained H W 77 packet built");
+    mqtt_stream_len = len;
+    mqtt_stream_active = MQTT_STREAM_ACTIVE;
+    /* Break out after the retained PUBLISH has been queued while awaiting SUBACK. */
+    check(!mqtt_wait_packet_ovl(SPECTRUM_MQTT_SUBACK),
+          "F4 cancel: SUBACK wait ends without SUBACK");
+    check(mqtt_payload_count == 1u, "F4 cancel: retained PUBLISH entered queue");
+    mqtt_abort_stream_mode();
+    check(!mqtt_stream_active && mqtt_stream_len == 0u &&
+              mqtt_payload_count == 0u && mqtt_payload_head == 0u,
+          "F4 cancel: abort clears queued MQTT payloads before DIRECT");
 }
 
 static void test_suback_wait_control_dispatch(void)
@@ -915,6 +936,7 @@ int main(void)
     test_three_publish_packets_survive_suback_wait();
     test_connack_wait_break_peeks_without_consuming();
     test_puback_send_failure_aborts_suback_wait();
+    test_mqtt_cancel_clears_queue_before_direct();
     test_suback_wait_control_dispatch();
     test_full_publish_queue_does_not_consume_packet();
     test_binary_rx_during_transparent_tx();

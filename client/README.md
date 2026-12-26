@@ -2,7 +2,7 @@
 
 [Español](README.es.md) · [Project documentation](../docs/README.md)
 
-Qt desktop client for Shatranj 1.5. Windows, macOS, and Linux use the same
+Qt desktop client for Shatranj 1.6. Windows, macOS, and Linux use the same
 implementation and support both transports:
 
 - **Direct TCP**: a host listens for one guest; the guest connects to the
@@ -30,7 +30,7 @@ Press F11 or Esc to leave full screen.
 To study a game, disconnect and choose **Review**. Open a PGN or a Spectrum
 STJ with a complete move history and use Left/Right or Home/End. STJ2 can
 also show private notes written on the Spectrum. A save made by Qt stores
-the current position and game information. [Read the 1.5 release notes](../docs/releases/1.5.md).
+the current position and game information. [Read the 1.6 release notes](../docs/releases/1.6.md).
 
 The **Game stats** toggle (the bar-chart icon between Load game and **Log**)
 shows the statistics over the board, during a game and after checkmate,
@@ -96,7 +96,7 @@ Use the repository `Makefile` entry points from the project root:
 make client-test   # configure, build, and run Qt tests
 make client        # release packaging for the current desktop platform
 make tap           # Classic ZX: SHATRANJ.tap, .OVL, and .DAT
-make nex           # Spectrum Next: self-contained SHATRANJ.nex
+make nex           # Spectrum Next (2 MB): self-contained SHATRANJ.nex
 make full-check    # host, Spectrum, ABI, and size guards
 ```
 
@@ -138,7 +138,7 @@ PORT=5000 MQTT_HOST=broker.example MQTT_PORT=1883 MQTT_CODE=1234 make tap
 
 1. Build the matching Classic or Next target (`make tap` or `make nex`).
 2. On a Classic host, copy `SHATRANJ.tap`, `SHATRANJ.OVL`, and `SHATRANJ.DAT`
-   together; on Next, copy the self-contained `SHATRANJ.nex`.
+   together; on Next (2 MB), copy the self-contained `SHATRANJ.nex`.
 3. Start the host and note its LAN address and configured port (the default is
    `5000` for the Classic build).
 4. Start the Qt client, select `Direct` and `Guest`, enter the address/port,

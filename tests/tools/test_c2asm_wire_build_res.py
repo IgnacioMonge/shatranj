@@ -36,10 +36,17 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import (
+    COVER_SIZE,
+    RECORD_DONE,
+    SCAN_LOW,
+    SCRAMBLE_SCR,
+    check_covered,
+    helpers,
+    instrument,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT
 
 SOURCES = (
     (
@@ -108,7 +115,7 @@ def kernels() -> str:
     shrink = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
     # session_reply_copyz (append_text) and netchesszx_load_stack_args2 (ASM).
     body += shrink[
-        shrink.index("session_reply_copyz:") : shrink.index("; DIRECT assembles")
+        shrink.index("session_reply_copyz:") : shrink.index("_netchesszx_asm_proto_copy_token:")
     ]
     return body + "\n"
 
@@ -202,17 +209,7 @@ entry_call:
     ld (end_iy),iy
     ld sp,(harness_sp)
     ld (ret_hl),hl
-    ld hl,STACK_LOW
-scan:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp 0xf0
-    jr nz,scan
-scanned:
-    ld (low),hl
+{SCAN_LOW}
     ld de,(result_ptr)
     ld hl,ret_hl
     ldi
@@ -229,18 +226,7 @@ scanned:
     ld hl,end_sp
     ld bc,{8 + LOGS}
     ldir
-    ld (result_ptr),de
-    ld hl,case_left
-    dec (hl)
-    jp nz,case_loop
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-fail:
-    ld (test_result),a
-    jp test_done
-
+{RECORD_DONE}
 ; Wrappers: log the call, run the kernel as if called directly, then
 ; scramble AF, BC and DE (every callee returns HL).
 _spectrum_append_text:
@@ -302,14 +288,7 @@ w_logged:
     ld hl,(w_ret)
     push hl
     ld hl,(w_hl)
-    ld a,(scr)
-    ld b,a
-    ld c,a
-    ld d,a
-    ld e,a
-    add a,0x4b
-    ld (scr),a
-    ret
+{SCRAMBLE_SCR}
 w_tramp:
     ld hl,(w_kernel)
     jp (hl)
@@ -821,19 +800,6 @@ MUTANTS = (
 )
 
 
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
-
-
 def span(vector: Vector, start: str, end: str) -> int:
     return vector.address(end) - vector.address(start)
 
@@ -900,15 +866,8 @@ def run_target(
     _, hit_reference = run_batches(
         build(tmp, f"c_cover_{label}", reference_cover), inputs
     )
-    named = marker_names(native_cover, native_live)
-    missed = [named[i] for i in native_live if not seen(hit_native, i)]
-    assert not missed, (label, "ASM branches missed", missed)
-    missed_c = [i for i in reference_live if not seen(hit_reference, i)]
-    assert not missed_c, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_c),
-    )
+    check_covered(label, "ASM", hit_native, native_cover, native_live)
+    check_covered(label, "C", hit_reference, reference_cover, reference_live)
 
     caught = 0
     for n, (pattern, repl) in enumerate(MUTANTS):
@@ -933,7 +892,7 @@ def run_target(
     return (
         f"[OK] {label} wire/identity builders: ASM = C on {len(inputs)} cases "
         f"({per}; {len(kinds)} kind/call-count outcomes), stack no deeper, "
-        f"{len(named)} named ASM branches and {len(reference_live)} C markers "
+        f"{len(native_live)} named ASM branches and {len(reference_live)} C markers "
         f"reached, {caught} mutants caught; {size_report(asm_vector, c_vector)}"
     )
 

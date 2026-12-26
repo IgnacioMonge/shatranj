@@ -20,9 +20,16 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import (
+    FILL_STACK,
+    LOG_A,
+    RESULT_START,
+    SAVE_REGS_SCAN,
+    helpers,
+    result_next,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT
 
 SOURCE = "src/spectrum/ui/gui.c"
 ASM_NAMES = (
@@ -107,16 +114,7 @@ HARNESS = f"""
 SECTION code_user
 INCLUDE "asm/spectrum/timer_roll_layout.inc"
 _gui_notice_cells EQU {NOTICE}
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 frame_case:
     ld hl,(case_ptr)
     ld de,k_op
@@ -154,12 +152,7 @@ zero_log:
     djnz zero_log
     ld hl,log_buf
     ld (log_ptr),hl
-    ld hl,0xfe00
-    ld b,0xf0
-fill_stack:
-    ld (hl),0xa5
-    inc hl
-    djnz fill_stack
+{FILL_STACK}
     ld bc,0x5555
     ld de,0x6666
     ld a,(k_arg)
@@ -209,19 +202,7 @@ op_notify:
     pop af
     ld (rec_args + 4),a
 op_done:
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    ld hl,0xfe00
-    ld b,0xf0
-scan_stack:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    djnz scan_stack
-scanned:
-    ld (stack_low),hl
+{SAVE_REGS_SCAN}
     ld hl,(log_ptr)
     ld de,log_buf
     or a
@@ -242,18 +223,7 @@ scanned:
     ld de,(result_ptr)
     ld bc,{RECORD}
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,frame_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{result_next("frame_case")}
 ; HL = pool + A
 pool_at:
     ld hl,pool
@@ -338,15 +308,7 @@ stub_trash:
     ld hl,0x5a5a
     ld a,0xc3
     ret
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
+{LOG_A}
 k_op: defb 0
 k_arg: defb 0
 k_nerror: defb 0
@@ -480,12 +442,13 @@ MUTANTS = (
     (r"(jr\s+)c(,gui_tick_notice)", r"\g<1>nc\2"),
     (r"(ld\s+\(hl\),)0(\s+ld\s+hl,_move_marker_visible)", r"\g<1>1\2"),
     (r"(xor\s+)1", r"\g<1>3"),
-    (r"(ld\s+hl,_notice_error\s+ld\s+a,\(hl\)\s+or\s+a\s+jr\s+)nz", r"\g<1>z"),
-    (r"(dec\s+hl\s+or\s+\(hl\)\s+jr\s+)z", r"\g<1>nz"),
+    (r"(ld\s+hl,_notice_ticks\s+ld\s+a,\(hl\)\s+or\s+a\s+jr\s+)z", r"\g<1>nz"),
+    (r"(ld\s+hl,)_notice_ticks(\s+ld\s+a,\(hl\))", r"\1_notice_error\2"),
     (r"dec(\s+\(hl\)\s+jr\s+nz,gui_tick_time)", r"inc\1"),
     (r"(dec\s+\(hl\)\s+jr\s+)nz(,gui_tick_time)", r"\g<1>z\2"),
     (r"(ld\s+\(_gui_notice_cells)(\),a)", r"\1 + 1\2"),
     (r"(ld\s+\()_notice_success(\),a)", r"\1_notice_error\2"),
+    (r"(ld\s+\(_notice_success\),a\s+inc\s+hl\s+)ld\s+\(hl\),a", r"\g<1>nop"),
     (r"(dec\s+a\s+jr\s+)z(,gui_tick_time)", r"\g<1>nz\2", CLASSIC),
     (r"(call\s+_spectrum_render_notice)\b", r"\1_error"),
     (r"pop(\s+)hl(\s+jp\s+_spectrum_gui_time_changed)", r"ld\1l,0\2"),

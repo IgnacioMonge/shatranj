@@ -29,6 +29,14 @@ EXTRA_PAGES = 0
 # Tail pages: full 4 KB images after the overlay pages (the ULA 3D kernel).
 # The preload reserves and fills them like overlay pages; the resident finds
 # them at ovl_atlas_tail_page in its page table.
+# GAME: CPU borrows the first pages for its engine and refills them from
+# SHATRANJ.DAT when it ends (asm/spectrum/computer_spxn.inc). Only overlays
+# that game never runs may live there. PGN_TEXT also owns SAVE overwrite.
+COMPUTER_PAGES = 5
+COMPUTER_IDLE = frozenset((
+    "MQTT_CONNECT", "MQTT_TX", "DIRECT", "CONTROL", "TIME", "LINK", "REVIEW_IO",
+    "REVIEW", "STUDY", "REVIEW_PGN", "PGN_TAG", "PGN_SAN",
+))
 PAGE_LEN_OFFSET = 9  # v2 header: page count at 8, then one length word per page.
 PAGE_TABLE_MAX = 32  # _spxn_overlay_page_table 0x6800..0x681F
 _OVERLAY_BLOCK_SIZE = os.environ.get("OVERLAY_BLOCK_SIZE", "2048").strip()
@@ -62,6 +70,8 @@ SOURCE_SUFFIXES = {".asm", ".c", ".h", ".inc", ".json", ".py"}
 # 0x3800 that ends below the bank signature at 0x3DE0 (esxDOS 0.8.9 reserves
 # 0x3DF0-0x3DFF for its NMI). Bank 15 holds the ULA 3D kernel. Hot overlays
 # first: the per-ply game set from the 2026-10-29 load traces, then REVIEW.
+# GAME: CPU takes banks 12-14 (asm/spectrum/computer_bridge.asm), so the
+# overlays it runs on every move lead and get bank 11.
 DIV_BANKS = 4
 DIV_FULL_SLOTS = 3
 DIV_WINDOW_HI = 0x20
@@ -69,7 +79,7 @@ DIV_TAIL_HI = 0x38
 DIV_SIG_ADDR = 0x3DE0
 DIV_TAIL_LIMIT = DIV_SIG_ADDR - DIV_TAIL_HI * 256
 DIV_PRIORITY = [
-    "DIRECT", "RULES", "INPUT_EDIT", "BOARD", "GUI_LOG", "SAVELOAD",
+    "BOARD", "RULES", "GUI_LOG", "INPUT_EDIT", "DIRECT", "SAVELOAD",
     "RECOVERY", "MQTT_TX", "CONTROL", "REVIEW_PGN", "PGN_SAN", "REVIEW_IO",
     "STUDY", "PGN_TEXT", "REVIEW", "MENU_LOGIC",
 ]
@@ -82,8 +92,11 @@ def div_slots(names: list[str] | None, sizes: list[int]) -> list[int]:
     slots = [0] * len(sizes)
     if names is None:
         return slots
-    full = [(DIV_WINDOW_HI + 8 * slot) | bank
-            for bank in range(DIV_BANKS) for slot in range(DIV_FULL_SLOTS)]
+    full = [
+        (DIV_WINDOW_HI + 8 * slot) | bank
+        for bank in range(DIV_BANKS)
+        for slot in range(DIV_FULL_SLOTS)
+    ]
     tail = [DIV_TAIL_HI | bank for bank in range(DIV_BANKS)]
     for name in DIV_PRIORITY:
         if name not in names:
@@ -97,6 +110,16 @@ def div_slots(names: list[str] | None, sizes: list[int]) -> list[int]:
         elif full:
             slots[index] = full.pop(0)
     return slots
+
+
+def div_lost(names: list[str], sizes: list[int]) -> list[str]:
+    """Hot overlays left on the SD because no cache slot was free."""
+    slots = div_slots(names, sizes)
+    return [
+        name for name in DIV_PRIORITY
+        if name in names and 0 < sizes[names.index(name)] <= 2048
+        and not slots[names.index(name)]
+    ]
 
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -198,6 +221,9 @@ def write_table(
             f"ovl_atlas_fingerprint_{index} EQU {value}"
             for index, value in enumerate(fingerprint)
         ],
+        f"ovl_div_sig_addr EQU {DIV_SIG_ADDR:#06x}",
+        "; The Classic boot capsule reads the resident copy in the home bank.",
+        "IFNDEF ovl_atlas_table",
         "ovl_atlas_table:",
     ]
     lines += [f"    DW {boundary}" for boundary in boundaries]
@@ -205,10 +231,10 @@ def write_table(
     lines += [
         "; Classic 48K divMMC cache slot per id: window high byte | bank - 11,",
         "; 0 = SD only (tools/gen_overlay_atlas.py div_slots).",
-        f"ovl_div_sig_addr EQU {DIV_SIG_ADDR:#06x}",
         "ovl_div_slots:",
         *[f"    DB {slot:#04x}" + (f" ; {names[i]}" if names and slot else "")
           for i, slot in enumerate(slots)],
+        "ENDIF",
     ]
     text = "\n".join(lines) + "\n"
     return replace_if_changed(path, text.encode("ascii"))
@@ -234,21 +260,40 @@ def write_paged_table(
     return replace_if_changed(path, ("\n".join(lines) + "\n").encode("ascii"))
 
 
-def pack_pages(sizes: list[int], page_size: int = PAGE_SIZE) -> list[tuple[int, int]]:
-    """First-fit decreasing (ties by overlay id): (page, offset) per overlay."""
-    fill: list[int] = []
+def pack_pages(
+    sizes: list[int], page_size: int = PAGE_SIZE, idle: frozenset[int] = frozenset()
+) -> list[tuple[int, int]]:
+    """First-fit decreasing (ties by overlay id): (page, offset) per overlay.
+    The first COMPUTER_PAGES pages take only idle overlays, when there are any."""
+    first = COMPUTER_PAGES if idle else 0
+    fill = [0] * first
     placement = [(0, 0)] * len(sizes)
-    for index in sorted(range(len(sizes)), key=lambda i: (-sizes[i], i)):
+    order = sorted(range(len(sizes)), key=lambda i: (-sizes[i], i))
+
+    def place(index: int, pages: range) -> bool:
         size = sizes[index]
         if size > page_size:
             raise SystemExit(f"overlay {index} too large for a page: {size} bytes")
-        page = next((p for p, used in enumerate(fill) if used + size <= page_size),
-                    len(fill))
-        if page == len(fill):
-            fill.append(0)
+        page = next((p for p in pages if fill[p] + size <= page_size), None)
+        if page is None:
+            return False
         placement[index] = (page, fill[page])
         fill[page] += size
+        return True
+
+    left = [i for i in order if i in idle and not place(i, range(first))]
+    if not all(fill):
+        raise SystemExit(f"GAME: CPU needs {first} pages of overlays it never runs")
+    for index in [i for i in order if i not in idle] + left:
+        if not place(index, range(first, len(fill))):
+            fill.append(0)
+            place(index, range(len(fill) - 1, len(fill)))
     return placement
+
+
+def place_overlays(names: list[str], sizes: list[int]) -> list[tuple[int, int]]:
+    return pack_pages(sizes, idle=frozenset(
+        i for i, name in enumerate(names) if name in COMPUTER_IDLE))
 
 
 def page_lengths(placement: list[tuple[int, int]], sizes: list[int]) -> list[int]:
@@ -295,14 +340,21 @@ def with_tail(lengths: list[int], tail_pages: int) -> list[int]:
 
 
 def build_paged_header(
-    placement: list[tuple[int, int]], lengths: list[int], binding: bytes = b""
+    placement: list[tuple[int, int]],
+    lengths: list[int],
+    binding: bytes = b"",
+    *,
+    omit_borrowed: bool = False,
 ) -> bytes:
     check_paged_layout(placement, lengths)
     header = bytearray(MAGIC)
     header += bytes((PAGED_VERSION, len(placement)))
     header += struct.pack("<H", HEADER_LEN)
     header += bytes((len(lengths),))
-    header += b"".join(struct.pack("<H", length) for length in lengths)
+    stored_lengths = (
+        [0] * COMPUTER_PAGES + lengths[COMPUTER_PAGES:] if omit_borrowed else lengths
+    )
+    header += b"".join(struct.pack("<H", length) for length in stored_lengths)
     header += bytes(HEADER_LEN - len(header))
     header[FINGERPRINT_OFFSET:HEADER_LEN] = paged_fingerprint(
         placement, lengths, binding
@@ -310,9 +362,28 @@ def build_paged_header(
     return bytes(header)
 
 
+def select_relac_page(lengths: list[int], tail_pages: int, relac_reserve: int) -> int | None:
+    if relac_reserve <= 0:
+        return None
+    if relac_reserve > PAGE_SIZE:
+        raise SystemExit(f"[ERR] relac reserve {relac_reserve} exceeds page size {PAGE_SIZE}")
+    ovl_pages = len(lengths) - tail_pages
+    for page in reversed(range(COMPUTER_PAGES, ovl_pages)):
+        if PAGE_SIZE - lengths[page] >= relac_reserve:
+            return page
+    raise SystemExit(
+        f"[ERR] no non-borrowed overlay page has {relac_reserve} free tail bytes for CX5 relac"
+    )
+
+
 def write_spxn_table(
-    path: Path, placement: list[tuple[int, int]], lengths: list[int], binding: bytes = b"",
-    extra_pages: int = EXTRA_PAGES, tail_pages: int = 0,
+    path: Path,
+    placement: list[tuple[int, int]],
+    lengths: list[int],
+    binding: bytes = b"",
+    extra_pages: int = EXTRA_PAGES,
+    tail_pages: int = 0,
+    relac_page: int | None = None,
 ) -> bool:
     """lengths include the tail pages."""
     check_paged_layout(placement, lengths, extra_pages)
@@ -331,6 +402,7 @@ def write_spxn_table(
         f"ovl_atlas_page_len_offset EQU {PAGE_LEN_OFFSET}",
         f"ovl_atlas_tail_page EQU {len(lengths) - tail_pages}",
         f"ovl_atlas_tail_pages EQU {tail_pages}",
+        *([f"ovl_atlas_relac_page EQU {relac_page}"] if relac_page is not None else []),
         *[
             f"ovl_atlas_fingerprint_{index} EQU {value}"
             for index, value in enumerate(fingerprint)
@@ -345,16 +417,21 @@ def write_spxn_table(
     return replace_if_changed(path, ("\n".join(lines) + "\n").encode("ascii"))
 
 
-def paged_image(
-    build_dir: Path, zx_name: str, names: list[str], flat: list[bytes], binding: bytes,
+def _assemble_paged_image(
+    build_dir: Path,
+    zx_name: str,
+    names: list[str],
+    flat: list[bytes],
+    binding: bytes,
     tail: bytes = b"",
-) -> tuple[bytes, list[tuple[int, int]], list[int]]:
-    """Header plus page images; validates every relinked overlay against pass 1.
-    tail: whole pages appended after the overlay pages."""
+    *,
+    omit_borrowed: bool = False,
+) -> tuple[bytes, list[bytearray], list[tuple[int, int]], list[int]]:
+    """Build the Spectranext header and page buffers; validate relinked overlays."""
     if len(tail) % PAGE_SIZE:
         raise SystemExit(f"tail image is {len(tail)} bytes, not whole {PAGE_SIZE}-byte pages")
     sizes = [len(data) for data in flat]
-    placement = pack_pages(sizes)
+    placement = place_overlays(names, sizes)
     lengths = page_lengths(placement, sizes)
     pages = [bytearray(length) for length in lengths]
     for start in range(0, len(tail), PAGE_SIZE):
@@ -375,7 +452,25 @@ def paged_image(
             if target != flat_target + offset or not origin <= target < origin + len(data):
                 raise SystemExit(f"{name} entry {entry} at {target:#06x} is outside its overlay")
         pages[page][offset:offset + len(paged)] = paged
-    header = build_paged_header(placement, lengths, binding)
+    header = build_paged_header(
+        placement, lengths, binding, omit_borrowed=omit_borrowed
+    )
+    return header, pages, placement, lengths
+
+
+def paged_image(
+    build_dir: Path,
+    zx_name: str,
+    names: list[str],
+    flat: list[bytes],
+    binding: bytes,
+    tail: bytes = b"",
+) -> tuple[bytes, list[tuple[int, int]], list[int]]:
+    """Header plus page images; validates every relinked overlay against pass 1.
+    tail: whole pages appended after the overlay pages."""
+    header, pages, placement, lengths = _assemble_paged_image(
+        build_dir, zx_name, names, flat, binding, tail
+    )
     return header + b"".join(pages), placement, lengths
 
 
@@ -450,9 +545,13 @@ def main() -> int:
                         help="Spectranext: whole pages after the overlay pages")
     parser.add_argument("--tail-image", type=Path,
                         help="their content (final pack); the bootstrap needs only the count")
+    parser.add_argument("--relac-reserve", type=int, default=0,
+                        help="Spectranext: require this many free tail bytes on a non-borrowed OVL page")
+    parser.add_argument("--borrowed-out", type=Path,
+                        help="Spectranext: omit borrowed pages 0..4 from the OVL pack and write them here")
     args = parser.parse_args()
-    if args.tail_pages and args.block_size != PAGE_SIZE:
-        raise SystemExit("tail pages need the Spectranext page layout")
+    if (args.tail_pages or args.relac_reserve or args.borrowed_out is not None) and args.block_size != PAGE_SIZE:
+        raise SystemExit("tail pages / relac reserve / borrowed-out need the Spectranext page layout")
     if args.block_size not in (2048, 4096, 8192):
         raise SystemExit("block size must be 2048, 4096 or 8192")
     size_limit = args.block_size if args.size_limit is None else args.size_limit
@@ -487,10 +586,17 @@ def main() -> int:
             write_paged_table(args.asm_out, [size for _offset, size in entries], binding)
         elif args.block_size == PAGE_SIZE:
             sizes = [size for _offset, size in entries]
-            placement = pack_pages(sizes)
-            write_spxn_table(args.asm_out, placement,
-                             with_tail(page_lengths(placement, sizes), args.tail_pages),
-                             binding, tail_pages=args.tail_pages)
+            placement = place_overlays(order, sizes)
+            lengths = with_tail(page_lengths(placement, sizes), args.tail_pages)
+            relac_page = select_relac_page(lengths, args.tail_pages, args.relac_reserve)
+            write_spxn_table(
+                args.asm_out,
+                placement,
+                lengths,
+                binding,
+                tail_pages=args.tail_pages,
+                relac_page=relac_page,
+            )
         else:
             write_table(args.asm_out, entries, binding, order)
         return 0
@@ -500,9 +606,7 @@ def main() -> int:
         path = args.build_dir / f"{args.name}_{name}.OVL"
         data = path.read_bytes()
         if len(data) > size_limit:
-            raise SystemExit(
-                f"{path} too large: {len(data)} bytes (max {size_limit})"
-            )
+            raise SystemExit(f"{path} too large: {len(data)} bytes (max {size_limit})")
         entries.append((name, data))
 
     offset = HEADER_LEN
@@ -526,11 +630,33 @@ def main() -> int:
         if len(tail) != args.tail_pages * PAGE_SIZE:
             raise SystemExit(f"--tail-image must hold {args.tail_pages} pages, "
                              f"got {len(tail)} bytes")
-        image, placement, lengths = paged_image(
-            args.build_dir, args.name, order, [data for _name, data in entries], binding,
-            tail,
-        )
-        replace_if_changed(args.out, image)
+        if args.borrowed_out is not None:
+            header, pages, placement, lengths = _assemble_paged_image(
+                args.build_dir,
+                args.name,
+                order,
+                [data for _name, data in entries],
+                binding,
+                tail,
+                omit_borrowed=True,
+            )
+            if len(pages) < COMPUTER_PAGES:
+                raise SystemExit("Spectranext atlas has fewer pages than borrowed slots")
+            replace_if_changed(args.out, header + b"".join(pages[COMPUTER_PAGES:]))
+            borrowed = b"".join(
+                bytes(page).ljust(PAGE_SIZE, b"\0") for page in pages[:COMPUTER_PAGES]
+            )
+            replace_if_changed(args.borrowed_out, borrowed)
+        else:
+            image, placement, lengths = paged_image(
+                args.build_dir,
+                args.name,
+                order,
+                [data for _name, data in entries],
+                binding,
+                tail,
+            )
+            replace_if_changed(args.out, image)
         if args.sizes_out is not None:  # stdout otherwise carries the sizes JSON
             fill = sum(lengths)
             print(f"[OK] Spectranext logical pages: {len(lengths)}/{MAX_PAGES}, "
@@ -544,14 +670,25 @@ def main() -> int:
                 args.asm_out, [len(data) for _name, data in entries], binding
             )
         elif args.block_size == PAGE_SIZE:
-            changed = write_spxn_table(args.asm_out, placement, lengths, binding,
-                                       tail_pages=args.tail_pages)
+            relac_page = select_relac_page(lengths, args.tail_pages, args.relac_reserve)
+            changed = write_spxn_table(
+                args.asm_out,
+                placement,
+                lengths,
+                binding,
+                tail_pages=args.tail_pages,
+                relac_page=relac_page,
+            )
         else:
+            lost = div_lost(order, [size for _offset, size in asm_entries])
+            if lost:
+                raise SystemExit(
+                    f"no 48K divMMC cache slot left for {', '.join(lost)}: only "
+                    f"{DIV_BANKS * DIV_FULL_SLOTS} hot overlays may exceed "
+                    f"{DIV_TAIL_LIMIT} bytes (shrink one or edit DIV_PRIORITY)")
             changed = write_table(args.asm_out, asm_entries, binding, order)
         if args.changed_stamp is not None:
-            replace_if_changed(
-                args.changed_stamp, b"1\n" if changed else b"0\n"
-            )
+            replace_if_changed(args.changed_stamp, b"1\n" if changed else b"0\n")
     sizes["HINTS"] = 0
     sizes["STATUS"] = 0
     sizes["total"] = args.out.stat().st_size

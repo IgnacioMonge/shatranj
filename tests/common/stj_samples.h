@@ -1,5 +1,5 @@
-/* Exact bytes of work/stj2/muestras/PARTIDA1.STJ (STJ1) and PARTIDA2.STJ
-   (STJ2), written by work/stj2/stj2_mock.py: 1.e4 e5 2.Nf3 Nc6 3.Bc4,
+/* Exact bytes of PARTIDA1.STJ (STJ1) and PARTIDA2.STJ (STJ2) under
+   tests/fixtures/stj/: 1.e4 e5 2.Nf3 Nc6 3.Bc4,
    TAKEBACK, 3.Bb5 a6 4.Ba4; STJ2 adds six notes (the last one empty). */
 #ifndef NETCHESSZX_TEST_STJ_SAMPLES_H
 #define NETCHESSZX_TEST_STJ_SAMPLES_H

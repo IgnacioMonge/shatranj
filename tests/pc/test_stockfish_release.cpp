@@ -1,3 +1,4 @@
+#include "check.h"
 #include "pc/client/stockfish_release.h"
 
 #include <QDir>
@@ -6,16 +7,6 @@
 #include <QTemporaryDir>
 
 #include <cstdio>
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 static const char kRelease[] = R"({
   "tag_name": "sf_19",

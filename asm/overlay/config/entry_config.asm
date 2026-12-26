@@ -2,20 +2,16 @@ SECTION code_user
 
 PUBLIC _config_load_ovl_entry
 PUBLIC _config_save_ovl_entry
-PUBLIC _config_defaults_ovl_entry
 
 EXTERN _config_load_ovl
 EXTERN _config_save_ovl
-EXTERN _config_defaults_ovl
 
-    DEFB 3
+    DEFB 2
     DW _config_load_ovl_entry
     DW _config_save_ovl_entry
-    DW _config_defaults_ovl_entry
 
 DEFC _config_load_ovl_entry = _config_load_ovl
 DEFC _config_save_ovl_entry = _config_save_ovl
-DEFC _config_defaults_ovl_entry = _config_defaults_ovl
 
 ; Keep READ and CLOSE errors distinct from a successful short or empty file.
 ; L = zero on success. _esx_result retains the byte count across CLOSE.

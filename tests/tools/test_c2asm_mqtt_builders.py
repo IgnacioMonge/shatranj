@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run production PUBLISH/SUBSCRIBE opcodes against their portable C oracles.
 
-SUBSCRIBE is compiled from MQTT_CONNECT with the overlay flags. Compare
+Check both overlay copies of PUBLISH on Classic and SpectraNext. Compare
 the entire arena and verify caller cleanup, arguments, IX and IY on every call.
 """
 
@@ -11,16 +11,18 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions, compile_module
+from c2asm_calls import PASS_COMPARE, PASS_END, PASS_RAN, pass_abi
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions, compile_module
 from test_c2asm_mqtt_publish_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 
 ARENA_SIZE = 768
 OUT, TOPIC, PAYLOAD = 32, 256, 512
 BATCH_SIZE = 16
 
-HARNESS = """
+HARNESS = (
+    """
 SECTION code_user
 test_start:
     ld sp,0xff00
@@ -65,17 +67,9 @@ entry_call:
     ldir
     ld hl,{argc}
     add hl,sp
-    ld sp,hl
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    call check_abi
-    ld a,(mismatch)
-    or a
-    jp nz,finish
-    ld a,(pass)
-    or a
-    jr nz,compare_output
+    ld sp,hl"""
+    + PASS_RAN
+    + """
     ld a,(return_value)
     ld (reference_return),a
     ld hl,arena
@@ -102,56 +96,17 @@ compare_output:
     ld a,(case_count)
     cp (hl)
     jp nz,next_case
-    jr finish
-output_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-check_abi:
-    ld hl,(saved_sp)
-    ld de,0xff00
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(callee_sp)
-    ld de,0xff00-{argc}
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr nz,abi_bad
+    jr finish"""
+    + PASS_END
+    + pass_abi("0xff00-{argc}")
+    + """
     ld hl,arguments
     ld de,args_after
     ld bc,{argc}
     call compare_bytes
-    ret z
-abi_bad:
-    ld a,2
-    ld (mismatch),a
-    ret
-compare_bytes:
-    ld a,(de)
-    cp (hl)
-    ret nz
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_bytes
-    ret
+    ret z"""
+    + PASS_COMPARE
+    + """
 test_result: DEFB 255
 mismatch: DEFB 0
 case_count: DEFB 0
@@ -171,6 +126,7 @@ arena_seed: DEFS 768
 reference_arena: DEFS 768
 script: DEFS {script_size}
 """
+)
 
 
 @dataclass
@@ -218,13 +174,17 @@ def cases(kind: str) -> list[Case]:
 def compile_builder(kind: str, defines: tuple[str, ...], native: int, tmp: Path) -> str:
     symbol = f"_spectrum_mqtt_{kind}:\n"
     options = defines + (f"-DMQTT_{kind.upper()}_ASM={native}",)
-    if kind == "subscribe":
+    if kind == "subscribe" or "-DNETCHESSZX_NEXT" not in defines:
         asm = compile_module(ROOT / "src/spectrum/overlay/mqtt_connect_ovl.c",
-                             tmp / f"subscribe_{native}.asm", options)
+                             tmp / f"connect_{native}.asm", options)
         body = asm.split(symbol, 1)[1]
         for end in ("\n;\t---------------------------------", "\n\tSECTION IGNORE"):
             body = body.split(end, 1)[0]
         body = symbol + body + "\n"
+        if kind == "publish" and native:
+            tx = compile_module(ROOT / "src/spectrum/overlay/mqtt_tx_ovl.c",
+                                tmp / "tx.asm", options)
+            assert body in tx, "PUBLISH differs between MQTT_CONNECT and MQTT_TX"
     else:
         body = compile_functions("src/spectrum/transport/mqtt_min.c",
                                  (f"spectrum_mqtt_{kind}",), options, tmp)
@@ -238,7 +198,7 @@ def run_target(label: str, defines: tuple[str, ...], kind: str) -> None:
         tmp = Path(name)
         bodies = "".join(compile_builder(kind, defines, native, tmp) for native in (0, 1))
         harness = HARNESS.format(argc=argc, kind=kind, script_size=(ARENA_SIZE + argc) * BATCH_SIZE)
-        vector = Vector(tmp, kind, harness + bodies + helpers(), [d[2:] for d in defines] + ["__SDCC_IX"])
+        vector = Vector(tmp, kind, harness + bodies + helpers(), [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"])
         assert len(vector.original) < 0x7000, "batch overlaps caller stack"
         for start in range(0, len(inputs), BATCH_SIZE):
             batch = inputs[start:start + BATCH_SIZE]

@@ -12,7 +12,7 @@
    is_local_piece() and cursor_try_square() are folded into it. */
 #ifndef APP_UX_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT) && \
+    !defined(NETCHESSZX_HOST_SESSION_TEST) && \
     !(defined(APP_KEY_ASM) && !APP_KEY_ASM && defined(APP_LOOP_ASM) && !APP_LOOP_ASM)
 #define APP_UX_ASM 1
 #else

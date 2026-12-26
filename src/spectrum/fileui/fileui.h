@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 /* Overlay actions mirror SPECTRUM_OVL_FILEUI_ACT_* in overlay_context.h;
-   OVERWRITE is the resident S-key action. The app cannot include overlays. */
+   OVERWRITE is also the resident S-key action. The app cannot include
+   overlays. */
 #define SPECTRUM_FILEUI_ACT_NONE 0u
 #define SPECTRUM_FILEUI_ACT_LOAD 1u
 #define SPECTRUM_FILEUI_ACT_SAVE 2u

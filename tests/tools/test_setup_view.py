@@ -11,7 +11,7 @@ import re
 import tempfile
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 
 HARNESS = r"""
@@ -191,6 +191,7 @@ _edit_buf: DEFW 0
 _edit_max: DEFB 0
 _spectrum_next_3d_start_view: DEFB 0
 _netchesszx_audio_mute: DEFB 0
+_netchesszx_cpu_level: DEFB 0
 test_aux: DEFB 0
 next3d_mode: DEFB 0
 c3d_dirty: DEFB 0
@@ -280,7 +281,7 @@ def test_setup_view() -> None:
             elif target == "Next":
                 flags = 0x6A
             else:
-                flags = 0x4B
+                flags = 0x6B
             expected = bytes(
                 (
                     final_dirty,
@@ -324,46 +325,34 @@ def test_setup_view() -> None:
             assert actual[2] == cursor, (target, view, piece, key, normal, actual.hex())
         print(f"Setup SET {target}: {len(keys)} keyboard cases passed")
 
-        # ENTER/SPACE commit the third set through the normal Setup path in
-        # either view. An unanswered SET commits the set it shows and moves to
-        # HINTS; an answered one steps to the next set and stays. A set that
-        # fails to load leaves the loaded one committed.
+        # ENTER/SPACE step to the next set and stay on SET through the normal
+        # Setup path in either view. A set that fails to load leaves the loaded
+        # one committed.
         commits = list(product((0, 1), range(3), (0, 1), (13, 32)))
-        for answered in (0, 1):
-            commit_harness = harness.replace("ld a, ROW_VIEW", "ld a, ROW_SET", 1)
-            commit_harness = commit_harness.replace(
-                "normal_step:\n",
-                f"normal_step:\n    ld a, {1 if answered else 2}\n"
-                "    ld (_setup_focus_choice + 5), a\n",
-            )
-            if not answered:
-                commit_harness = commit_harness.replace(
-                    "    ld hl, 0x0fff\n"
-                    "    ld (_setup_defined_mask), hl\n",
-                    "    ld hl, 0x0eff\n"
-                    "    ld (_setup_defined_mask), hl\n"
-                    "    ld hl, 0x0fff\n",
-                    1,
-                )
-                assert "0x0eff" in commit_harness
-            log = run(
-                "setup_set_commit_",
-                commit_harness,
-                [
-                    f"DEFB 1,{piece},{load_ok},1,0,{view},0,{key},1"
-                    for view, piece, load_ok, key in commits
-                ],
-            )
-            for index, (view, piece, load_ok, key) in enumerate(commits):
-                accepted = bool(load_ok or piece == 2)
-                after = 2 if accepted else piece
-                actual = log[index * 15 : (index + 1) * 15]
-                case = (target, answered, commits[index], actual.hex())
-                assert actual[1] == (actual[0] ^ 1) + 1, case
-                assert actual[2] == (9 if accepted and not answered else 8), case
-                assert actual[9:11] == bytes((after, after)), case
-                assert actual[12:14] == bytes((after, after)), case
-        print(f"Setup SET commit {target}: {2 * len(commits)} enter/space/load-failure cases passed")
+        commit_harness = harness.replace("ld a, ROW_VIEW", "ld a, ROW_SET", 1)
+        commit_harness = commit_harness.replace(
+            "normal_step:\n",
+            "normal_step:\n    ld a, 1\n"
+            "    ld (_setup_focus_choice + 5), a\n",
+        )
+        log = run(
+            "setup_set_commit_",
+            commit_harness,
+            [
+                f"DEFB 1,{piece},{load_ok},1,0,{view},0,{key},1"
+                for view, piece, load_ok, key in commits
+            ],
+        )
+        for index, (view, piece, load_ok, key) in enumerate(commits):
+            accepted = bool(load_ok or piece == 2)
+            after = 2 if accepted else piece
+            actual = log[index * 15 : (index + 1) * 15]
+            case = (target, commits[index], actual.hex())
+            assert actual[1] == (actual[0] ^ 1) + 1, case
+            assert actual[2] == 8, case
+            assert actual[9:11] == bytes((after, after)), case
+            assert actual[12:14] == bytes((after, after)), case
+        print(f"Setup SET commit {target}: {len(commits)} enter/space/load-failure cases passed")
 
         # ENTER/SPACE toggle an answered COLOR or NOTAT and keep the cursor.
         # The arrows change no value: COLOR and NOTAT share a line, so either
@@ -416,23 +405,47 @@ def test_setup_view() -> None:
             assert actual[14] == (mute ^ 1 if select else mute), case
         print(f"Setup SOUND {target}: {len(audio_keys)} toggle/arrow cases passed")
 
-        # UP/DOWN walk every control in reading order: NOTAT and COLOR on one
-        # line, VIEW and SOUND on the next; LEFT/RIGHT move between the two
-        # controls of a line. In a game, under GAME: REVIEW, where COLOR
+        # CREATE + MQTT on ROW_LINK2 cycles the broker (C -> D -> E -> C),
+        # marks the config dirty, and requests FLAG_ACTION_UI so ACTION
+        # switches from EDIT to SAVE immediately (B2).
+        broker_harness = harness.replace("ld a, ROW_VIEW", "ld a, ROW_LINK2", 1)
+        broker_harness = broker_harness.replace(
+            "    ld (test_aux), a\n",
+            "    ld (_netchesszx_mqtt_code + 1), a\n",
+            1,
+        )
+        broker_harness = broker_harness.replace(
+            "    ld a, (set_text_view)\n",
+            "    ld a, (_netchesszx_mqtt_code + 1)\n",
+            1,
+        )
+        broker_cases = list(product((0, 1), (ord("C"), ord("D"), ord("E")), (13, 32), (0, 1)))
+        log = run(
+            "setup_broker_",
+            broker_harness,
+            [
+                f"DEFB 1,0,1,1,{dirty},0,{broker},{key},{normal}"
+                for dirty, broker, key, normal in broker_cases
+            ],
+        )
+        assert len(log) == 15 * len(broker_cases), (target, len(log))
+        next_broker = {ord("C"): ord("D"), ord("D"): ord("E"), ord("E"): ord("C")}
+        for index, (dirty, broker, key, normal) in enumerate(broker_cases):
+            actual = log[index * 15 : (index + 1) * 15]
+            case = (target, dirty, chr(broker), key, normal, actual.hex())
+            assert actual[0] == 1, case  # config_dirty
+            assert actual[1] == 1, case  # action_focus = SAVE
+            assert actual[8] == 0x2B, case  # RENDER | PAINT | SUPPRESS | ACTION_UI
+            assert actual[14] == next_broker[broker], case
+        print(f"Setup BROKER {target}: {len(broker_cases)} broker-cycle ACTION_UI cases passed")
+
+        # LEFT/RIGHT move between the two controls of a line: NOTAT and COLOR,
+        # VIEW and SOUND. In a game, under GAME: REVIEW, where COLOR
         # shows and NAME and HINTS hide, and in JOIN, where COLOR hides and
         # NOTAT keeps its line alone. MENU_CONFIG's UP/DOWN walk is checked in
         # tests/spectrum/setup_menu_render_vector.asm.
         moves = [
             # (cursor, focus, key, cursor after in a game, under REVIEW, JOIN)
-            (6, 0, 0x81, 11, 4, 11),
-            (6, 0, 0x82, 5, 5, 14),
-            (5, 0, 0x81, 6, 6, 6),
-            (5, 0, 0x82, 14, 14, 14),
-            (14, 0, 0x81, 5, 5, 6),
-            (14, 0, 0x82, 15, 7, 15),
-            (15, 0, 0x81, 14, 14, 14),
-            (15, 0, 0x82, 7, 7, 7),
-            (7, 0, 0x81, 15, 14, 15),
             (6, 0, 0x83, 5, 5, 6),
             (6, 1, 0x84, 5, 5, 6),
             (5, 0, 0x83, 6, 6, 6),
@@ -441,7 +454,6 @@ def test_setup_view() -> None:
             (14, 1, 0x84, 15, 14, 15),
             (15, 0, 0x83, 14, 14, 14),
             (15, 0, 0x84, 14, 14, 14),
-            (8, 0, 0x82, 9, 10, 9),
             (8, 0, 0x84, 9, 8, 9),
         ]
         walk_cases = [(*move, normal) for move in moves for normal in (0, 1)]

@@ -41,6 +41,7 @@ EXTERN _spectrum_journal_pend
 EXTERN _spectrum_net_background_drain
 EXTERN rcv_scan_both
 EXTERN rcv_crc
+EXTERN rcv_read_exact
 EXTERN rcv_valid
 EXTERN rcv_keep
 
@@ -87,7 +88,7 @@ _recovery_resume_ovl:
     ld a, (RCV_REC + RCV_FLAGS)
     ld (rs_flags), a
     ld hl, (RCV_REC + RCV_COUNT)
-    ld (rs_left), hl
+    ld (rs_total), hl
     ld hl, (RCV_REC + RCV_BODY_CRC)
     ld (rs_want), hl
 IFNDEF NETCHESSZX_SPECTRANEXT
@@ -129,20 +130,27 @@ rs_close_live:
 
 ; Returns A = staged pend value.
 rs_stage_body:
-    xor a
-    ld (rs_src), a
-    ld (rs_dst), a
+    ld hl, rs_zero_start
+    ld b, 5
+rs_zero_lp:
+    ld (hl), 0
+    inc hl
+    djnz rs_zero_lp
     ld a, (rs_flags)
     and RCV_F_UNLINKED
     jr nz, rs_no_body_early
-    ld hl, (rs_left)
+    ld hl, (rs_total)
     ld a, h
     or l
     jr z, rs_no_body_early      ; ply > 0 with no linked record: RESTORED
     bit 7, h
     jr nz, rs_no_body_early     ; beyond the STJ1 record limit
     add hl, hl
-    ld (rs_left), hl            ; bytes to copy
+    ld (rs_write_left), hl
+rs_stage_pass:
+    ld hl, (rs_total)
+    add hl, hl
+    ld (rs_left), hl            ; read full original prefix on both passes
     ld hl, 0xffff
     ld (rs_crc), hl
     ld hl, rs_tmp
@@ -163,7 +171,7 @@ rs_copy:
     ld hl, (rs_left)
     ld a, h
     or l
-    jr z, rs_copied
+    jp z, rs_copied
     ld bc, RS_CHUNK
     or a
     sbc hl, bc
@@ -174,44 +182,58 @@ rs_chunk_full:
     ld a, (rs_src)
     ld (_esx_handle), a
     ld hl, RS_BUF
-    ld (_esx_buf), hl
-    ld (_esx_count), bc
-    call _esx_fread
-    jr c, rs_fail
-    ld hl, (_esx_result)
+    call rcv_read_exact
+    jp nz, rs_fail              ; read error or TMP shorter than linked prefix
+    ld a, (rs_trim)
+    or a
+    jr nz, rs_write_chunk
+    ld a, (rs_chunk)
+    ld c, a
+    call rs_scan_notes          ; reject corrupt text inside an open STJ2 note
+    jp nz, rs_fail
+rs_write_chunk:
+    ld hl, (rs_write_left)
+    ld a, h
+    or l
+    jr z, rs_crc_chunk
     ld bc, (rs_chunk)
     or a
     sbc hl, bc
-    jr nz, rs_fail              ; TMP shorter than the linked prefix
+    jr nc, rs_wr_store
+    ld bc, (rs_write_left)
+    ld hl, 0
+rs_wr_store:
+    ld (rs_write_left), hl
+    push bc
     ld a, (rs_dst)
     ld (_esx_handle), a
     ld hl, RS_BUF
     ld (_esx_buf), hl
     ld (_esx_count), bc
     call _esx_fwrite
-    jr c, rs_fail
+    pop bc
+    jp c, rs_fail
     ld hl, (_esx_result)
-    ld bc, (rs_chunk)
     or a
     sbc hl, bc
-    jr nz, rs_fail
+    jp nz, rs_fail
+rs_crc_chunk:
     ld hl, (rs_crc)
     ld de, RS_BUF
-    call rcv_crc                ; C = chunk bytes (<= 160)
+    ld bc, (rs_chunk)
+    push bc
+    call rcv_crc                ; C = full chunk bytes read (<= 160)
     ld (rs_crc), hl
     ld hl, (rs_left)
-    ld bc, (rs_chunk)
+    pop bc
     or a
     sbc hl, bc
     ld (rs_left), hl
-    jr rs_copy
+    jp rs_copy
 rs_copied:
     call rs_close_src
-    ld a, (rs_dst)
-    ld (_esx_handle), a
-    xor a
-    ld (rs_dst), a
-    call _esx_fclose
+    ld hl, rs_dst
+    call rs_close_var
     ld a, l
     or a
     jr nz, rs_discard
@@ -219,7 +241,34 @@ rs_copied:
     ld de, (rs_want)
     or a
     sbc hl, de
-    jr nz, rs_discard
+    jr nz, rs_discard           ; verifies BOTH pass 1 and pass 2 against checkpoint CRC
+    ld a, (rs_trim)
+    or a
+    jr nz, rs_ready_flags       ; trim pass verified and wrote the trimmed prefix
+    ld a, (rs_note_words)
+    or a
+    jr z, rs_ready_flags
+    ; Verified prefix ended inside an open STJ2 note. Complete histories reject
+    ; it; partial histories rewrite NEW without those trailing torn words while
+    ; re-verifying the full original prefix CRC across pass 2.
+    ld a, (rs_flags)
+    and RCV_F_PARTIAL
+    jr z, rs_discard
+    ld hl, (rs_total)
+    ld a, (rs_note_words)
+    ld e, a
+    ld d, 0
+    or a
+    sbc hl, de
+    ld a, h
+    or l
+    jr z, rs_discard            ; only a torn note existed: no verifiable body
+    add hl, hl
+    ld (rs_write_left), hl
+    ld a, 1
+    ld (rs_trim), a
+    jp rs_stage_pass
+rs_ready_flags:
     ld a, (rs_flags)
     and RCV_F_PARTIAL           ; bit 0 -> pend bit 6
     rrca
@@ -228,11 +277,8 @@ rs_copied:
     ret
 rs_fail:
     call rs_close_src
-    ld a, (rs_dst)
-    or a
-    jr z, rs_discard
-    ld (_esx_handle), a
-    call _esx_fclose
+    ld hl, rs_dst
+    call rs_close_var
 rs_discard:
     ld hl, rs_new
     call _esx_funlink
@@ -241,12 +287,16 @@ rs_no_body:
     ret
 
 rs_close_src:
-    ld a, (rs_src)
+    ld hl, rs_src
+rs_close_var:
+    ld a, (hl)
     or a
-    ret z
+    jr nz, rs_cv_do
+    ld l, a
+    ret
+rs_cv_do:
+    ld (hl), 0
     ld (_esx_handle), a
-    xor a
-    ld (rs_src), a
     jp _esx_fclose
 
 rs_tmp:
@@ -263,17 +313,25 @@ ELSE
 ; and writes. Every path is staged in low RAM (XFS pages over Page B).
 ; Returns A = staged pend value.
 rs_stage_body:
+    xor a
+    ld (rs_trim), a
+    ld (rs_note_words), a
+    ld (rs_note_left), a
     ld a, (rs_flags)
     and RCV_F_UNLINKED
     jr nz, rs_no_body_early
-    ld hl, (rs_left)
+    ld hl, (rs_total)
     ld a, h
     or l
     jr z, rs_no_body_early      ; ply > 0 with no linked record: RESTORED
     bit 7, h
     jr nz, rs_no_body_early     ; beyond the STJ1 record limit
     add hl, hl
-    ld (rs_left), hl            ; bytes to copy
+    ld (rs_write_left), hl
+rs_stage_pass:
+    ld hl, (rs_total)
+    add hl, hl
+    ld (rs_left), hl
     ld hl, 0xffff
     ld (rs_crc), hl
     ld hl, 0
@@ -311,40 +369,58 @@ rs_chunk_full:
     jp z, rs_discard            ; TMP missing or unseekable: RESTORED
     ld hl, RS_BUF
     ld bc, (rs_chunk)
-    call rcv_read
-    jr c, rs_fail_close
-    ld hl, (_esx_result)
-    ld bc, (rs_chunk)
-    or a
-    sbc hl, bc
-    jr nz, rs_fail_close        ; TMP shorter than the linked prefix
+    call rcv_read_exact
+    jp nz, rs_fail_close        ; read error or TMP shorter than linked prefix
     call _esx_fclose
     ld a, l
     or a
-    jr nz, rs_discard
+    jp nz, rs_discard
+    ld a, (rs_trim)
+    or a
+    jr nz, rs_write_chunk
+    ld a, (rs_chunk)
+    ld c, a
+    call rs_scan_notes
+    jp nz, rs_discard
+rs_write_chunk:
+    ld hl, (rs_write_left)
+    ld a, h
+    or l
+    jr z, rs_crc_chunk
+    ld bc, (rs_chunk)
+    or a
+    sbc hl, bc
+    jr nc, rs_wr_store
+    ld bc, (rs_write_left)
+    ld hl, 0
+rs_wr_store:
+    ld (rs_write_left), hl
+    push bc
     ld hl, rs_new
     ld a, 1
     call rs_open_at
-    jr z, rs_discard
+    pop bc
+    jp z, rs_discard
+    push bc
     ld hl, RS_BUF
     ld (_esx_buf), hl
-    ld hl, (rs_chunk)
-    ld (_esx_count), hl
+    ld (_esx_count), bc
     call _esx_fwrite
+    pop bc
     ld hl, (_esx_result)
-    ld bc, (rs_chunk)
     or a
     sbc hl, bc
-    jr nz, rs_fail_close
+    jp nz, rs_fail_close
     call _esx_fclose
     ld a, l
     or a
-    jr nz, rs_discard
+    jp nz, rs_discard
+rs_crc_chunk:
     ld hl, (rs_crc)
     ld de, RS_BUF
     ld a, (rs_chunk)
     ld c, a
-    call rcv_crc                ; C = chunk bytes (<= 128)
+    call rcv_crc                ; C = full chunk bytes read (<= 128)
     ld (rs_crc), hl
     ld bc, (rs_chunk)
     ld hl, (rs_off)
@@ -360,7 +436,31 @@ rs_copied:
     ld de, (rs_want)
     or a
     sbc hl, de
-    jr nz, rs_discard
+    jr nz, rs_discard           ; verifies BOTH pass 1 and pass 2 against checkpoint CRC
+    ld a, (rs_trim)
+    or a
+    jr nz, rs_ready_flags
+    ld a, (rs_note_words)
+    or a
+    jr z, rs_ready_flags
+    ld a, (rs_flags)
+    and RCV_F_PARTIAL
+    jr z, rs_discard
+    ld hl, (rs_total)
+    ld a, (rs_note_words)
+    ld e, a
+    ld d, 0
+    or a
+    sbc hl, de
+    ld a, h
+    or l
+    jr z, rs_discard
+    add hl, hl
+    ld (rs_write_left), hl
+    ld a, 1
+    ld (rs_trim), a
+    jp rs_stage_pass
+rs_ready_flags:
     ld a, (rs_flags)
     and RCV_F_PARTIAL           ; bit 0 -> pend bit 6
     rrca
@@ -421,12 +521,74 @@ rs_new:
 
 ENDIF
 
+; Scan C even bytes in RS_BUF, tracking an open trailing STJ2 note in
+; (rs_note_words, rs_note_left). Z if valid; NZ if an open note contains a
+; non-text word or an invalid STJ2 note header length (> 32).
+rs_scan_notes:
+    ld a, c
+    srl a
+    ld b, a
+    ld hl, RS_BUF
+rs_sn_word:
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    inc hl
+    ld a, (rs_note_left)
+    or a
+    jr z, rs_sn_outside
+    ld a, d
+    sub 0xa0
+    cp 0x5f
+    jr nc, rs_sn_bad
+    ld a, e
+    sub 0x20
+    cp 0x5f
+    jr nc, rs_sn_bad
+    ex de, hl
+    ld hl, rs_note_words
+    inc (hl)
+    inc hl
+    dec (hl)
+    jr nz, rs_sn_keep
+    dec hl
+    ld (hl), 0
+rs_sn_keep:
+    ex de, hl
+    jr rs_sn_next
+rs_sn_outside:
+    ld a, d
+    cp 0x81
+    jr nz, rs_sn_next
+    ld a, e
+    cp 33
+    jr nc, rs_sn_bad
+    inc a
+    srl a
+    jr z, rs_sn_next
+    ld d, a
+    ld e, 1
+    ld (rs_note_words), de
+rs_sn_next:
+    djnz rs_sn_word
+    xor a
+    ret
+rs_sn_bad:
+    or 1
+    ret
+
 SECTION bss_user
-rs_flags: DEFS 1
-rs_left:  DEFS 2
-rs_chunk: DEFS 2
-rs_crc:   DEFS 2
-rs_want:  DEFS 2
+rs_flags:      DEFS 1
+rs_total:      DEFS 2
+rs_left:       DEFS 2
+rs_write_left: DEFS 2
+rs_chunk:      DEFS 2
+rs_crc:        DEFS 2
+rs_want:       DEFS 2
+rs_zero_start:
+rs_note_words: DEFS 1
+rs_note_left:  DEFS 1
+rs_trim:       DEFS 1
 IFDEF NETCHESSZX_SPECTRANEXT
 rs_off:   DEFS 2
 ELSE

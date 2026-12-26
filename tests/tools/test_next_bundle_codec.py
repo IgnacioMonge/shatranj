@@ -59,11 +59,7 @@ def main(argv: list[str]) -> int:
         bytes((0xE3 if index % 17 else index & 0xFF for index in range(PAGE_SIZE))),
     ]
     raw = b"".join(pages)
-    build_dir = ROOT / "build"
-    build_dir.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix="next_bundle_codec_", dir=build_dir
-    ) as temp_name:
+    with tempfile.TemporaryDirectory(prefix="next_bundle_codec_") as temp_name:
         temp = Path(temp_name)
         first = pack_pages(raw, args.zx0, temp / "first", 16)
         second = pack_pages(raw, args.zx0, temp / "second", 16)

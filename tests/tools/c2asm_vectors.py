@@ -17,11 +17,12 @@ vector and `make full-check` includes it.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -46,7 +47,7 @@ OVERLAY_FLAGS = (
     "-DNETCHESSZX_SDCC_IY",
     "-DNETCHESSZX_FIXED_LOW_RAM",
     f"-I{ROOT / 'src'}",
-    f"-custom-copt-rules={ROOT / 'tools/netchesszx_overlay_copt'}",
+    f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
 )
 
 # Byte-code interpreter: ops fetch their operands from `script`, log through
@@ -241,7 +242,8 @@ def link_and_run(
         )
         text = harness + frame_helpers + stubs
         # The module links against the harness labels, so export them.
-        exports = sorted(set(re.findall(r"^(_\w+):", text, re.MULTILINE)))
+        # Traps too: a resident ASM symbol has no underscore.
+        exports = sorted({*re.findall(r"^(_\w+):", text, re.MULTILINE), *traps})
         harness_asm = tmp / f"{name}_harness.asm"
         harness_asm.write_text(
             "".join(f"PUBLIC {e}\n" for e in exports)
@@ -302,13 +304,26 @@ RESIDENT_FLAGS = (
     "-DATLAS_JOURNAL",
     "-DNETCHESSZX_JOURNAL_HOOK",
     f"-I{ROOT / 'src'}",
-    f"-custom-copt-rules={ROOT / 'tools/netchesszx_bool_copt'}",
+    f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
 )
 # (label, Next semantics, production target defines)
 TARGETS = (
     ("Classic", False, ("-DNETCHESSZX_HIGH_SCRATCH", "-DNETCHESSZX_CLASSIC_BOOT")),
     ("Next", True, ("-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING")),
 )
+# SpectraNext compiles against its driver headers: without them it is skipped.
+SPXN_DIR = Path(os.environ.get("SPXN_DIR", "C:/dev/SpectraNext/driver"))
+SPXN_TARGETS = (
+    (
+        "SpectraNext",
+        False,
+        ("-DNETCHESSZX_SPECTRANEXT", "-DNETCHESSZX_FS_XFS", f"-I{SPXN_DIR}"),
+    ),
+)
+if not (SPXN_DIR / "spxn.h").is_file():
+    print(f"SpectraNext skipped: no driver headers in SPXN_DIR={SPXN_DIR}")
+    SPXN_TARGETS = ()
+ALL_TARGETS = TARGETS + SPXN_TARGETS
 
 
 def compile_functions(
@@ -341,10 +356,32 @@ def compile_functions(
         if any(label in part for part in parts):
             continue  # extra entry inside an earlier naked body
         body = asm.split(label, 1)[1]
-        for end in ("\n;\t---------------------------------", "\n\tSECTION IGNORE"):
+        for end in (
+            "\n;\t---------------------------------",
+            "\n\tSECTION data_compiler",
+            "\n\tSECTION bss_compiler",
+            "\n\tSECTION IGNORE",
+        ):
             body = body.split(end, 1)[0]
         parts.append(label + body + "\n")
-    return "".join(parts)
+    joined = "".join(parts)
+    needed = set(re.findall(r"\b(___str_\d+)\b", joined)) - set(
+        re.findall(r"^(___str_\d+):", joined, re.M)
+    )
+    if needed:
+        rodata = "\n".join(
+            re.findall(
+                r"\tSECTION\s+rodata_compiler\n([\s\S]*?)(?=\n\tSECTION\s+|\Z)",
+                asm,
+            )
+        )
+        chunks = re.split(r"(?m)^([A-Za-z_.$?][A-Za-z0-9_.$?]*:)[ \t]*\n", rodata)
+        for i in range(1, len(chunks), 2):
+            label = chunks[i][:-1]
+            if label in needed:
+                parts.append(f"{label}:\n{chunks[i + 1]}\n")
+        return "".join(parts)
+    return joined
 
 
 class Vector:
@@ -362,7 +399,7 @@ class Vector:
     def address(self, label: str) -> int:
         return symbol_address(self.symbols, label)
 
-    def run(self, seed, counter: int) -> "Ram":
+    def run(self, seed, counter: int, timeout: float | None = None) -> "Ram":
         image = bytearray(self.original)
 
         def patch(label: str, value: bytes) -> None:
@@ -376,6 +413,7 @@ class Vector:
             self.binary,
             self.symbols,
             counter=counter,
+            timeout=timeout,
         )
         assert result == 0 and pc == self.address("test_done"), output
         return Ram(self, self.binary.with_suffix(".ram").read_bytes())

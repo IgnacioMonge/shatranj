@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -53,7 +53,7 @@ def compile_unit(compiler: str, source: Path, output: Path, *extra: str) -> None
         "-DNETCHESSZX_RECOVERY",
         "-DNETCHESSZX_FIXED_LOW_RAM",
         f"-I{ROOT / 'src'}",
-        f"-custom-copt-rules={ROOT / 'tools/netchesszx_overlay_copt'}",
+        f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
         *extra,
         "-S",
         str(source),
@@ -96,7 +96,7 @@ PUBLIC _recovery_write_ovl_entry, _spectrum_time_snapshot
 PUBLIC _side_to_move, _castle_rights, _ep_square
 PUBLIC _netchesszx_session_state, _netchesszx_host_color, _netchesszx_session_role
 PUBLIC _spectrum_board_view_flipped
-PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
+PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 PUBLIC _spectrum_stj_info, _netchesszx_local_color, _netchesszx_transport
 PUBLIC _spectrum_net_runtime_fat_date, _spectrum_net_runtime_fat_time
@@ -318,7 +318,7 @@ snapshot_initial:
     DEFB 1,15,255
 workspace_cache: DEFS 60
 saved_payload: DEFS 60
-manual_payload: DEFS 60
+manual_payload: DEFS 66
 """
 
 
@@ -400,7 +400,8 @@ def run_target(label: str, scratch: int, defines: tuple[str, ...]) -> None:
         # SAVE and the checkpoint encode the same live position to the bytes
         # the BOARD-copied snapshot produced before (golden from 03ea62c).
         assert data("checkpoint_payload", 60) == GOLDEN_ACTIVE_CHECK
-        assert data("manual_payload", 60) == GOLDEN_ACTIVE_CHECK
+        # The name stamp of 2026-11-30 18:30 follows the payload.
+        assert data("manual_payload", 66) == GOLDEN_ACTIVE_CHECK + b"6BUI30"
         assert encoder == (0, 1), encoder
         assert write == (0, 3), write
         assert (value("encoder_write_calls"), value("final_write_calls")) == (1, 2)

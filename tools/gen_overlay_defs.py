@@ -87,13 +87,9 @@ REQUIRED_SYMBOLS = [
     "_spectrum_time_clock_frames",
     "_spectrum_time_day_delta",
     "_spectrum_time_runtime_fat_date",
-    "_spectrum_net_runtime_fat_date",
-    "_spectrum_net_runtime_fat_time",
-    "_spectrum_net_runtime_fat_day_delta",
     "_spectrum_net_last_ip",
     "_spectrum_render_board",
     "_spectrum_render_status",
-    "_spectrum_render_status_error",
     "_spectrum_render_connection",
     "_spectrum_info_show_preflight",
     "_spectrum_info_line",
@@ -172,14 +168,13 @@ LINK_ONLY_SYMBOLS = [
     "_spectrum_time_snapshot",
     "_spectrum_next_3d_start_view",
     "c3d_ready",
-    # Frame helpers targeted by tools/netchesszx_overlay_copt.
+    # Frame helpers targeted by tools/netchesszx_copt.
     "_netchesszx_asm_leave_ix",
     "_netchesszx_asm_enter_ix_hl",
     "_netchesszx_asm_ld_hl_ix4",
     "_netchesszx_asm_ld_hl_ix6",
     "_netchesszx_asm_ld_hl_ixm2",
     "_netchesszx_asm_ld_hl_ixm4",
-    "_netchesszx_asm_ld_hl_ixm8",
     "_netchesszx_asm_ld_bc_ix4",
     "_netchesszx_asm_ld_de_ix6",
     "_netchesszx_asm_ld_de_sp2",
@@ -187,7 +182,7 @@ LINK_ONLY_SYMBOLS = [
 ]
 
 OPTIONAL_SYMBOLS = [
-    # SpectraNext keeps the clock setters resident (TIME overlay).
+    # Classic's MQTT_TX has the clock setters; host builds link them.
     "_spectrum_net_runtime_set_clock",
     "_spectrum_net_runtime_set_fat_stamp",
     # Classic assembles both into MQTT_CONNECT.
@@ -205,7 +200,8 @@ OPTIONAL_SYMBOLS = [
     "current_attr",
     "_spectrum_input_suppress_until_release",
     "_spectrum_input_pending_event",
-    # Classic Setup headers live in MENU_CONFIG; other targets keep the API.
+    # Classic and SpectraNext Setup headers live in MENU_CONFIG; Next keeps
+    # the API.
     "_spectrum_info_show_setup",
     "_spectrum_info_show_game_setup",
     "clear_right_panel_rows",
@@ -371,6 +367,8 @@ OPTIONAL_SYMBOLS = [
     # the SOUND byte.
     "_spectrum_audio_cue",
     "_netchesszx_audio_mute",
+    "_netchesszx_cpu_level",
+    "_setup_restart_requested",
     "_netchesszx_text_game_start",
     "_netchesszx_mqtt_host",
     "_netchesszx_mqtt_code",
@@ -391,7 +389,6 @@ OPTIONAL_SYMBOLS = [
     "_spectrum_net_mqtt_setup_payload",
     "_spectrum_net_sync_time",
     "_netchesszx_asm_mqtt_strlen8",
-    "_netchesszx_asm_mqtt_copy",
     "_spectrum_mqtt_publish",
     "_spectrum_mqtt_type",
     "_spectrum_mqtt_parse_publish",
@@ -436,26 +433,55 @@ OPTIONAL_SYMBOLS = [
     "l_gt",
 ]
 
+# STUDY carries the review controller that runs from the overlay loading stage
+# and the CX5 bridge that runs over the boot's overlay loader.
+STUDY_STAGE_SYMBOLS = (
+    "_spxn_overlay_page_table",
+    "computer_exchange",
+    "computer_set_level",
+    "ovl_verify_fingerprint",
+    "_spectrum_board_apply_trusted_move_with_undo",
+    "_spectrum_board_check_state",
+    "_spectrum_board_is_legal_move",
+    "_spectrum_board_move_san_base",
+    "_spectrum_board_resolve",
+    "_spectrum_board_san_append_suffix",
+    "_spectrum_board_snapshot_restore",
+    "_spectrum_board_undo_restore",
+    "_spectrum_gui_show_board_page",
+    "_spectrum_help_open",
+    "_spectrum_help_step",
+    "_spectrum_input_flush_until_release",
+    "_spectrum_input_frame_tick",
+    "_spectrum_render_board_area",
+    "_spectrum_restore_decode_ctx",
+    "_spectrum_setup_next_piece_set",
+    "_spectrum_setup_view",
+)
+
 SPECTRANEXT_ONLY_SYMBOLS = {
+    *STUDY_STAGE_SYMBOLS,
     "_netchesszx_asm_move_parse_coords",
     "_spectrum_gui_flash_square",
 }
 
 PORT_OPTIONAL_SYMBOLS = [
+    *STUDY_STAGE_SYMBOLS,
     "_spxn_detect",
     "_spxn_status",
     "_spxn_resolve",
-    "_spxn_connect",
-    "_spxn_listen",
-    "_spxn_accept",
-    "_spxn_accept_single",
     "_spxn_poll",
     "_spxn_send",
     "_spxn_send_all",
     "_spxn_recv",
     "_spxn_close",
-    "_spxn_internal_require_closed",  # spxmatch_open in DIRECT
-    "_spxn_internal_adopt_stream",
+    # State and close paths shared by LINK, MQTT_CONNECT and the resident.
+    "_spxn_private_state",
+    "_spxn_private_listen_fd",
+    "_spxn_private_conn_fd",
+    "_spxn_private_have_listen",
+    "spxn_close_a",
+    "_spxn_private_rom_close",
     "_spxn_internal_stream_fd",  # spxmatch_socket_index in DIRECT
     "_spxtime_idle",
     "_spxn_rom_detect",
@@ -481,6 +507,12 @@ PORT_OPTIONAL_SYMBOLS = [
     "_esx_commit",
     "_spxf_replace_atomic",
     "_spxn_xfs_fseek",
+    # The rest of the resident loader's XFS seam the overlay adapters jump to
+    # (RESIDENT in gen_xfs_overlay_adapters.py).
+    "xfs_open",
+    "xfs_select_slot0",
+    "xfs_clear_state",
+    "xfs_publish_handle",
     "_spxn_xfs_firmware_probe",
     "_spxn_dat_bind",
     "_spxn_xfs_dir_scratch",
@@ -515,8 +547,6 @@ def parse_map(path):
 
 
 def overlay_symbol_enabled(name, symbols):
-    if name == "_netchesszx_asm_mqtt_copy":
-        return "_spxn_detect" in symbols
     return name not in SPECTRANEXT_ONLY_SYMBOLS or "_spxn_detect" in symbols
 
 

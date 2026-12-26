@@ -61,8 +61,10 @@ def main():
                'next_ext_clear_text_row',
                'next_ext_draw_char64_at_tmp',
                'next_ext_draw_input_cursor',
+               'next_ext_render_status_error',
+               'next_ext_marker_set_mark',
                }
-    assert len(pairs) == 54
+    assert len(pairs) == 52
     assert {target for _, target in pairs} == set(slots) - retired
     for target in retired:
         assert table[slots[target]] == 'next_retired_timer_char'

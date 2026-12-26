@@ -273,34 +273,19 @@ bool read(const QString &path, netchesszx_save_state_t *state,
     if (file.error() != QFile::NoError || !file.atEnd()) {
         return fail(QStringLiteral("Could not read the complete save file."));
     }
-    if (data.size() != NETCHESSZX_SAVE_WIRE_B64_SIZE) {
-        // STJ1 or STJ2 (e.g. copied from a Spectrum): the snapshot and INFO
-        // are used; the body only has to pass the integrity gate.
-        netchesszx_review_header_t header;
-        QString message;
-        if (!GameReview::stjHeader(data, &header, &message)) {
-            return fail(message);
-        }
-        *state = header.snapshot;
-        if (info != nullptr) {
-            *info = {};
-            if (header.version >= NETCHESSZX_STJ_VERSION2) {
-                netchesszx_stj_info_unpack(header.info, info);
-            }
-        }
-        return true;
+    // STJ1 or STJ2 (e.g. copied from a Spectrum): the snapshot and INFO
+    // are used; the body only has to pass the integrity gate.
+    netchesszx_review_header_t header;
+    QString message;
+    if (!GameReview::stjHeader(data, &header, &message)) {
+        return fail(message);
     }
-    uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
-
-    if (netchesszx_save_wire_b64_decode(wire, sizeof(wire), data.constData(),
-                                        static_cast<size_t>(data.size())) !=
-            NETCHESSZX_SAVE_OK ||
-        netchesszx_save_wire_unpack(state, wire, sizeof(wire)) !=
-            NETCHESSZX_SAVE_OK) {
-        return fail(QStringLiteral("Invalid legacy snapshot."));
-    }
+    *state = header.snapshot;
     if (info != nullptr) {
         *info = {};
+        if (header.version >= NETCHESSZX_STJ_VERSION2) {
+            netchesszx_stj_info_unpack(header.info, info);
+        }
     }
     return true;
 }

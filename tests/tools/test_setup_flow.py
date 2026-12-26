@@ -86,7 +86,8 @@ def test_single_screen_uses_approved_eleven_row_order() -> None:
     assert 'INCLUDE "asm/app/setup_rows_layout.inc"' in MENU
     assert _equates(ROWS, names) == expected
     # SETUP deliberately shares only the rows it needs for navigation; GAME
-    # and endpoint aliases are owned by the renderer.
+    # and endpoint aliases are owned by the renderer, and ACTION repaints
+    # through its flag.
     for name in (
         "ROW_TIME",
         "ROW_COLOR",
@@ -94,7 +95,6 @@ def test_single_screen_uses_approved_eleven_row_order() -> None:
         "ROW_BOARD",
         "ROW_SET",
         "ROW_HINTS",
-        "ROW_ACTION",
     ):
         assert name in SETUP
 
@@ -103,6 +103,7 @@ def _option_rows() -> list[tuple[str, str, int, int, int, int, list[str]]]:
     """The ordinary game options on a Classic 3D build: (logical row,
     screen row, label char, marker char, value cells, value count, list)."""
     table = MENU[MENU.index("menu_config_option_rows:") : MENU.index("mc_list_game:")]
+    table = re.sub(r"IFDEF NETCHESSZX_NEXT\n.*?\nELSE\n(.*?)\nENDIF", r"\1", table, flags=re.DOTALL)
     table = re.sub(r"IFDEF NETCHESSZX_BOARD_3D\s*|ENDIF\s*", "", table)
     chars: dict[str, str] = {}
     for symbol, expr in re.findall(r"^(MC_\w+_LABEL_CHAR) EQU ([^;\n]+)$", MENU, re.MULTILINE):
@@ -124,9 +125,11 @@ def _option_rows() -> list[tuple[str, str, int, int, int, int, list[str]]]:
             mark = mark.replace(symbol, value)
         label_col = eval(label)
         mark_col = eval(mark)
-        # The first DEFB after the label: Spectranext's LINK, Classic's SET.
+        # The first DEFB after the label that Next does not own: Spectranext's
+        # LINK, Classic's ENGINE and SET.
         body = re.search(
-            rf"^{name}:(?:\s*;[^\n]*)?\s*(?:(?:IFDEF|INCLUDE|ELSE)[^\n]*\s*)*DEFB ([^\n]+)",
+            rf"^{name}:(?:\s*;[^\n]*)?\s*(?:IFDEF NETCHESSZX_NEXT\n[^\n]*\nELSE\s*|"
+            rf"(?:IFDEF|INCLUDE|ELSE)[^\n]*\s*)*DEFB ([^\n]+)",
             MENU,
             re.MULTILINE,
         )
@@ -147,21 +150,22 @@ def test_option_rows_show_their_label_and_one_value() -> None:
     # markers are. JOIN hides COLOR and leaves NOTAT whole.
     rows = _option_rows()
     assert [row[0] for row in rows] == [
-        "ROW_GAME", "ROW_LINK1", "ROW_NOTATION", "ROW_COLOR", "ROW_VIEW",
-        "ROW_AUDIO", "ROW_SET", "ROW_HINTS",
+        "ROW_GAME", "ROW_LINK1", "ROW_ENGINE", "ROW_LEVEL", "ROW_NOTATION",
+        "ROW_COLOR", "ROW_VIEW", "ROW_AUDIO", "ROW_SET", "ROW_HINTS",
     ]
     marks = {row[0]: (row[2], row[3]) for row in rows}
-    assert marks["ROW_GAME"] == (0, 5)
-    assert marks["ROW_LINK1"] == (14, 19)
+    assert marks["ROW_GAME"] == marks["ROW_ENGINE"] == (0, 5)
+    assert marks["ROW_LINK1"] == marks["ROW_LEVEL"] == (14, 19)
     for name in ("ROW_NOTATION", "ROW_VIEW", "ROW_SET"):
         assert marks[name] == (0, 6), name
     assert marks["ROW_HINTS"] == (17, 22)
     assert marks["ROW_COLOR"] == marks["ROW_AUDIO"] == (14, 20)
     assert rows[1][1] == rows[0][1] == "GAME"
-    assert rows[3][1] == rows[2][1] == "COLOR"
-    assert rows[5][1] == rows[4][1] == "VIEW"
-    assert rows[7][1] == rows[6][1] == "SET"
-    assert re.search(r'^mc_list_game:\s*DEFB "GAME", 0, "CREATE", 0, "JOIN", 0, "REVIEW", 0$', MENU, re.MULTILINE)
+    assert rows[3][1] == rows[2][1]
+    assert rows[5][1] == rows[4][1] == "COLOR"
+    assert rows[7][1] == rows[6][1] == "VIEW"
+    assert rows[9][1] == rows[8][1] == "SET"
+    assert re.search(r'^mc_list_game:\s*DEFB "GAME", 0, "CREATE", 0, "JOIN", 0, "REVIEW", 0, "CPU", 0$', MENU, re.MULTILINE)
     assert re.search(
         r'^mc_list_link:\s*IFDEF NETCHESSZX_SPECTRANEXT\s*'
         r'DEFB "LINK", 0, "MQTT", 0, "DIRECT", 0, "MATCH", 0\s*ELSE\s*'
@@ -169,6 +173,16 @@ def test_option_rows_show_their_label_and_one_value() -> None:
         MENU,
         re.MULTILINE,
     ), "mc_list_link"
+    assert re.search(
+        r'^mc_list_engine:\s*IFDEF NETCHESSZX_NEXT\s*'
+        r'DEFB "CORE", 0, "CX\+1\.0", 0\s*ELSE\s*'
+        r'DEFB "CORE", 0, "CX1\.0", 0\s*ENDIF',
+        MENU,
+        re.MULTILINE,
+    ), "mc_list_engine"
+    # netchesszx_cpu_level counts up from the default, 5, and wraps; 0..9 keeps THINK on.
+    assert rows[3][6] == ["LEVEL", *"5678901234"]
+    assert re.search(r'^mc_list_think:[^\n]*\s*DEFB "THINK", 0, "ON", 0, "OFF", 0$', MENU, re.MULTILINE)
     assert re.search(r'^mc_list_notation:\s*DEFB "NOTAT", 0, "COORD", 0, "SAN", 0$', MENU, re.MULTILINE)
     assert re.search(r'^mc_list_view:\s*DEFB "VIEW", 0, "2D", 0, "3D", 0$', MENU, re.MULTILINE)
     assert re.search(r'^mc_list_audio:[^\n]*\s*DEFB "SOUND", 0, "ON", 0, "OFF", 0$', MENU, re.MULTILINE)
@@ -213,7 +227,17 @@ def test_option_values_fit_after_their_focus_markers() -> None:
     assert 2 * (game[3] // 2 + game[4]) < link[2]
     # LINK's last value cell (first mark // 2 + 1) is the panel's 14th, 13.
     assert link[3] // 2 + link[4] == 13
-    notat, color, view, sound, set_row, hint = rows[2:8]
+    engine, level, notat, color, view, sound, set_row, hint = rows[2:10]
+    assert 2 * (engine[3] // 2 + engine[4]) < level[2]
+    next_engine = re.search(
+        r"IFDEF NETCHESSZX_NEXT\s*DEFB ROW_ENGINE, NETCHESSZX_SETUP_SCREEN_ROW_ENDPOINT, "
+        r"MC_ENGINE_CHOICE, (\d+), (\d+), (\d+), (\d+)",
+        MENU,
+    )
+    assert next_engine
+    ne_mark, ne_cells = int(next_engine.group(2)), int(next_engine.group(3))
+    assert ne_mark + len("CX+1.0") <= 2 * (ne_mark // 2 + 1 + ne_cells - 1)
+    assert 2 * (ne_mark // 2 + ne_cells) < level[2]
     assert 2 * (notat[3] // 2 + notat[4]) < color[2]
     assert 2 * (view[3] // 2 + view[4]) < sound[2]
     # COLOR's last value cell is the panel's last, as LINK's.
@@ -230,13 +254,16 @@ def test_option_values_fit_after_their_focus_markers() -> None:
 
 
 def test_shared_lines_repaint_together_and_clear_below() -> None:
-    # GAME and LINK share a line as SET and HINT and NOTAT and COLOR do:
+    # GAME and LINK share a line as SET and HINT, ENGINE and LEVEL, and
+    # NOTAT and COLOR do:
     # either mask bit repaints both, through the one mc_pair the text and
     # attribute passes call. VIEW and SOUND hold NOTAT's bit.
     pair = MENU[MENU.index("; HL = a mask's high byte:") : MENU.index("; DE = line: screen row")]
     assert "MC_PAIR_BITS EQU (1 << (ROW_SET - 8)) | (1 << (ROW_HINTS - 8))" in pair
     assert "ASSERT MC_PAIR_BITS == ((1 << ROW_GAME) | (1 << ROW_LINK1))" in pair
-    assert ("call mc_pair_byte\n    dec hl\n"
+    assert ("call mc_pair_byte\n"
+            "    ld c, (1 << (ROW_ENGINE - 8)) | (1 << (ROW_LEVEL - 8))\n"
+            "    call mc_pair_c\n    dec hl\n"
             "    ld c, (1 << ROW_COLOR) | (1 << ROW_NOTATION)\n"
             "    call mc_pair_c\nmc_pair_byte:") in pair
     # Clearing from LINK (row 1) starts below GAME's line; from the endpoint
@@ -356,12 +383,12 @@ def test_rtc_is_probed_by_default_with_utc_available() -> None:
 
 
 def test_rtc_probe_does_not_patch_its_own_code() -> None:
-    time = (ROOT / "asm/overlay/time_config/entry_time_config.asm").read_text(
+    probe = (ROOT / "asm/overlay/mqtt_tx/rtc_probe.asm").read_text(
         encoding="utf-8"
     )
-    assert "ld (tc_rtc_rx_mask + 1), a" not in time
-    assert "ld (CTX_FLAGS), a" in time
-    assert "and d" in time
+    assert "ld (rtc_rx_mask + 1), a" not in probe
+    assert "ld (CTX_FLAGS), a" in probe
+    assert "and d" in probe
 
 
 def test_time_change_uses_local_shift_or_resyncs_the_selected_source() -> None:
@@ -370,9 +397,10 @@ def test_time_change_uses_local_shift_or_resyncs_the_selected_source() -> None:
         encoding="utf-8"
     )
     define = time[time.index("tc_define_time:") : time.index("tc_action_key:")]
+    tz_start = app.index("void spectrum_setup_apply_timezone(")
     handler = app[
-        app.index("void spectrum_setup_apply_timezone(") :
-        app.index("static uint8_t session_setup_run(")
+        tz_start :
+        app.index("static void notify_control_timeout(", tz_start)
     ]
     assert "IFDEF NETCHESSZX_NEXT" not in define
     assert "ld (CTX_ACTION), a" in define
@@ -390,15 +418,16 @@ def test_time_change_uses_local_shift_or_resyncs_the_selected_source() -> None:
         "config_state = session_setup_run(config_state, (uint8_t)!link_offline);")
     before_setup = app[app.rindex("while (!connection_preflight_run", 0,
                                    setup_call) : setup_call]
-    after_setup = app[setup_call : app.rindex("if (netchesszx_session_identity_host_color_ready())")]
+    after_setup = app[setup_call : app.index("spectrum_gui_set_connected(1u);", setup_call)]
     assert "netchesszx_timezone != warm_restart" not in after_setup
     assert "preflight_clock_run" not in after_setup
     assert "spectrum_link_clock_retry_start();" in before_setup
     assert "spectrum_link_clock_retry_cancel();" in after_setup
 
+    setup_at = app.index("static uint8_t session_setup_run")
     setup_loop = app[
-        app.index("static uint8_t session_setup_run") :
-        app.index("static uint8_t input_has_text")
+        setup_at :
+        app.index("static void ready_notice", setup_at)
     ]
     assert "spectrum_net_runtime_wait_frame();" in setup_loop
 
@@ -420,7 +449,17 @@ def test_time_change_uses_local_shift_or_resyncs_the_selected_source() -> None:
         app.index("uint8_t spectrum_setup_review(") :
         app.index("static uint8_t review_reason_shown;")
     ]
+    assert "spectrum_link_clock_retry_cancel();" in review_open
     assert "setup_lobby_finish(0u);" in review_open
+    help_open = app[
+        app.index("void spectrum_setup_help(void)") :
+        app.index("static uint8_t review_reason_shown;")
+    ]
+    assert "spectrum_link_clock_retry_cancel();" in help_open
+    assert "spectrum_help_open(0u);" in help_open
+    setup_src = (ROOT / "src/spectrum/ui/setup.c").read_text(encoding="utf-8")
+    help_arm = setup_src[setup_src.index("if (action == NETCHESSZX_SETUP_ACTION_HELP)") :]
+    assert "spectrum_setup_help();" in help_arm.split("}")[0]
 
 
 def test_clock_preflight_messages_are_classic_and_next_only() -> None:
@@ -435,7 +474,7 @@ def test_clock_preflight_messages_are_classic_and_next_only() -> None:
 
     connection = app[
         app.index("static uint8_t connection_preflight_run") :
-        app.index("static void status_show_phase")
+        app.index("static void status_show_connection_setup")
     ]
     assert "#ifdef NETCHESSZX_SPECTRANEXT" in connection
     assert "preflight_clock_run();" in connection
@@ -460,10 +499,9 @@ def test_classic_theme_switch_repaints_only_attributes() -> None:
     handler = app[
         handler_start : app.index("static uint8_t process_local_key(", handler_start)
     ]
-    draw_square = screen[
-        screen.index("draw_one_board_square:") :
-        screen.index("clear_square_pixels_2x2:")
-    ]
+    start = screen.index("draw_one_board_square:")
+    tail = "jp clear_square_pixels_2x2"
+    draw_square = screen[start : screen.index(tail, start) + len(tail)]
     theme_start = screen.index("_netchesszx_board_theme_apply:")
     classic_apply = (ROOT / "asm/spectrum/board_theme.inc").read_text()
 
@@ -587,28 +625,82 @@ def test_direct_wait_failure_relistens_outside_spectranext() -> None:
     block = main[main.index("wait_rc = spectrum_link_wait_pc_connect();"):
                  main.index("if (wait_rc) {")]
     failed = block.index("if (wait_rc == SPECTRUM_LINK_FAILED) {")
-    assert failed < block.index("#ifdef NETCHESSZX_SPECTRANEXT")
-    tail = block[failed:]
-    assert tail.index("retry_after_error(msg_connect_failed)") < tail.index("#ifdef NETCHESSZX_SPECTRANEXT")
-    assert "continue;" in tail[tail.index("#ifdef NETCHESSZX_SPECTRANEXT"):tail.index("#else")]
-    assert "break;" in tail[tail.index("#else"):tail.index("#endif")]
+    assert (
+        "goto cancel_to_setup;"
+        in block[block.index("SPECTRUM_LINK_CANCELLED") : failed]
+    )
+    match, direct = (
+        block[failed:].split("#ifdef NETCHESSZX_SPECTRANEXT")[1].split("#else")
+    )
+    assert match.index("retry_after_error(msg_connect_failed)") < match.index(
+        "continue;"
+    )
+    assert "goto connect_failed;" in direct[: direct.index("#endif")]
+    retry = main[main.index("connect_failed:") : main.index("cancel_to_setup:")]
+    assert retry.index("retry_after_error(msg_connect_failed)") < retry.index(
+        "goto cancel_to_setup;"
+    )
+    assert main.index("netchesszx_session_set_id(mqtt_new_session_id());") < main.index(
+        "netchesszx_session_seat_probe_reset();"
+    )
+    assert main.index("netchesszx_session_seat_probe_reset();") < main.index(
+        "netchesszx_session_mqtt_start()"
+    )
+    assert main.count("game_message_loop();") == 1
+    done = main[main.index("peer_connected:") : main.index("connect_failed:")]
+    assert (
+        done.index("game_message_loop();")
+        < done.index("if (setup_restart_requested)")
+        < done.index("goto connection_setup;")
+    )
+    assert re.search(
+        r"if \(!netchesszx_transport_is_mqtt\(\)\) \{\s+wait_after_notice\(\);", done
+    )
 
 
-def test_preflight_break_enters_setup_offline() -> None:
+def test_boot_without_link_enters_setup_offline() -> None:
     app = (ROOT / "src/spectrum/app/app.c").read_text(encoding="utf-8")
     main = app[app.index("int main(void)"):]
     loop_at = main.index("while (!connection_preflight_run(warm_restart)) {")
     setup_at = main.index(
         "config_state = session_setup_run(config_state, (uint8_t)!link_offline);")
-    assert main.index("if (!link_offline) {") < loop_at
+    assert "uint8_t link_offline = 2u;" in main[:loop_at]
+    # BREAK on an SD fault keeps the link: the next Setup probes it again.
+    gate = ("if (link_offline != 1u ||\n"
+            "        preflight_retry_msg == spectrum_app_overlay_load_error) {\n"
+            "        link_offline &= 2u;\n")
+    assert main.index(gate) < loop_at
     loop = main[loop_at:setup_at]
-    assert "if (retry_after_error(preflight_retry_msg)) {" in loop
-    assert loop.index("link_offline = 1u;") < loop.index("break;")
-    assert "if (!link_offline && !spectrum_net_runtime_clock_ready()) {" in loop
-    after = main[setup_at:main.index("if (netchesszx_session_identity_host_color_ready())")]
-    retry = after.index("if (link_offline && !connection_preflight_run(0u)) {")
-    assert after.index("spectrum_link_clock_retry_cancel();") < retry
-    assert retry < after.index("goto cancel_to_setup;") < after.index("link_offline = 0u;")
+    # A cold start without a link skips the notice. An SD fault and a link
+    # lost later keep it, and BREAK gives the link up.
+    assert ("if ((link_offline &&\n"
+            "                 preflight_retry_msg != spectrum_app_overlay_load_error) ||\n"
+            "                retry_after_error(preflight_retry_msg)) {") in loop
+    assert (loop.index("link_offline = 1u;") < loop.index("break;")
+            < loop.index("link_offline &= 1u;"))
+    assert "if (!spectrum_net_runtime_clock_ready()) {" in loop
+    assert ("if (!link_offline) {\n"
+            "            spectrum_link_clock_retry_start();") in loop
+    assert ("} else if (netchesszx_timezone == NETCHESSZX_TIME_RTC) {\n"
+            "            setup_restart_requested |= SETUP_LINK_OFFLINE_BIT;\n"
+            "            (void)clock_sync_run();") in loop
+    assert "if (current_theme_prefs() != saved_prefs) {" in main[:loop_at]
+    assert "saved_prefs = current_theme_prefs();" in main[setup_at:]
+    after = main[setup_at:main.index("spectrum_gui_set_connected(1u);", setup_at)]
+    # Without a link GAME is REVIEW or CPU, so START probes nothing and only
+    # a reset looks for the link again.
+    assert "connection_preflight_run" not in after
+    assert "link_offline =" not in main[setup_at:]
+    setup_start = app.index("static uint8_t session_setup_run(")
+    setup = app[setup_start : app.index("static void ready_notice(", setup_start)]
+    assert re.search(r"if \(spectrum_setup_view\.defined_mask & SETUP_GAME_COMPUTER\) \{\s+"
+                     r"setup_restart_requested = 4u;", setup)
+    assert "#define COMPUTER_ACTIVE() (setup_restart_requested & 4u)" in app
+    assert 'memcpy(netchesszx_peer_name, "SHATRANJ", 9u);' in setup
+    assert after.index("computer_play();") < after.index("goto cancel_to_setup;")
+    assert ("notify_info(preflight_retry_msg == spectrum_app_overlay_load_error\n"
+            "                                ? spectrum_app_overlay_load_error\n"
+            "                                : msg_preflight_failed);") in setup
 
 
 def test_room_broker_letters_agree_across_targets() -> None:

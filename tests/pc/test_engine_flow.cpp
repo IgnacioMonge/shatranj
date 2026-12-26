@@ -658,12 +658,76 @@ bool runPeerRejectsEngineMoveCase(const QString &enginePath)
     const int sent = static_cast<int>(game.received.count("MOVE 1 e2e4\n"));
     const bool sessionUp = game.window->testSessionReady();
     const QString label = game.window->testTurnLabelText();
+
+    // M4: accepting RESET after 3 sync rejections at the starting FEN must
+    // clear the rejection halt so Stockfish plays move 1 of the new game.
+    bool resumedAfterReset = false;
+    if (stopped && sent == 3 && sessionUp) {
+        game.received.clear();
+        if (game.send(QByteArrayLiteral("RESET\n")) &&
+            waitUntil([]() { return activeQuestion() != nullptr; }, 2000)) {
+            if (QMessageBox *box = activeQuestion()) {
+                box->button(QMessageBox::Yes)->click();
+            }
+            resumedAfterReset =
+                game.waitForLine(QByteArrayLiteral("ACK RESET\n"), 2000) &&
+                game.waitForLine(QByteArrayLiteral("MOVE 1 e2e4\n"), 3000);
+        }
+    }
     game.finish();
-    const bool ok = stopped && sent == 3 && sessionUp;
+    const bool ok = stopped && sent == 3 && sessionUp && resumedAfterReset;
     if (!ok) {
         std::fprintf(stderr,
-                     "FAIL: peer rejects: label=\"%s\" sent=%d session=%d\n",
-                     label.toUtf8().constData(), sent, sessionUp ? 1 : 0);
+                     "FAIL: peer rejects / M4 reset: label=\"%s\" sent=%d session=%d resumed=%d\n",
+                     label.toUtf8().constData(), sent, sessionUp ? 1 : 0,
+                     resumedAfterReset ? 1 : 0);
+    }
+    return ok;
+}
+
+// B4: toggling 2D/3D view while Stockfish is thinking or waiting out its
+// pre-move pause must not discard the in-flight search or send a second "go".
+bool runView3dToggleKeepsEngineRequestCase(const QString &enginePath,
+                                           const QTemporaryDir &dir)
+{
+    const QString goLog = dir.filePath(QStringLiteral("b4-go.log"));
+    QFile::remove(goLog);
+    setEnvOrUnset("SHATRANJ_FAKE_UCI_GO_LOG", goLog.toLocal8Bit());
+    setFakeEngineMode("350", QString(), false, QString());
+    storeEnginePreferences(enginePath, 1);
+    EngineGame game;
+    if (!startEngineGame(game, "B4 view3d toggle")) {
+        setEnvOrUnset("SHATRANJ_FAKE_UCI_GO_LOG", QByteArray());
+        return false;
+    }
+    const bool firstGoSent = waitUntil([&goLog]() { return countLines(goLog) >= 1; }, 2000);
+    auto clickViewToggle = [&]() {
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            for (QPushButton *b : w->findChildren<QPushButton *>()) {
+                if (b->accessibleName() == QStringLiteral("3D board") ||
+                    b->accessibleName() == QStringLiteral("2D board")) {
+                    b->click();
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    // Toggle while searching (before 350 ms bestmove) and again during the 1 s pause.
+    const bool toggledSearching = clickViewToggle();
+    pump(450);
+    const bool toggledPaused = clickViewToggle();
+    const bool movePlayed = game.waitForLine(QByteArrayLiteral("MOVE 1 e2e4\n"), 3000);
+    const int goCount = countLines(goLog);
+    game.finish();
+    setEnvOrUnset("SHATRANJ_FAKE_UCI_GO_LOG", QByteArray());
+    const bool ok = firstGoSent && toggledSearching && toggledPaused &&
+                    movePlayed && goCount == 1;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: B4 view3d toggle: firstGo=%d tog1=%d tog2=%d move=%d goCount=%d\n",
+                     firstGoSent ? 1 : 0, toggledSearching ? 1 : 0,
+                     toggledPaused ? 1 : 0, movePlayed ? 1 : 0, goCount);
     }
     return ok;
 }
@@ -1242,6 +1306,7 @@ bool runPreferencesCancelCase(const QString &enginePath)
     QCoreApplication::setApplicationName(QStringLiteral("ShatranjEngineCancel-") +
                                         QFileInfo(unique.path()).fileName());
     QStandardPaths::setTestModeEnabled(true);
+    const QString settingsFile = QSettings().fileName();
     const QString profile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const QString root = profile + QStringLiteral("/engines");
     const bool fresh = !QFileInfo::exists(profile);
@@ -1329,6 +1394,10 @@ bool runPreferencesCancelCase(const QString &enginePath)
     }();
     if (fresh) {
         QSettings().clear();
+        QSettings().sync();
+        if (!settingsFile.isEmpty() && QFileInfo::exists(settingsFile)) {
+            QFile::remove(settingsFile);
+        }
         QDir(profile).removeRecursively();
     }
     QCoreApplication::setApplicationName(appName);
@@ -1525,6 +1594,7 @@ int main(int argc, char *argv[])
     ok = runPeerTakebackWhileThinkingCase(enginePath, false) && ok;
     ok = runPeerTakebackWhileThinkingCase(enginePath, true) && ok;
     ok = runPeerRejectsEngineMoveCase(enginePath) && ok;
+    ok = runView3dToggleKeepsEngineRequestCase(enginePath, dir) && ok;
     ok = runAnnouncementRetryCase(enginePath) && ok;
     ok = runResetRetryAfterEngineMoveCase(enginePath) && ok;
     ok = runRetryCrossesAnswerCase() && ok;

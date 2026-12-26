@@ -14,9 +14,7 @@
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 #include <QStyleHints>
-#endif
 
 // --- Surfaces ---------------------------------------------------------------
 #define SHZ_INK          "#1b1b25"  // window ground
@@ -126,11 +124,9 @@ inline QString monoFamily()
 inline void apply(QApplication &app)
 {
     app.setStyle(QStringLiteral("Fusion"));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     // Override the system appearance so native title bars follow the dark
     // window ground on Windows and Linux. macOS still uses applyWindowChrome.
     app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
-#endif
 
     QFont base(uiFamily());
     base.setPointSizeF(10.0);

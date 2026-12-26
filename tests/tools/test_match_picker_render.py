@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 from asm_data import parse_defb_with_offsets
@@ -112,7 +112,8 @@ def main():
     helpers += span("asm/ula/panel_primitives.inc", "clear_right_text_pixels:", "align_notice_text:")
     helpers += span("asm/ula/panel_primitives.inc", "align_notice_text:", "font_scanline:")
     helpers += span("asm/ula/panel_entries.inc", "load_ikkle_header:", "PUBLIC _spectrum_render_ikkle_at")
-    helpers += span("asm/ula/panel_entries.inc", "render_ikkle_text_at:", "PUBLIC _spectrum_render_fileui_select")
+    helpers += span("asm/ula/panel_entries.inc", "draw_ikkle_scan2:", "_spectrum_render_clock:")
+    helpers += span("asm/ula/panel_entries.inc", "_spectrum_render_ikkle_abs_at:", "PUBLIC _spectrum_render_fileui_select")
     helpers += span("asm/ula/panel_entries.inc", "clear_right_panel_rows:", "_spectrum_info_clear_tail:")
     helpers += span("asm/ula/panel_primitives.inc", "font_scanline:", "clear_text_row:")
     helpers += span("asm/ula/text.inc", "draw_text64_line_attr_fast:", "draw_char64_pixels_at_tmp:")

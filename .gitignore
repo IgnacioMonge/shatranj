@@ -33,7 +33,8 @@ installer/
 .deepcode/
 mcps/
 .agents/
-.claude/
+/.claude/*
+!/.claude/settings.json
 .codex/
 .grok/
 __pycache__/

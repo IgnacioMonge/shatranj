@@ -5,15 +5,21 @@ SECTION code_user
 EXTERN _direct_read_payload_ovl
 EXTERN _direct_send_text_ovl
 EXTERN _direct_close_ovl
+EXTERN _direct_handshake_ovl
+EXTERN netchesszx_load_stack_args2
 EXTERN _spxn_poll
 EXTERN _spxn_recv
 EXTERN _net_wait_frame
 PUBLIC _direct_close_wait_ovl
+PUBLIC _netchesszx_asm_direct_parse_role_owner
 
-    DEFB 3
+    DEFB 4
     DW _direct_read_payload_ovl
     DW _direct_send_text_ovl
     DW _direct_close_wait_ovl
+    DW _direct_handshake_ovl
+
+INCLUDE "asm/spectrum/direct_role_owner.inc"
 
 ; ctx[0] is the bounded BYE close wait. The recv staging area is the same
 ; inactive MQTT buffer as direct_ovl.c; test_direct_close_wait.py binds it.

@@ -43,31 +43,38 @@ struct SquareIconKey {
 static_assert(sizeof(SquareIconKey) == 12,
               "SquareIconKey must stay packed for qHashBits");
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 inline size_t qHash(const SquareIconKey &key, size_t seed = 0) noexcept
 {
     return qHashBits(&key, sizeof(key), seed);
 }
-#else
-inline uint qHash(const SquareIconKey &key, uint seed = 0)
-{
-    return qHashBits(&key, sizeof(key), seed);
-}
-#endif
 
-static QString g_pieceSet;
+static const QString kDefaultPieceSet = QStringLiteral("merida");
+static QString g_pieceSet = kDefaultPieceSet;
 static QString g_boardTexture;
-static QHash<QString, QIcon> s_iconCache;
+static QHash<char, QIcon> s_iconCache;
 static QHash<SquareIconKey, QIcon> s_squareIconCache;
-static QString s_boardCacheName;
 static QHash<qint64, QImage> s_boardCache;  // by (squareSize, dprMilli): 2D icons and the 3D floor
 static QStringList s_pcClientRoots;
 static bool s_pcClientRootsResolved = false;
 static QColor s_wellColor;
-static QString s_wellTexture;
 static int s_wellSquareSize = -1;
 static bool s_postRoutineRegistered = false;
 static bool s_shuttingDown = false;
+
+static void clearIconCache()
+{
+    s_iconCache.clear();
+    s_squareIconCache.clear();
+    s_boardCache.clear();
+    s_wellColor = QColor();
+    s_wellSquareSize = -1;
+    if (!s_shuttingDown && !QCoreApplication::closingDown() &&
+        QCoreApplication::instance() != nullptr) {
+        for (const char piece : QByteArray("PNBRQKpnbrqk")) {
+            (void)pieceIcon(piece);
+        }
+    }
+}
 
 static void clearCachesPostRoutine()
 {
@@ -113,7 +120,12 @@ QStringList pieceSets()
     return sets;
 }
 
-void setPieceSet(const QString &name) { g_pieceSet = name; clearIconCache(); }
+void setPieceSet(const QString &name)
+{
+    // A stored name may belong to a set this version does not ship.
+    g_pieceSet = pieceSets().contains(name) ? name : kDefaultPieceSet;
+    clearIconCache();
+}
 QString pieceSet() { return g_pieceSet; }
 
 // --- Board texture discovery ---
@@ -133,9 +145,7 @@ void setBoardTexture(const QString &name)
     g_boardTexture = name;
     s_squareIconCache.clear();
     s_boardCache.clear();
-    s_boardCacheName.clear();
     s_wellColor = QColor();
-    s_wellTexture.clear();
     s_wellSquareSize = -1;
 }
 QString boardTexture() { return g_boardTexture; }
@@ -173,98 +183,9 @@ QString boardSquareStyle(int row, int col, int squareSize,
         .arg(bg, foreground, border, roundedVertex);
 }
 
-// --- Procedural drawing (fallback) ---
-
-QPainterPath roundedRectPath(double x, double y, double w, double h, double r)
-{
-    QPainterPath path;
-    path.addRoundedRect(QRectF(x, y, w, h), r, r);
-    return path;
-}
-
-void drawBase(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    p.setPen(stroke);
-    p.setBrush(fill);
-    p.drawPath(roundedRectPath(13, 38, 26, 6, 2));
-    p.drawPath(roundedRectPath(9, 44, 34, 5, 2));
-}
-
-void drawPawn(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawEllipse(QPointF(26, 14), 8, 8);
-    p.drawPath(roundedRectPath(20, 22, 12, 19, 5));
-    drawBase(p, fill, stroke);
-}
-
-void drawRook(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    QPainterPath crown;
-    crown.moveTo(14, 10); crown.lineTo(19, 10); crown.lineTo(19, 15);
-    crown.lineTo(24, 15); crown.lineTo(24, 10); crown.lineTo(29, 10);
-    crown.lineTo(29, 15); crown.lineTo(34, 15); crown.lineTo(34, 10);
-    crown.lineTo(39, 10); crown.lineTo(39, 20); crown.lineTo(14, 20);
-    crown.closeSubpath();
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawPath(crown);
-    p.drawPath(roundedRectPath(17, 20, 18, 21, 2));
-    drawBase(p, fill, stroke);
-}
-
-void drawKnight(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    QPainterPath head;
-    head.moveTo(17, 40);
-    head.cubicTo(18, 31, 18, 23, 23, 16);
-    head.cubicTo(27, 10, 34, 9, 39, 13);
-    head.cubicTo(36, 16, 37, 19, 42, 23);
-    head.lineTo(35, 26);
-    head.cubicTo(38, 32, 35, 38, 30, 40);
-    head.closeSubpath();
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawPath(head);
-    p.drawLine(28, 18, 24, 24);
-    p.drawEllipse(QPointF(33, 16), 1.5, 1.5);
-    drawBase(p, fill, stroke);
-}
-
-void drawBishop(QPainter &p, const QBrush &fill, const QPen &stroke, const QPen &detail)
-{
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawEllipse(QPointF(26, 13), 6, 6);
-    p.drawPath(roundedRectPath(18, 19, 16, 22, 8));
-    p.setPen(detail);
-    p.drawLine(29, 21, 22, 33);
-    drawBase(p, fill, stroke);
-}
-
-void drawQueen(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    QPainterPath body;
-    body.moveTo(15, 37); body.lineTo(20, 17); body.lineTo(26, 31);
-    body.lineTo(32, 17); body.lineTo(37, 37); body.closeSubpath();
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawEllipse(QPointF(20, 13), 4, 4);
-    p.drawEllipse(QPointF(26, 10), 4, 4);
-    p.drawEllipse(QPointF(32, 13), 4, 4);
-    p.drawPath(body);
-    drawBase(p, fill, stroke);
-}
-
-void drawKing(QPainter &p, const QBrush &fill, const QPen &stroke)
-{
-    p.setPen(stroke); p.setBrush(fill);
-    p.drawLine(26, 7, 26, 18);
-    p.drawLine(21, 12, 31, 12);
-    p.drawEllipse(QPointF(26, 22), 8, 8);
-    p.drawPath(roundedRectPath(18, 27, 16, 14, 5));
-    drawBase(p, fill, stroke);
-}
-
 // --- Asset path resolution ---
 
-QString pieceAssetName(char piece)
+static QString pieceAssetName(char piece)
 {
     const bool white = piece >= 'A' && piece <= 'Z';
     const char lower = white ? static_cast<char>(piece + 32) : piece;
@@ -306,154 +227,57 @@ static const QStringList &pcClientRoots()
 
 QString assetPath(const QString &relativePath)
 {
-    const QString prefix = QStringLiteral("assets/pc-client");
-    if (relativePath == prefix || relativePath.startsWith(prefix + QLatin1Char('/'))) {
-        const QStringList &roots = pcClientRoots();
-        if (roots.isEmpty()) {
-            return QString();
-        }
-        if (relativePath == prefix) {
-            return roots.constFirst();
-        }
-        const QString rest = relativePath.mid(prefix.size() + 1);
-        for (const QString &root : roots) {
-            const QString path = QDir(root).filePath(rest);
-            if (QFileInfo::exists(path)) {
-                return QDir::cleanPath(path);
-            }
-        }
+    const QString prefix = QStringLiteral("assets/pc-client/");
+    if (!relativePath.startsWith(prefix)) {
         return QString();
     }
-
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList bases = {
-        QDir::cleanPath(appDir + QLatin1Char('/') + relativePath),
-        QDir::cleanPath(appDir + QStringLiteral("/../Resources/") + relativePath),
-        QDir::cleanPath(appDir + QStringLiteral("/../../") + relativePath),
-        QDir::cleanPath(QDir::currentPath() + QLatin1Char('/') + relativePath),
-    };
-    for (const QString &p : bases) {
-        if (QFileInfo::exists(p)) {
-            return p;
+    const QString rest = relativePath.mid(prefix.size());
+    for (const QString &root : pcClientRoots()) {
+        const QString path = QDir(root).filePath(rest);
+        if (QFileInfo::exists(path)) {
+            return QDir::cleanPath(path);
         }
     }
     return QString();
 }
 
-QString pieceAssetPath(char piece)
+static QString pieceSvgPath(char piece)
 {
-    const QString name = pieceAssetName(piece) + ".png";
-    return assetPath("assets/pc-client/pieces/" + name);
-}
-
-QString pieceSvgPath(char piece)
-{
-    if (g_pieceSet.isEmpty()) return QString();
-    const QString name = pieceAssetName(piece) + ".svg";
-    return assetPath("assets/pc-client/piece_sets/" + g_pieceSet + "/" + name);
+    return assetPath("assets/pc-client/piece_sets/" + g_pieceSet + "/" +
+                     pieceAssetName(piece) + ".svg");
 }
 
 // --- Icon rendering ---
-
-static bool s_prewarmed = false;
 
 QIcon pieceIcon(char piece)
 {
     if (piece == '.') return QIcon();
 
     ensurePostRoutine();
-    const QString cacheKey = g_pieceSet.isEmpty()
-        ? QString(QChar(piece))
-        : g_pieceSet + QChar(piece);
-    const auto cached = s_iconCache.constFind(cacheKey);
+    const auto cached = s_iconCache.constFind(piece);
     if (cached != s_iconCache.constEnd())
         return cached.value();
 
-    // Try SVG first
-    if (!g_pieceSet.isEmpty()) {
-        const QString svgPath = pieceSvgPath(piece);
-        if (!svgPath.isEmpty()) {
-            QSvgRenderer renderer(svgPath);
-            if (renderer.isValid()) {
-                // 52 px for the normal board, 160 px for the full-screen one.
-                QIcon icon;
-                for (int side : {52, 160}) {
-                    QPixmap pixmap(side, side);
-                    pixmap.fill(Qt::transparent);
-                    QPainter p(&pixmap);
-                    p.setRenderHint(QPainter::Antialiasing, true);
-                    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                    renderer.render(&p, QRectF(0, 0, side, side));
-                    p.end();
-                    icon.addPixmap(pixmap);
-                }
-                s_iconCache.insert(cacheKey, icon);
-                return icon;
+    QIcon icon;
+    const QString svgPath = pieceSvgPath(piece);
+    if (!svgPath.isEmpty()) {
+        QSvgRenderer renderer(svgPath);
+        if (renderer.isValid()) {
+            // 52 px for the normal board, 160 px for the full-screen one.
+            for (int side : {52, 160}) {
+                QPixmap pixmap(side, side);
+                pixmap.fill(Qt::transparent);
+                QPainter p(&pixmap);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                renderer.render(&p, QRectF(0, 0, side, side));
+                p.end();
+                icon.addPixmap(pixmap);
             }
         }
     }
-
-    // Try PNG fallback
-    const QString pngPath = pieceAssetPath(piece);
-    if (!pngPath.isEmpty()) {
-        QIcon icon(pngPath);
-        s_iconCache.insert(cacheKey, icon);
-        return icon;
-    }
-
-    // Procedural fallback
-    const bool white = piece >= 'A' && piece <= 'Z';
-    QPixmap pixmap(52, 52);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.translate(0.5, 0.5);
-    const QColor fillColor = white ? QColor("#f7f0de") : QColor("#1d241f");
-    const QColor strokeColor = white ? QColor("#222820") : QColor("#f7f0de");
-    const QColor detailColor = white ? QColor("#5b604f") : QColor("#d5c7a8");
-    const QBrush fill(fillColor);
-    const QPen stroke(strokeColor, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    const QPen detail(detailColor, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    switch (piece >= 'A' && piece <= 'Z' ? static_cast<char>(piece + 32) : piece) {
-    case 'p': drawPawn(p, fill, stroke); break;
-    case 'r': drawRook(p, fill, stroke); break;
-    case 'n': drawKnight(p, fill, stroke); break;
-    case 'b': drawBishop(p, fill, stroke, detail); break;
-    case 'q': drawQueen(p, fill, stroke); break;
-    case 'k': drawKing(p, fill, stroke); break;
-    default: return QIcon();
-    }
-    p.end();
-    QIcon icon(pixmap);
-    s_iconCache.insert(cacheKey, icon);
+    s_iconCache.insert(piece, icon);
     return icon;
-}
-
-void prewarmPieceIcons()
-{
-    if (s_prewarmed || g_pieceSet.isEmpty()) {
-        return;
-    }
-    s_prewarmed = true;
-    for (const char piece : QByteArray("PNBRQKpnbrqk")) {
-        (void)pieceIcon(piece);
-    }
-}
-
-void clearIconCache()
-{
-    s_iconCache.clear();
-    s_squareIconCache.clear();
-    s_boardCache.clear();
-    s_boardCacheName.clear();
-    s_wellColor = QColor();
-    s_wellTexture.clear();
-    s_wellSquareSize = -1;
-    s_prewarmed = false;
-    if (!s_shuttingDown && !QCoreApplication::closingDown() &&
-        QCoreApplication::instance() != nullptr) {
-        prewarmPieceIcons();
-    }
 }
 
 // --- Board texture ---
@@ -466,10 +290,6 @@ QImage boardTextureImage(int squareSize, qreal dpr)
     const int dprMilli = qRound(safeDpr * 1000.0);
     const qint64 cacheKey =
         (static_cast<qint64>(squareSize) << 32) | static_cast<uint32_t>(dprMilli);
-    if (s_boardCacheName != g_boardTexture) {
-        s_boardCache.clear();
-        s_boardCacheName = g_boardTexture;
-    }
     if (s_boardCache.contains(cacheKey)) return s_boardCache.value(cacheKey);
     if (s_boardCache.size() > 6) s_boardCache.clear();  // a resized 3D floor leaves old sizes
     s_boardCache.insert(cacheKey, QImage());
@@ -491,8 +311,7 @@ QImage boardTextureImage(int squareSize, qreal dpr)
 
 QColor boardWellColor(int squareSize)
 {
-    if (s_wellTexture == g_boardTexture && s_wellSquareSize == squareSize &&
-        s_wellColor.isValid()) {
+    if (s_wellSquareSize == squareSize && s_wellColor.isValid()) {
         return s_wellColor;
     }
     const QImage board = boardTextureImage(squareSize);
@@ -507,7 +326,6 @@ QColor boardWellColor(int squareSize)
                                            Qt::SmoothTransformation);
         s_wellColor = sample.pixelColor(0, 0).darker(190);
     }
-    s_wellTexture = g_boardTexture;
     s_wellSquareSize = squareSize;
     return s_wellColor;
 }
@@ -612,36 +430,14 @@ QIcon boardSquareIcon(char piece, int row, int col, int squareSize,
 
 QIcon makeShatranjIcon()
 {
-    static const int kSizes[] = {16, 32, 48, 256};
     QIcon icon;
     const QImage master(assetPath(QStringLiteral("assets/pc-client/about/app-icon.png")));
     if (!master.isNull()) {
-        for (int size : kSizes) {
+        for (int size : {16, 32, 48, 256}) {
             icon.addPixmap(QPixmap::fromImage(
                 master.scaled(size, size, Qt::IgnoreAspectRatio,
                               Qt::SmoothTransformation)));
         }
-        return icon;
-    }
-
-    for (int size : kSizes) {
-        QPixmap pixmap(size, size);
-        pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        const qreal inset = size >= 32 ? 0.5 : 0.0;
-        const qreal radius = size * 0.22;
-        const QPainterPath badge = roundedRectPath(
-            inset, inset, size - inset * 2.0, size - inset * 2.0, radius);
-        painter.fillPath(badge, QColor(QStringLiteral(SHZ_INK)));
-        painter.setPen(QPen(QColor(196, 165, 116), size >= 32 ? 1.5 : 1.0));
-        painter.drawPath(badge);
-        const qreal scale = size / 56.0;
-        painter.translate((size - 52.0 * scale) * 0.5, size * 0.06);
-        painter.scale(scale, scale);
-        drawKnight(painter, QBrush(QColor(236, 220, 186)),
-                   QPen(QColor(168, 136, 84), 1.4));
-        icon.addPixmap(pixmap);
     }
     return icon;
 }

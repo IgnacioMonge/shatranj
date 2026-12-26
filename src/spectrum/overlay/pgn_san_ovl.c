@@ -6,11 +6,10 @@
 #define STUDY_CHAT_ROW_CUSTOM
 #endif
 #include "spectrum/study/chat.h"
-/* chat_paint is hand-written Z80 on Classic and Next, with chat_scan and
+/* chat_paint is hand-written Z80 in the firmware, with chat_scan and
    study_chat_clear folded in; -DPGN_CHAT_PAINT_ASM=0 builds the C below. */
 #ifndef PGN_CHAT_PAINT_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT) && STUDY_ASM_KERNELS
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && STUDY_ASM_KERNELS
 #define PGN_CHAT_PAINT_ASM 1
 #else
 #define PGN_CHAT_PAINT_ASM 0

@@ -15,7 +15,7 @@
    move_display_with_check_suffix() is folded into finish_applied_move(). */
 #ifndef APP_MOVE_TEXT_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
 #define APP_MOVE_TEXT_ASM 1
 #else
 #define APP_MOVE_TEXT_ASM 0
@@ -107,9 +107,9 @@ static void finish_applied_move(const char *ply_text,
         end_game_over(msg_stalemate);
         return;
     }
-    turn_set_notice(next_local_turn,
-                    (uint8_t)(next_local_turn &
-                              (state != SPECTRUM_BOARD_CHECK)));
+    turn_set_notice(TURN_NOTICE(next_local_turn,
+                                next_local_turn &
+                                    (state != SPECTRUM_BOARD_CHECK)));
     recovery_checkpoint();
     game_stats_refresh();
     if (next_local_turn) {
@@ -328,9 +328,7 @@ mvt_finish_turn:
     xor 1
     and l
     ld h,a
-    push hl
     call _turn_set_notice
-    pop af
 IF MVT_RECOVERY
     call _recovery_checkpoint
 ENDIF

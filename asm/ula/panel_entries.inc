@@ -1,11 +1,5 @@
 _spectrum_render_status:
     ld a, ATTR_STATUS
-    jr render_status_common
-
-_spectrum_render_status_error:
-    ld a, ATTR_STATUS_ERROR
-
-render_status_common:
     ; Caller pads the text with spaces to the full left width; ikkle drawing
     ; self-clears each cell, so no destructive pre-clear (avoids flash).
     ld c, NETCHESSZX_STATUS_TEXT_COL
@@ -15,7 +9,12 @@ render_status_at:
     ld a, c
     ld (tmp_col), a
     ld a, NETCHESSZX_STATUS_ROW
+; A = row. The status line, the turn label and the notice share the scan.
+ASSERT NETCHESSZX_TOP_TURN_SCAN == NETCHESSZX_STATUS_SCAN
+ASSERT NETCHESSZX_STATUS_SCAN == 2
+draw_ikkle_row_scan2:
     ld (tmp_row), a
+draw_ikkle_scan2:
     ld a, NETCHESSZX_STATUS_SCAN
     ld (tmp_scan), a
     jp draw_ikkle_text_at
@@ -73,10 +72,8 @@ srtl_black_check:
 srtl_draw:
     ld (tmp_col), a
     ld a, NETCHESSZX_TOP_TURN_ROW
-    ld (tmp_row), a
-    ld a, NETCHESSZX_TOP_TURN_SCAN
-    ld (tmp_scan), a
-    jp draw_ikkle_text_at
+srtl_row:
+    jr draw_ikkle_row_scan2
 
 clear_turn_strip:
     ld de, ula_screen_top_turn + NETCHESSZX_TOP_TURN_BYTE_COL
@@ -100,10 +97,7 @@ render_notice_common:
     ld a, NETCHESSZX_INFO_PANEL_COL * 2
     ld (tmp_col), a
     ld a, NETCHESSZX_INFO_NOTICE_ROW
-    ld (tmp_row), a
-    ld a, 2
-    ld (tmp_scan), a
-    jp draw_ikkle_text_at
+    jr srtl_row                 ; draw_ikkle_row_scan2 is out of JR range
 
 _spectrum_render_connection:
     ld a, l
@@ -119,8 +113,19 @@ src_mqtt:
 src_off:
     ld a, ATTR_CONN_OFF
 src_set:
-    ld (conn_attr), a
-    jp draw_connection_indicator
+    ld c, a
+    ld hl, ula_screen_status + 31
+    ld de, conn_pattern
+    ld b, 8
+dci_px:
+    ld a, (de)
+    ld (hl), a
+    inc de
+    inc h
+    djnz dci_px
+    ld hl, ula_attr_status + 31
+    ld (hl), c
+    ret
 
 _spectrum_render_menu:
     ld a, l
@@ -135,16 +140,14 @@ _spectrum_info_show_game:
     call clear_right_panel_rows
     call draw_moves_header
     pop hl
-    dec l                       ; 0 = full-height moves, 1 = CHAT, 2 = INFO
+    dec l                       ; 0 = full-height moves, 1 = CHAT, 2 = INFO, 3 = ANALYSIS
     ret m
     jp draw_game_panel_title
 
-; Classic calls these only inside MENU_CONFIG; other targets keep their owner.
+; Classic and Spectranext call these only inside MENU_CONFIG; Next keeps them.
 ; The Next extension also receives the outer Classic assembler flags.
-IFDEF NETCHESSZX_CLASSIC_BOOT
 IFNDEF NETCHESSZX_NEXT
 DEFC setup_headers_in_menu_config = 1
-ENDIF
 ENDIF
 IFNDEF setup_headers_in_menu_config
 INCLUDE "asm/overlay/menu_config/setup_headers.inc"
@@ -173,17 +176,14 @@ draw_ikkle_inline:
     inc hl
     push hl
     ex de, hl
-    jp render_ikkle_text_at
+    jp draw_ikkle_scan2
 
 PUBLIC _spectrum_render_ikkle_at
 PUBLIC _spectrum_render_ikkle_abs_at
 ; HL -> spec: row cell, ikkle half-column (0-63), attr, NUL-terminated text.
 _spectrum_render_ikkle_at:
     call load_ikkle_header
-render_ikkle_text_at:
-    ld a, 2
-    ld (tmp_scan), a
-    jp draw_ikkle_text_at
+    jp draw_ikkle_scan2
 
 ; HL -> spec: absolute Y, ikkle half-column (0-63), attr, NUL-terminated text.
 _spectrum_render_ikkle_abs_at:
@@ -286,13 +286,16 @@ attr_cell_for_tmpcol:
     call compute_attr_base
     jp tmpcol_add_l
 
+; The cartridge has no preflight screen: there the label has no caller.
 _spectrum_info_show_preflight:
+IFNDEF NETCHESSZX_SPECTRANEXT
     call clear_right_panel_rows
     call draw_ikkle_inline
     DEFB NETCHESSZX_INFO_SETUP_HEADER_ROW, NETCHESSZX_INFO_TEXT_COL, ATTR_MOVES_TITLE
     DEFW preflight_setup_msg
     ld a, NETCHESSZX_INFO_SETUP_HLINE_ROW
     jp draw_right_hline
+ENDIF
 
 clear_right_panel_rows:
     ld a, NETCHESSZX_INFO_PANEL_CLEAR_FIRST_ROW

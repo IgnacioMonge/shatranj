@@ -7,7 +7,7 @@ import random
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 
@@ -45,6 +45,7 @@ def run_log_render_tail_vector() -> None:
         "render_skip_clear", "ikkle_tall", "tmp_row",
     )
     addresses = {name: 0x6000 + 2 * i for i, name in enumerate(variables)}
+    addresses["piece_col"] = addresses["piece_row"] + 1
     constants = "".join(f"DEFC {name} = {addr}\n" for name, addr in addresses.items())
     constants += ("DEFC chat_icon_white = 0x6200\nDEFC chat_icon_black = 0x6205\n"
                   "DEFC timer_ikkle_packed = 0x6300\n")
@@ -146,5 +147,99 @@ test_done:
     print("chat render tail: PASS (36 original/shared Z80 pairs; 13 bytes removed)")
 
 
+ORIGINAL_INPUT_HEAD = """_spectrum_render_input:
+    ld (notice_ptr), hl
+    ld a, NETCHESSZX_INPUT_ROW
+    ld c, ATTR_TEXT
+    call clear_text_row
+"""
+
+
+def run_render_input_vector() -> None:
+    """The input row is the same with and without clearing it first."""
+    assembler = required_tool("z80asm")
+    emulator = required_tool("z88dk-ticks")
+    source = (ROOT / "asm/ula/log_view.inc").read_text()
+    renderer = source[source.index("_spectrum_render_input:"):
+                      source.index("_spectrum_render_input_cell:")]
+    assert "clear_text_row" not in renderer and renderer.count("push hl") == 1
+    original = renderer.replace("_spectrum_render_input:\n    push hl\n",
+                                ORIGINAL_INPUT_HEAD, 1)
+    original = original.replace("    pop hl\n", "    ld hl, (notice_ptr)\n", 1)
+    assert "push hl" not in original and "pop hl" not in original
+    text = (ROOT / "asm/ula/text.inc").read_text()
+    primitives = (ROOT / "asm/ula/panel_primitives.inc").read_text()
+    clear = (primitives[primitives.index("pixel_down_hl:"):
+                        primitives.index("clear_right_text_row:")]
+             + primitives[primitives.index("font_scanline:"):])
+    entries = (ROOT / "asm/ula/panel_entries.inc").read_text()
+    at = entries.index("attr_cell_for_tmpcol:")
+    clear += entries[at:entries.index("\n\n", at) + 1]
+    rng = random.Random(0x1267)
+    font = bytes(rng.randrange(256) for _ in range(512))
+    variables = ("text_ptr", "notice_ptr", "tmp_row", "tmp_col", "tmp_char",
+                 "tmp_scan", "current_attr", "tmp_attr", "piece_scan", "sprite_ptr",
+                 "piece_row", "piece_col", "ikkle_tall", "render_skip_clear")
+    constants = "".join(f"DEFC {name} = {0x6000 + 2 * i}\n"
+                        for i, name in enumerate(variables))
+    harness = """SECTION code_user
+INCLUDE "ui_layout.inc"
+test_start:
+    ld sp,0xff00
+    ld hl,screen_seed
+    ld de,0x4000
+    ld bc,6912
+    ldir
+    ld hl,input_seed
+    ld iy,0x5c3a
+    call _spectrum_render_input
+    ld (exit_sp),sp
+    xor a
+    ld (test_result),a
+test_done:
+    jp test_done
+input_prompt_msg: DEFM "> "
+    DEFB 0
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        builds = []
+        for name, code in (("original", original), ("direct", renderer)):
+            asm = tmp / f"{name}.asm"
+            asm.write_text(harness + constants + code + text + clear
+                           + 'INCLUDE "asm/ula/address.inc"\n'
+                           + "exit_sp: DEFW 0\ntest_result: DEFB 255\n"
+                           + "input_seed: DEFS 80\nfont_packed:\nfont_lut:\n"
+                           + "timer_ikkle_packed:\n DEFB "
+                           + ",".join(map(str, font)) + "\n"
+                           + 'screen_seed: BINARY "screen.bin"\n')
+            (tmp / "screen.bin").write_bytes(
+                bytes(rng.randrange(256) for _ in range(6912)) if not builds
+                else (tmp / "screen.bin").read_bytes())
+            binary = asm.with_suffix(".bin")
+            symbols = assemble_vector(assembler, asm, [], binary)
+            builds.append((binary, symbols, binary.read_bytes()))
+        assert len(builds[0][2]) - len(builds[1][2]) == 11
+        for length in (0, 1, 2, 61, 62, 63, 79):
+            payload = bytes(rng.randrange(33, 127) for _ in range(length)) + b"\0"
+            outputs = []
+            for binary, symbols, image in builds:
+                patched = bytearray(image)
+                offset = symbol_address(symbols, "input_seed") - 0x8000
+                patched[offset:offset + len(payload)] = payload
+                binary.write_bytes(patched)
+                result, _, pc, _, _ = execute_vector(
+                    emulator, binary, symbols, counter=1_000_000)
+                assert result == 0 and pc == symbol_address(symbols, "test_done")
+                ram = binary.with_suffix(".ram").read_bytes()
+                at = symbol_address(symbols, "exit_sp")
+                assert ram[at:at + 2] == b"\0\xff", "stack unbalanced"
+                outputs.append(ram[0x4000:0x5B00])
+            assert outputs[0] == outputs[1], length
+            assert outputs[1][0x1800 + 23 * 32:] == bytes([7]) * 32
+    print("input row: PASS (7 clear/direct Z80 pairs; 11 bytes removed)")
+
+
 if __name__ == "__main__":
     run_log_render_tail_vector()
+    run_render_input_vector()

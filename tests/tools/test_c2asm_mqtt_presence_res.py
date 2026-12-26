@@ -2,8 +2,8 @@
 """Run Classic's hand-written MQTT presence Z80 (src/spectrum/session/event.c:
 the MQTT tail of netchesszx_session_classify_event and
 netchesszx_session_mqtt_host_flags) and its C (MQTT_PRESENCE_ASM=0, with
-mqtt.c's side_relation and mqtt_session_protocol.c's parse_side and
-parse_join) under one harness, on handcrafted payloads and a seeded sample.
+mqtt_presence_ovl.c's classifier and mqtt_session_protocol.c's parse_side
+and parse_join) under one harness, on handcrafted payloads and a seeded sample.
 
 The real parse_sid_end, parse_host, color_value and parse_u16_token run behind
 shims that log, in call order, their index and text argument, keep the
@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from c2asm_vectors import LOG_ADDR, TARGETS, compile_functions, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 CLASSIC = TARGETS[0][2]
 REFERENCE = (*CLASSIC, "-DMQTT_PRESENCE_ASM=0")
@@ -340,7 +340,7 @@ _netchesszx_session_configure:
     jp scramble
 
 ; The classifier head: no prefix matches, CONTROL answers the script.
-_netchess_text_is:
+_stub_text_is:
     ld a, 6
     jr callee_two
 _netchess_after_prefix:
@@ -413,6 +413,7 @@ MUTANTS = (
     (r"(sub\s+)1(\s+ret\s+c)", r"\g<1>2\2"),  # session id check
     (r"(ld\s+b,\s*)0x22\b", r"\g<1>0x20"),  # new live session
     (r"(set\s+)0(,\s*b)", r"\g<1>2\2"),  # COLOR_CHANGED
+    (r"(set\s+)1(,\s*b\s+ld\s+a,\s*\(hl\))", r"\g<1>0\2"),  # F5: ACTIVATE_SIDE on color change
     (r"(or\s+)0x10\b", r"\g<1>0x00"),  # PUBLISH_SETUP
     (r"(ld\s+hl,\s*)5\b", r"\g<1>4"),  # retained argument
     (r"(bit\s+)5(,\s*b)", r"\g<1>4\2"),  # peer reset
@@ -462,16 +463,23 @@ def build_modules(tmp: Path) -> tuple[str, str, str, tuple[str, ...]]:
     c = (
         compile_functions(
             EVENT,
-            ("netchesszx_session_classify_event", "netchesszx_session_mqtt_host_flags"),
+            ("netchesszx_session_classify_event",),
             REFERENCE,
             tmp,
         )
         + compile_functions(
             "src/spectrum/session/mqtt.c",
-            ("netchesszx_session_mqtt_side_relation",),
+            (
+                "mqtt_presence_side_relation",
+                "mqtt_presence_classify",
+                "mqtt_presence_host_flags",
+            ),
             REFERENCE,
             tmp,
         )
+        # Enter the shared body directly: mqtt.c's wrappers only add stack.
+        .replace("_mqtt_presence_classify", "_netchesszx_session_mqtt_classify")
+        .replace("_mqtt_presence_host_flags", "_netchesszx_session_mqtt_host_flags")
         + compile_functions(
             PROTOCOL,
             ("netchess_mqtt_session_parse_join", "netchess_mqtt_session_parse_side"),
@@ -479,7 +487,9 @@ def build_modules(tmp: Path) -> tuple[str, str, str, tuple[str, ...]]:
             tmp,
         )
     )
-    assert "mq_rel" not in c and "_netchesszx_session_mqtt_classify" not in c, c
+    assert "mq_rel" not in c, c
+    # text.asm, always linked, holds the real one.
+    asm, c = (t.replace("_netchess_text_is", "_stub_text_is") for t in (asm, c))
     publics = (
         "_netchesszx_session_classify_event",
         "_netchesszx_session_mqtt_host_flags",
@@ -846,11 +856,11 @@ def main() -> None:
             (0x2B, 0),
             (0x2A, 0),
             (0x0B, 0),
-            (0x19, 0),
             (0x0A, 0),
             (0x18, 0),
             (0x02, 0),
         }, sorted(host_exits)
+        assert (0x19, 0) not in host_exits, "F5: color change without ACTIVATE_SIDE"
         for kind, label in ((CLASSIFY, "classify"), (HOST_FLAGS, "host_flags")):
             span = slice(kind * 16, kind * 16 + 16)
             deepest_asm, deepest_c = max(depth["asm"][span]), max(depth["c"][span])

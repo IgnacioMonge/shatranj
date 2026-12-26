@@ -5,7 +5,7 @@ app.c is compiled with the production resident flags twice: with the
 hand-written Z80 (APP_MOVE_TEXT_ASM=1, with its mvt_game_ply() view, linked
 as real code) and with its C reference (APP_MOVE_TEXT_ASM=0), which also
 holds move_display_with_check_suffix(), folded into the ASM. Both run under
-the harness of test_c2asm_app_ux_res.py. The texts the pointer arguments
+the harness of c2asm_calls.Family. The texts the pointer arguments
 name (the ply, the move, the SAN buffer, the display or notation text, an
 empty text) are copied to address 0 before each run, so a null pointer
 reads a non-empty text. Every callee is a stub that logs, in call order, its
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import random
 
-from test_c2asm_app_ux_res import Family, Layout, harness, stub_text
+from c2asm_calls import Family, Layout, pair_harness, pair_stub_text
 
 # The texts at address 0: "NUL" (what a null pointer reads), an empty text,
 # the ply, the move, the SAN buffer and the display or notation text.
@@ -55,6 +55,7 @@ LAYOUT = Layout(
         ("_netchesszx_notation", 1),
         ("_game_check_state", 1),
         ("_netchesszx_session_state", 2),
+        ("_setup_restart_requested", 1),
     ),
     args=10,
     li=0,
@@ -77,7 +78,7 @@ STUBS = (
     ("_pending_local_clear", "", "v"),
     ("_end_game_over", "SWTEXT", "v"),
     ("_spectrum_audio_cue", "L", "v"),
-    ("_turn_set_notice", "SW", "v"),
+    ("_turn_set_notice", "HL", "v"),
     ("_recovery_checkpoint", "", "v"),
     ("_game_stats_refresh", "", "v"),
     ("_spectrum_board_move_san_base", "SANB", "q"),
@@ -122,7 +123,7 @@ _msg_stalemate:
 
 
 def mvt_harness(cover: bool, entries) -> str:
-    return harness(
+    return pair_harness(
         LAYOUT,
         cover,
         entries,
@@ -198,6 +199,7 @@ def case(
             else notation,
             "_game_check_state": rng.choice((0, 1, 2, 0x80)),
             "_netchesszx_session_state": rng.choice(PLIES) if ply is None else ply,
+            "_setup_restart_requested": rng.choice((0, 4)),
         },
         b"",
         texts(rng) if data is None else data,
@@ -520,7 +522,7 @@ FAMILY = Family(
     NATIVE,
     REFERENCE,
     mvt_harness,
-    stub_text(STUBS, ARGUMENTS, RESULTS),
+    pair_stub_text(STUBS, ARGUMENTS, RESULTS),
     MUTANTS,
     BATCH,
     probe_batches=12,

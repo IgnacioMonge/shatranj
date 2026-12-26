@@ -43,7 +43,9 @@ typedef char status_phase_asm_contract[
     (SPECTRUM_STATUS_PHASE_MASK | SPECTRUM_STATUS_PLATFORM_MASK) == 0x3f &&
     STATUS_PHASE_CONNECTION_SETUP == 0 && STATUS_PHASE_GAME_SETUP == 1 &&
     STATUS_PHASE_CONNECTING == 2 && STATUS_PHASE_CONNECTED == 3 &&
-    STATUS_PHASE_GAME == 4 ? 1 : -1];
+    STATUS_PHASE_GAME == 4 &&
+    SPECTRUM_STATUS_PLATFORM_BITS(SPECTRUM_STATUS_PLATFORM_COMPUTER) == 0x38
+    ? 1 : -1];
 
 /* The session view in C, so the ASM reads no session storage: the status
    keeps its phase and platform, bit 7 marks MQTT and bit 6 the host. */
@@ -74,6 +76,10 @@ static void status_build_phase(uint8_t status) __z88dk_fastcall __naked
     ld c,l                  ; C = status, MQTT and host bits
     ld hl,_status_line_ovl
     ld (hl),0
+    ld a,c
+    and 0x38                ; platform
+    cp 0x38                 ; COMPUTER
+    jp z,spb_cpu
     ld a,c
     and 7                   ; phase
     ld de,spb_connection
@@ -189,10 +195,39 @@ spb_skip:
     ret z
     ld de,spb_bot
     jr spb_append
+spb_cpu:
+    ld de,spb_computer
+    call spb_append
+    ld a,(_netchesszx_cpu_level)
+    add a,5                 ; LEVEL starts at 5, THINK OFF adds ten
+spb_level:
+    sub 10
+    jr nc,spb_level
+    add a,58
+    ld (hl),a
+    inc hl
+    ld de,spb_player
+    call spb_append
+    ld de,_smh_player_name
+    ld a,(de)
+    or a
+    jp nz,spb_append
+    ld de,spb_you
+    jp spb_append
 spb_connection:
     DEFM "CONNECTION SETUP", 0
 spb_game:
     DEFM "GAME SETUP", 0
+spb_computer:
+#ifdef NETCHESSZX_NEXT
+    DEFM "SHATRANJ (CX+1.0 LEVEL ", 0
+#else
+    DEFM "SHATRANJ (CX1.0 LEVEL ", 0
+#endif
+spb_player:
+    DEFM ") VS ", 0
+spb_you:
+    DEFM "YOU", 0
 spb_mqtt:
     DEFM "MQTT ROOM ", 0
 spb_direct_text:
@@ -217,7 +252,7 @@ spb_vs_text:
     DEFM " VS "
 spb_codes:
     DEFM 0, "?", 0, "ZX", 0, "NXT", 0, "MAC", 0, "LNX", 0, "PC", 0
-    DEFM "SPCX", 0, "?", 0
+    DEFM "SPCX", 0
 #endasm
 }
 #else
@@ -266,10 +301,10 @@ static char *status_append_endpoint(char *p)
    doubles as the name to compare against (skip the ": "). */
 static const char status_bot_suffix[] = ": STOCKFISH";
 
-/* Indexed by NETCHESS_PLAT_* (dense 0..6); the packed status field is 3 bits,
-   so 7 is the only out-of-range value. A table is smaller than a switch. */
-static const char *const status_platform_codes[8] = {
-    "?", "ZX", "NXT", "MAC", "LNX", "PC", "SPCX", "?"
+/* Indexed by NETCHESS_PLAT_* (dense 0..6); the packed status field is 3 bits
+   and its last value is COMPUTER. A table is smaller than a switch. */
+static const char *const status_platform_codes[7] = {
+    "?", "ZX", "NXT", "MAC", "LNX", "PC", "SPCX"
 };
 
 static void status_build_phase(uint8_t status)
@@ -281,7 +316,22 @@ static void status_build_phase(uint8_t status)
     const char *tail;
 
     status_line_ovl[0] = '\0';
-    if (phase == STATUS_PHASE_CONNECTION_SETUP) {
+    if (platform == SPECTRUM_STATUS_PLATFORM_COMPUTER) {
+        uint8_t level = netchesszx_cpu_level + 5u;
+        while (level >= 10u) {
+            level -= 10u;
+        }
+#ifdef NETCHESSZX_NEXT
+        p = status_append(p, "SHATRANJ (CX+1.0 LEVEL ");
+#else
+        p = status_append(p, "SHATRANJ (CX1.0 LEVEL ");
+#endif
+        *p++ = (char)('0' + level);
+        p = status_append(p, ") VS ");
+        tail = netchesszx_player_name[0]
+            ? (const char *)netchesszx_player_name
+            : "YOU";
+    } else if (phase == STATUS_PHASE_CONNECTION_SETUP) {
         tail = "CONNECTION SETUP";
     } else if (phase == STATUS_PHASE_GAME_SETUP) {
         tail = "GAME SETUP";
@@ -615,7 +665,8 @@ uint8_t status_moves_header_ovl(uint8_t *ctx) __z88dk_fastcall
 }
 #endif
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
 /* help_render's entry reads the context from DE; this one copies HL there. */
 uint8_t help_render_ovl_entry_hl(volatile uint8_t *ctx) __z88dk_fastcall;
 
@@ -638,70 +689,9 @@ static void status_help_draw(uint8_t page, uint8_t sel, uint8_t mode,
 uint8_t status_help_step_ovl(void)
 {
     uint8_t key = spectrum_overlay_context[0];
-    uint8_t page;
-    uint8_t prev_page;
-    uint8_t sel;
-    uint8_t prev;
-    uint8_t mode;
-    uint8_t nav;
 
-    if (!key) {
-        return 1u;
-    }
-    if (key == 0x8au || key == 27u || key == 12u) {
-        spectrum_overlay_context[4] = 0u;
-        return 0u;
-    }
-    prev_page = spectrum_overlay_context[4] & 0x0fu;
-    page = prev_page;
-    sel = (uint8_t)((spectrum_overlay_context[4] >> 4) & 0x07u);
-    prev = sel;
-    if (key >= '1' && key <= '7') {
-        page = (uint8_t)(key - '0');
-        if (page == prev_page) {
-            return 1u;
-        }
-        sel = (uint8_t)(page - 1u);
-        mode = prev_page ? 2u : 3u;
-        spectrum_overlay_context[4] = (uint8_t)(0x80u | (sel << 4) | page);
-        status_help_draw(page, sel, mode, prev);
-        return 1u;
-    }
-    nav = (uint8_t)(key | 0x20u);
-    if (page == 0u) {
-        if (key == 0x81u || nav == 'q') {
-            sel = sel ? (uint8_t)(sel - 1u) : 6u;
-        } else if (key == 0x82u || nav == 'a') {
-            sel = sel < 6u ? (uint8_t)(sel + 1u) : 0u;
-        } else if (key == 13u || key == 32u || key == 0x84u || nav == 'p') {
-            page = (uint8_t)(sel + 1u);
-            spectrum_overlay_context[4] = (uint8_t)(0x80u | (sel << 4) | page);
-            status_help_draw(page, sel, 3u, prev);
-            return 1u;
-        } else {
-            return 1u;
-        }
-        spectrum_overlay_context[4] = (uint8_t)(0x80u | (sel << 4));
-        status_help_draw(0u, sel, 1u, prev);
-        return 1u;
-    }
-    if (nav == 'i') {
-        sel = (uint8_t)(page - 1u);
-        page = 0u;
-        mode = 3u;
-    } else {
-        if (key == 0x83u || nav == 'o' || key == 0x81u || nav == 'q') {
-            page = page > 1u ? (uint8_t)(page - 1u) : 7u;
-        } else if (key == 0x84u || nav == 'p' || key == 0x82u || nav == 'a') {
-            page = page < 7u ? (uint8_t)(page + 1u) : 1u;
-        } else {
-            return 1u;
-        }
-        sel = (uint8_t)(page - 1u);
-        mode = 2u;
-    }
-    spectrum_overlay_context[4] = (uint8_t)(0x80u | (sel << 4) | page);
-    status_help_draw(page, sel, mode, prev);
-    return 1u;
+#define HELP_KEYS_STATE spectrum_overlay_context[4]
+#define HELP_KEYS_DRAW status_help_draw
+#include "spectrum/ui/help_keys.inc"
 }
 #endif

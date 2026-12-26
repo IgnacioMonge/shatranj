@@ -13,14 +13,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 from test_classic_boot import UI_LAYOUT
 from gen_overlay_atlas import write_table
-from package_classic_boot import BOOT_SYMBOLS
+from package_classic_boot import BOOT_SYMBOLS, unpack_defs
+from gen_ula_3d_kernel import classic_slot
 
 KEY = 0x3F9E
 IMAGE_SIZE = 8192
-DAT_OFFSET = 8192
+DAT_OFFSET = 5376
+STORED = 3840
 
 
 def image(key: int = KEY) -> bytes:
@@ -63,9 +65,9 @@ ovl_close:
 asset_filename: DEFM "SHATRANJ.DAT", 0
 ovl_handle: DEFB 0
 c3d_ready: DEFB 0
-case_mode: DEFB 0               ; 1 open, 2 seek, 3 2nd read error, 4 short read
+case_mode: DEFB 0               ; 1 open, 2 seek, 3 read error, 4 short read
 case_mask: DEFB 15              ; divMMC banks - 1
-case_key: DEFW {key}
+          DEFW 0                ; reserved in the 16-byte test report
 view: DEFB 0xff
 opens: DEFB 0
 closes: DEFB 0
@@ -172,53 +174,18 @@ rst8_rom:
     call check_staging_attrs
     ld a, (case_mode)
     cp 3
-    jr nz, read_go
-    ld a, (reads)
-    cp 2
     jr z, io_error
-read_go:
     push bc
     push ix
     pop de
     ld hl, (file_pos)
-read_byte:
-    ld a, h
-    or a
-    jr nz, read_pattern
-    ld a, l
-    cp 2
-    jr nc, read_key
-    or a
-    ld a, 0x33
-    jr z, read_store
-    ld a, 0x44
-    jr read_store
-read_key:
-    cp 5
-    jr c, read_pattern
-    cp 7
-    jr nc, read_pattern
-    push hl
-    ld hl, case_key
-    sub 5
-    add a, l
-    ld l, a
-    ld a, (hl)
-    pop hl
-    jr read_store
-read_pattern:
-    ld a, h
-    add a, a
-    add a, h
-    add a, l
-read_store:
-    ld (de), a
-    inc de
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, read_byte
+    ld bc, 0xd000                   ; the trial's DAT slot
+    add hl, bc
+    pop bc
+    push bc
+    ldir
+    ld bc, -0xd000
+    add hl, bc
     ld (file_pos), hl
     pop bc
     ld a, (case_mode)
@@ -295,8 +262,6 @@ test_start:
     push iy
     pop hl
     ld (iy_after), hl
-    ld a, 0
-    call fake_divmmc                ; to the ROM view for the report
     ld a, 'S'
     call emit_char
     ld hl, c3d_ready
@@ -397,7 +362,7 @@ def main() -> None:
     port = "out (C3D_DIVMMC_PORT), a"
     loader_text = boot_source.split("classic_boot_load_3d:", 1)[1].split(
         "; Paint the banner", 1)[0]
-    assert loader_text.count(port) >= 5, "the loader's port writes moved"
+    assert loader_text.count(port) == 3, "the loader's port writes moved"
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         (work / "ui_layout.inc").write_text(UI_LAYOUT)
@@ -408,7 +373,8 @@ def main() -> None:
                  "badge_pattern", "expand_2x", "frame_clock_vector_pointer",
                  "frame_clock_vector_page", "c3d_resident_key", "fake_divmmc"]
         (work / "classic_boot_defs.asm").write_text("\n".join(
-            f"DEFC {name} = {symbol_address(map_text, name)}" for name in names) + "\n")
+            f"DEFC {name} = {symbol_address(map_text, name)}" for name in names) + "\n"
+            + unpack_defs(b"x", b"x", 1))  # Include the animation hooks in the shared decoder.
         (work / "boot.asm").write_text(
             boot_source.replace(port, "call fake_divmmc"))
         boot_map = assemble(work / "boot.asm", work / "boot.bin", work)
@@ -416,24 +382,43 @@ def main() -> None:
         boot = section.read_bytes() if section.exists() else (work / "boot.bin").read_bytes()
         loader = symbol_address(boot_map, "classic_boot_load_3d")
         map_text, binary = build(work, loader, KEY)
-        layout = {name: symbol_address(map_text, name) - 0x6800 for name in (
-            "case_mode", "case_mask", "case_key")}
+        layout = {name: symbol_address(map_text, name) - 0x6800
+                  for name in ("case_mode", "case_mask")}
         base = bytearray(boot + bytes(0x800 - len(boot)) + binary.read_bytes())
+        slot = classic_slot(image())
+        size = int.from_bytes(slot[:2], "little")
+        assert 0 < size <= STORED - 4
+        wrong_sum = bytearray(slot)
+        wrong_sum[2] ^= 1
+        # Two high bits at even spacing used to cancel in both running sums.
+        repeated = bytearray(image())
+        repeated[64] ^= 0x80
+        repeated[66] ^= 0x80
+        damaged = bytearray(classic_slot(bytes(repeated)))
+        damaged[2:4] = slot[2:4]
         cases = [
-            # name, divMMC banks, mode, key in the file, loads
-            ("128k", 16, 0, KEY, True),
-            ("512k", 64, 0, KEY, True),
-            ("open-error", 16, 1, KEY, False),
-            ("seek-error", 16, 2, KEY, False),
-            ("second-read-error", 16, 3, KEY, False),
-            ("short-read", 16, 4, KEY, False),
-            ("other-build", 16, 0, KEY ^ 0x0100, False),
+            # name, divMMC banks, mode, slot in the file, loads
+            ("128k", 16, 0, slot, True),
+            ("512k", 64, 0, slot, True),
+            ("open-error", 16, 1, slot, False),
+            ("seek-error", 16, 2, slot, False),
+            ("read-error", 16, 3, slot, False),
+            ("short-read", 16, 4, slot, False),
+            ("other-build", 16, 0, classic_slot(image(KEY ^ 0x0100)), False),
+            ("bad-magic", 16, 0, classic_slot(b"XX" + image()[2:]), False),
+            ("checksum", 16, 0, wrong_sum, False),
+            ("repeated-bit", 16, 0, damaged, False),
+            ("too-long", 16, 0, b"\xff\xff" + slot[2:], False),
+            ("empty", 16, 0, bytes(STORED), False),
+            ("bad-elias", 16, 0, slot[:4] + bytes(STORED - 4), False),
+            ("truncated", 16, 0, (size - 1).to_bytes(2, "little") + slot[2:4] + b"\0" + slot[4:-1], False),
+            ("trailing", 16, 0, (size + 1).to_bytes(2, "little") + slot[2:4] + slot[5:] + b"x", False),
         ]
-        for name, banks, mode, file_key, loads in cases:
-            trial = bytearray(base)
+        for name, banks, mode, payload, loads in cases:
+            assert len(payload) == STORED
+            trial = base.ljust(0xd000 - 0x6800, b"\0") + payload
             trial[layout["case_mode"]] = mode
             trial[layout["case_mask"]] = banks - 1
-            trial[layout["case_key"]:layout["case_key"] + 2] = file_key.to_bytes(2, "little")
             (work / "image.bin").write_bytes(trial)
             result = subprocess.run(
                 [required_tool("z88dk-ticks"), "-mz80", "-b", "standard",
@@ -461,11 +446,12 @@ def main() -> None:
             assert (store_3, store_7) == (0x5A, 0xC3), (name, "wrote banks 3/7",
                                                          store_3, store_7)
             assert ready == (1 if loads else 0), (name, snap[:16].hex())
-            assert mapped_rst8 == 0 and bad_bank == 0, (name, "esxDOS ran on the kernel bank")
+            assert _view == 0xFF and mapped_rst8 == 0 and bad_bank == 0, (name, "esxDOS ran on the kernel bank")
             assert rom_view == b"\x11" * 16, (name, "ROM view not restored", rom_view.hex())
             assert opens == closes, (name, "DAT left open", opens, closes)
             assert opens == (0 if mode == 1 else 1), (name, opens)
             if loads:
+                assert _reads == 1 and int.from_bytes(snap[11:13], "little") == STORED
                 assert bank15 == image(KEY), (name, "bank 15 differs")
         print(f"[OK] Classic boot VIEW 3D loader: {len(cases)} divMMC cases")
 

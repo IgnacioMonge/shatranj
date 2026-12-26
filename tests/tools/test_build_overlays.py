@@ -58,7 +58,6 @@ CLASSIC_ENV = {
     "ESX_COMMON_ASM": "asm/esxdos/esx_fileio_spectalk.asm",
     "ESX_FILEUI_ASM": "asm/esxdos/esx_fileui.asm",
     "ESX_SAVELOAD_ASM": "asm/esxdos/esx_saveload.asm",
-    "GAME_PROTOCOL_MACH_SRC": "src/common/protocol/game_protocol_mach.c",
 }
 
 STUDY_OVERLAYS = ("REVIEW_IO", "REVIEW", "STUDY", "REVIEW_PGN",
@@ -220,28 +219,32 @@ def test_next_flow_is_cold_and_next_only() -> None:
 def test_next_mqtt_stream_inputs_and_resident_builder_exports() -> None:
     from gen_overlay_defs import REQUIRED_SYMBOLS
 
-    helpers = ("_netchesszx_asm_mqtt_strlen8", "_netchesszx_asm_mqtt_copy")
+    helper = "_netchesszx_asm_mqtt_strlen8"
     stream_inputs = {"src/spectrum/transport/esp_prompt.inc",
                      "src/spectrum/transport/mqtt_stream_mode.inc"}
     for flags, marker in (("", ""), ("-DNETCHESSZX_NEXT", "next_extension_restore"),
                           ("-DNETCHESSZX_SPECTRANEXT", "_spxn_detect")):
-        connect = next(spec for spec in overlay_specs({**CLASSIC_ENV, "ZX_OVL_CFLAGS": flags})
-                       if spec.name == "MQTT_CONNECT")
-        assert "src/spectrum/transport/mqtt_build.inc" in connect.extra_inputs
+        specs = {spec.name: spec for spec in overlay_specs({**CLASSIC_ENV, "ZX_OVL_CFLAGS": flags})}
+        connect = specs["MQTT_CONNECT"]
+        for spec in (connect, specs["MQTT_TX"]):
+            assert "src/spectrum/transport/mqtt_build.inc" in spec.extra_inputs
         assert stream_inputs <= set(connect.extra_inputs)
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "resident.map"
+            publish = "_spectrum_mqtt_publish"
+            resident = [*REQUIRED_SYMBOLS, helper]
+            if marker == "next_extension_restore":
+                resident.append(publish)
             source.write_text("".join(
                 f"{name} = $7000 ; test\n"
-                for name in [*REQUIRED_SYMBOLS, *helpers, *([marker] if marker else [])]
+                for name in [*resident, *([marker] if marker else [])]
             ), encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(ROOT / "tools/gen_overlay_defs.py"), str(source)],
                 text=True, capture_output=True, check=True,
             )
-            for helper in helpers:
-                expected = marker == "_spxn_detect" or helper == "_netchesszx_asm_mqtt_strlen8"
-                assert (f"PUBLIC {helper}\n" in result.stdout) == expected
+            assert f"PUBLIC {helper}\n" in result.stdout
+            assert (f"PUBLIC {publish}\n" in result.stdout) == (publish in resident)
 
 
 def test_overlay_inputs_invalidate_firmware_artifacts() -> None:
@@ -284,8 +287,6 @@ def test_spectranext_adds_time_overlay() -> None:
     env["SPXN_XFS_OVERLAY_ASM"] = "/build/xfs_compat.asm"
     names = [spec.name for spec in overlay_specs(env)]
     assert names == ORDER + ["TIME"]
-    saveload = next(spec for spec in overlay_specs(env) if spec.name == "SAVELOAD")
-    assert "/driver/spxf_replace.asm" in [path for path, _flags in saveload.c_sources]
     time = next(spec for spec in overlay_specs(env) if spec.name == "TIME")
     assert time.extra_inputs == ("/driver/spxudp.h", "/driver/spxtime.h")
     assert "/driver/spxresolve.c" in [path for path, _flags in time.c_sources]
@@ -293,8 +294,8 @@ def test_spectranext_adds_time_overlay() -> None:
         spec = next(item for item in overlay_specs(env) if item.name == name)
         assert f"/build/xfs_compat_{name.lower()}.asm" in spec.asm
         assert "/build/xfs_compat.asm" not in spec.asm
-        assert "_esx_fopen" in spec.local_symbols
-    # ABOUT closes the borrowed DAT, and only the resident close detaches it.
+        assert "_esx_fopen" not in spec.local_symbols
+    # ABOUT closes the borrowed DAT with the resident close.
     about = next(item for item in overlay_specs(env) if item.name == "ABOUT")
     assert "/build/xfs_compat.asm" not in about.asm
     assert "_esx_fclose" not in about.local_symbols
@@ -316,15 +317,19 @@ def test_spectranext_direct_splits_data_and_link() -> None:
         "DIRECT",
         ("asm/overlay/direct/entry_direct_spectranext.asm",),
         (("src/spectrum/overlay/direct_ovl.c", ("-DDIRECT_OVL_DATA",)),),
-        headers,
+        headers + ("src/spectrum/session/direct_handshake_ovl.c",),
     )
     link = next(spec for spec in specs if spec.name == "LINK")
+    connect = ("src/spectrum/overlay/spxn_connect_ovl.c", ("-DSPXN_Z80_IO",))
+    assert [spec.name for spec in specs if connect in spec.c_sources] == ["MQTT_CONNECT", "LINK"]
     assert link == OverlaySpec(
         "LINK",
         ("asm/overlay/direct/entry_link_spectranext.asm",
          "asm/overlay/direct/match_picker.asm"),
         (
             ("src/spectrum/overlay/direct_ovl.c", ("-DDIRECT_OVL_LINK",)),
+            ("src/spectrum/overlay/spxn_link_ovl.c", ()),
+            connect,
             ("/driver/spxresolve.c", ()),
             ("/driver/spxmatch.c", ("-DSPXMATCH_CHANNEL1",)),
             ("/driver/spxinfo.c", ("-DSPXINFO_STRING_ONLY",)),
@@ -453,15 +458,21 @@ def test_esxdos_wrappers_keep_only_each_overlays_operations() -> None:
     expected = {
         "BOARD": ("-DSTUDY_NOTES_IO", "-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         "CONFIG": ("-DESX_NO_CREATE", "-DESX_NO_MKDIR"),
-        "CONTROL": ("-DESX_NO_CREATE_NEW",),
-        "RECOVERY": ("-DESX_NO_CREATE_NEW",),
+        "SAVELOAD": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+        "CONTROL": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+        "JOURNAL": ("-DESX_NO_MKDIR",),
+        "RECOVERY": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         "REVIEW_IO": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+        "PGN_TEXT": ("-DESX_NO_CREATE", "-DESX_NO_MKDIR"),
     }
     for platform in ("", "-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING"):
         env = {**CLASSIC_ENV, "ZX_OVL_CFLAGS": platform,
-               "ATLAS_EXTRA": "JOURNAL RECOVERY REVIEW_IO", "JOURNAL_HOOK": "1"}
+               "ATLAS_EXTRA": "JOURNAL RECOVERY REVIEW_IO PGN_TEXT", "JOURNAL_HOOK": "1"}
         for spec in overlay_specs(env):
             assert spec.asm_defines == expected.get(spec.name, ()), spec.name
+        saveload = next(item for item in overlay_specs({**env, "STJ_SAVELOAD": "1"})
+                        if item.name == "SAVELOAD")
+        assert saveload.asm_defines == ("-DESX_NO_MKDIR",)
         # Native esxDOS pruning must never alter the XFS adapter's own profiles.
         for spec in overlay_specs({**env, "SPXN_XFS_OVERLAY_ASM": "/build/xfs.asm"}):
             assert not any(flag.startswith("-DESX_NO_") for flag in spec.asm_defines)
@@ -477,13 +488,9 @@ def test_journal_capabilities_are_independent() -> None:
     def spec_for(env: dict[str, str], name: str) -> OverlaySpec:
         return next(item for item in overlay_specs(env) if item.name == name)
 
-    def c_flags(spec: OverlaySpec, source: str) -> tuple[str, ...]:
-        return dict(spec.c_sources)[source]
-
     append = "asm/overlay/saveload/journal_append.asm"
     codec = "asm/overlay/journal/stj_codec.asm"
     glue = "asm/overlay/journal/stj_saveload.asm"
-    saveload_c = "src/spectrum/overlay/saveload_ovl.c"
 
     # Classic: JOURNAL overlay packaged and hooked; codec stays out of SAVELOAD.
     classic = {**CLASSIC_ENV, "ATLAS_EXTRA": "JOURNAL RECOVERY", "JOURNAL_HOOK": "1"}
@@ -494,7 +501,7 @@ def test_journal_capabilities_are_independent() -> None:
     assert "asm/esxdos/esx_fseek_set.asm" not in saveload.asm
     journal = spec_for(classic, "JOURNAL")
     assert "asm/esxdos/esx_journal.asm" in journal.asm
-    assert codec in journal.asm
+    assert codec in journal.asm and glue in journal.asm
     assert "asm/esxdos/esx_fseek_set.asm" in journal.asm
     assert "asm/esxdos/esx_saveload.asm" in spec_for(classic, "CONFIG").asm
     assert "asm/esxdos/esx_journal.asm" not in spec_for(classic, "CONFIG").asm
@@ -504,12 +511,10 @@ def test_journal_capabilities_are_independent() -> None:
     assert "src/spectrum/overlay/recovery_ovl.c" in {
         source for source, _ in recovery.c_sources
     }
-    assert c_flags(recovery, "src/spectrum/overlay/restore_ovl.c") == (
+    assert dict(recovery.c_sources)["src/spectrum/overlay/restore_ovl.c"] == (
         "-DNETCHESSZX_RESTORE_BUILD_ONLY",
     )
-    flags = c_flags(saveload, saveload_c)
-    assert "-DSAVELOAD_APPEND_ASM" in flags
-    assert "-DSTJ_SAVELOAD_ASM" not in flags
+    assert saveload.c_sources == ()
     replay = "asm/overlay/journal/journal_replay.inc"
     rcv_replay = "asm/overlay/recovery/rcv_replay.asm"
     assert replay in saveload.extra_inputs
@@ -532,16 +537,18 @@ def test_journal_capabilities_are_independent() -> None:
     assert "asm/esxdos/esx_journal.asm" in saveload.asm
     assert "asm/esxdos/esx_saveload.asm" in spec_for(next_env, "CONFIG").asm
     assert "asm/esxdos/esx_journal.asm" not in spec_for(next_env, "CONFIG").asm
-    flags = c_flags(saveload, saveload_c)
-    assert "-DSAVELOAD_APPEND_ASM" in flags and "-DSTJ_SAVELOAD_ASM" in flags
+    assert saveload.c_sources == ()
     assert replay in saveload.extra_inputs
     assert rcv_replay not in spec_for(next_env, "RECOVERY").asm
 
-    # SpectraNext: TIME id 17 and no JOURNAL overlay in any configuration.
+    # SpectraNext: TIME id 17 and no JOURNAL overlay. The shared codec owns
+    # LOAD/SAVE, without esxDOS wrappers.
     spxn = {
         **CLASSIC_ENV,
-        "ATLAS_EXTRA": "TIME",
+        "ATLAS_EXTRA": "TIME RECOVERY",
         "ESX_SAVELOAD_ASM": "",
+        "JOURNAL_HOOK": "1",
+        "STJ_SAVELOAD": "1",
         "SPXN_CLOCK_C": "/driver/spxudp.c /driver/spxtime.c",
         "SPXN_CLOCK_HEADERS": "/driver/spxudp.h /driver/spxtime.h",
         "SPXN_ATOMIC_SRC": "/driver/spxf_replace.asm",
@@ -549,40 +556,17 @@ def test_journal_capabilities_are_independent() -> None:
         "SPXN_XFS_OVERLAY_ASM": "/build/xfs_compat.asm",
     }
     names = [spec.name for spec in overlay_specs(spxn)]
-    assert names == ORDER + ["TIME"]
+    assert names == ORDER + ["TIME", "RECOVERY"]
     saveload = spec_for(spxn, "SAVELOAD")
-    assert append not in saveload.asm
-    assert codec not in saveload.asm and glue not in saveload.asm
-    assert c_flags(saveload, saveload_c) == ()
-
-    # SpectraNext S1: hook and append in SAVELOAD, no codec yet.
-    spxn_s1 = {**spxn, "JOURNAL_HOOK": "1"}
-    names = [spec.name for spec in overlay_specs(spxn_s1)]
-    assert names == ORDER + ["TIME"]
-    saveload = spec_for(spxn_s1, "SAVELOAD")
     assert append in saveload.asm
-    assert "asm/esxdos/esx_journal.asm" not in saveload.asm
-    assert "asm/esxdos/esx_fsync.asm" not in saveload.asm
-    assert "asm/esxdos/esx_fseek_set.asm" not in saveload.asm
-    assert codec not in saveload.asm and glue not in saveload.asm
-    flags = c_flags(saveload, saveload_c)
-    assert "-DSAVELOAD_APPEND_ASM" in flags
-    assert "-DSTJ_SAVELOAD_ASM" not in flags
-
-    # SpectraNext S2 (final): the shared codec replaces LOAD/SAVE, still no
-    # esxDOS wrappers and no JOURNAL overlay.
-    spxn_s2 = {**spxn_s1, "STJ_SAVELOAD": "1"}
-    saveload = spec_for(spxn_s2, "SAVELOAD")
     assert codec in saveload.asm and glue in saveload.asm
+    assert "asm/esxdos/esx_journal.asm" not in saveload.asm
     assert "asm/esxdos/esx_fseek_set.asm" not in saveload.asm
     assert "asm/esxdos/esx_fsync.asm" not in saveload.asm
-    flags = c_flags(saveload, saveload_c)
-    assert "-DSTJ_SAVELOAD_ASM" in flags
-    assert "/driver/spxf_replace.asm" not in [path for path, _ in saveload.c_sources]
+    assert saveload.c_sources == ()
     # SpectraNext SAVELOAD is full: RECOVERY hosts the move-list replay.
     assert replay not in saveload.extra_inputs
-    spxn_final = {**spxn_s2, "ATLAS_EXTRA": "TIME RECOVERY"}
-    recovery = spec_for(spxn_final, "RECOVERY")
+    recovery = spec_for(spxn, "RECOVERY")
     assert recovery.asm[:3] == (
         "asm/overlay/recovery/entry_recovery.asm",
         "asm/overlay/recovery/rcv_store.asm",
@@ -590,9 +574,7 @@ def test_journal_capabilities_are_independent() -> None:
     )
     assert "/build/xfs_compat_recovery.asm" in recovery.asm
     assert replay in recovery.extra_inputs
-    assert "_spxn_xfs_fseek" in recovery.local_symbols
-    no_hook = spec_for({**spxn, "ATLAS_EXTRA": "TIME RECOVERY"}, "RECOVERY")
-    assert rcv_replay not in no_hook.asm
+    assert "_spxn_xfs_fseek" not in recovery.local_symbols
 
 
 def test_journal_code_is_guarded_by_capabilities() -> None:
@@ -665,11 +647,11 @@ def test_c_overlay_inputs_include_spectrum_headers_and_builder() -> None:
     )
     inputs = _resolved_inputs(spec)
     assert BUILDER_PATH.resolve() in inputs
-    assert (ROOT / "tools/netchesszx_overlay_copt").resolve() in inputs
+    assert (ROOT / "tools/netchesszx_copt").resolve() in inputs
     # CONFIG passes a live DE after pushing its frame argument; the resident
     # push-frame helper clobbers DE and must not be applied to overlays.
     assert "_netchesszx_asm_push_frame_arg" not in (
-        ROOT / "tools/netchesszx_overlay_copt"
+        ROOT / "tools/netchesszx_copt"
     ).read_text(encoding="utf-8")
     assert (ROOT / "src/spectrum/session/event.h").resolve() in inputs
     assert (ROOT / "src/spectrum/config/session.h").resolve() in inputs
@@ -717,7 +699,7 @@ def test_header_change_marks_c_overlay_stale() -> None:
         ):
             path.write_text(text, encoding="utf-8")
         output.write_bytes(b"x")
-        timestamp = int((ROOT / "tools/netchesszx_overlay_copt").stat().st_mtime) + 1
+        timestamp = int((ROOT / "tools/netchesszx_copt").stat().st_mtime) + 1
         old = (timestamp, timestamp)
         for path in (output, header, source, defs, builder):
             os.utime(path, old)

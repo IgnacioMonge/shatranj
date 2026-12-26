@@ -10,6 +10,7 @@ uint8_t netchesszx_board_dark_attr = 0x07u;
 uint8_t netchesszx_review_flags;
 uint8_t netchesszx_review_every_x;
 uint8_t netchesszx_audio_mute;
+uint8_t netchesszx_cpu_level;
 #if defined(NETCHESSZX_FIXED_LOW_RAM)
 __at(NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR) uint8_t netchesszx_hinted_rows[8];
 #else

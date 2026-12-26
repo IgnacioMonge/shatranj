@@ -159,8 +159,8 @@ void spectrum_net_runtime_wait_frame_plain(void)
     spectrum_app_tick();
 }
 
-/* Classic and Next: MQTT_TX owns both setters. */
-#if defined(NETCHESSZX_SPECTRANEXT) || !defined(NETCHESSZX_SDCC_IY)
+/* MQTT_TX owns both setters on Classic and Next, TIME on Spectranext. */
+#ifndef NETCHESSZX_SDCC_IY
 void spectrum_net_runtime_set_clock(uint8_t hour, uint8_t minute, uint8_t second)
 {
     if (hour >= 24u || minute >= 60u || second >= 60u) {
@@ -177,7 +177,7 @@ uint8_t spectrum_net_runtime_clock_ready(void)
     return spectrum_time_clock_ready();
 }
 
-#if defined(NETCHESSZX_SPECTRANEXT) || !defined(NETCHESSZX_SDCC_IY)
+#ifndef NETCHESSZX_SDCC_IY
 void spectrum_net_runtime_set_fat_stamp(uint16_t date, uint16_t time)
 {
     (void)time;
@@ -185,6 +185,8 @@ void spectrum_net_runtime_set_fat_stamp(uint16_t date, uint16_t time)
 }
 #endif
 
+/* Firmware: src/spectrum/overlay/recovery_clock_ovl.c, in RECOVERY. */
+#ifndef NETCHESSZX_SDCC_IY
 uint16_t spectrum_net_runtime_fat_date(void)
 {
     return spectrum_time_fat_date();
@@ -199,3 +201,4 @@ int16_t spectrum_net_runtime_fat_day_delta(void)
 {
     return spectrum_time_fat_day_delta();
 }
+#endif

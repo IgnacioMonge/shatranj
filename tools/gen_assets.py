@@ -18,7 +18,7 @@ else:
 EXPECTED_UI_BYTES = 889
 BANNER_INFO_SLOT = 34
 VERSION_SLOT = 16
-SPECTRANEXT_BANNER_INFO = "ONLINE CHESS FOR SPECTRANEXT"
+SPECTRANEXT_BANNER_INFO = "CHESS GAME FOR SPECTRANEXT"
 # Next board sprite themes: black&white, blue3, green, brown, wood.
 # ULA attrs only tint the board frame; squares are covered by sprites.
 NEXT_UI_THEME = Path(__file__).resolve().parents[1] / "assets/next/ui_theme.asm"
@@ -174,9 +174,19 @@ def parse_loader_about_size(text):
     return int(match.group(1), 10)
 
 
-def _compress_about_chunk(raw, executable, work_dir, index):
-    source = work_dir / f"about_{index:02d}.bin"
-    packed = work_dir / f"about_{index:02d}.zx0"
+def classic_checksum(data: bytes) -> int:
+    """Two running byte sums checked by classic_unpack.inc after expansion."""
+    low = high = 0
+    for byte in data:
+        low += byte
+        high = (high + low + (low >> 8)) & 255  # ADC includes the low sum's carry.
+        low &= 255
+    return high * 256 + low
+
+
+def compress_zx0(raw, executable, work_dir, name):
+    source = work_dir / f"{name}.bin"
+    packed = work_dir / f"{name}.zx0"
     source.write_bytes(raw)
     result = subprocess.run(
         [executable, "-f", str(source), str(packed)],
@@ -186,17 +196,17 @@ def _compress_about_chunk(raw, executable, work_dir, index):
     )
     detail = (result.stdout + result.stderr).strip()
     if result.returncode != 0:
-        raise ValueError(f"ZX0 compressor failed for About chunk {index}: {detail}")
+        raise ValueError(f"ZX0 compressor failed for {name}: {detail}")
     match = re.search(r"\(delta ([0-9]+)\)", detail)
     if match is None:
-        raise ValueError(f"ZX0 compressor did not report delta for About chunk {index}")
+        raise ValueError(f"ZX0 compressor did not report delta for {name}")
     stream = packed.read_bytes()
     try:
         restored, consumed = decompress_classic_zx0(stream)
     except CodecError as exc:
-        raise ValueError(f"invalid ZX0 About chunk {index}: {exc}") from exc
+        raise ValueError(f"invalid ZX0 {name}: {exc}") from exc
     if restored != raw or consumed != len(stream):
-        raise ValueError(f"ZX0 round-trip mismatch for About chunk {index}")
+        raise ValueError(f"ZX0 round-trip mismatch for {name}")
     return stream, int(match.group(1), 10)
 
 
@@ -238,8 +248,8 @@ def build_about_payload(raw, zx0_executable="z88dk-zx0"):
     with tempfile.TemporaryDirectory(prefix="shatranj-about-zx0-") as temp:
         work_dir = Path(temp)
         for index, size in enumerate(ABOUT_CHUNK_BYTES):
-            stream, delta = _compress_about_chunk(
-                raw[offset : offset + size], executable, work_dir, index
+            stream, delta = compress_zx0(
+                raw[offset : offset + size], executable, work_dir, f"about_{index:02d}"
             )
             if len(stream) > size:
                 raise ValueError(f"ZX0 About chunk {index} does not fit in-place")

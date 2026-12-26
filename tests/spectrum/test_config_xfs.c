@@ -123,6 +123,19 @@ void esx_commit(const char *path)
 
 #include "../../src/spectrum/overlay/config_ovl.c"
 
+/* CONFIG packs and applies its one record; these work on a copy. */
+static void pack_record(uint8_t *record)
+{
+    config_pack();
+    memcpy(record, setup_config_record, NETCHESSZX_APP_CONFIG_READ_SIZE);
+}
+
+static void apply_record(const uint8_t *record)
+{
+    memmove(setup_config_record, record, NETCHESSZX_APP_CONFIG_READ_SIZE);
+    config_apply();
+}
+
 static void reset_mock(void)
 {
     esx_handle = 0u;
@@ -172,9 +185,9 @@ int main(void)
                 set_valid_runtime();
                 spectrum_next_3d_start_view = view;
                 netchesszx_piece_set_index = set;
-                config_pack(record);
+                pack_record(record);
                 CHECK(netchesszx_app_config_validate(record));
-                config_apply(record);
+                apply_record(record);
                 CHECK(spectrum_next_3d_start_view == view);
                 CHECK(netchesszx_piece_set_index == set);
             }
@@ -196,26 +209,26 @@ int main(void)
     /* A first save creates /CFG and commits the directory, then replaces
        the record in one transaction. The directory is now the only commit:
        the stored record is never opened for truncation. */
-    CHECK(config_save_record(record) == SPECTRUM_OVL_SAVELOAD_OK);
+    CHECK(config_save_record() == SPECTRUM_OVL_SAVELOAD_OK);
     CHECK(mock_mkdir_count == 1u);
     CHECK(mock_commit_count == 1u);
     CHECK(strcmp(mock_last_commit, "/CFG") == 0);
     CHECK(mock_replace_count == 1u);
     CHECK(strcmp(mock_last_replace, "/CFG/SHATRANJ.CFG") == 0);
     CHECK(strcmp(mock_last_temp, "/CFG/SHATRANJ.TMP") == 0);
-    CHECK(mock_replace_buf == (const void *)record);
+    CHECK(mock_replace_buf == (const void *)setup_config_record);
     CHECK(mock_replace_len == NETCHESSZX_APP_CONFIG_FILE_SIZE);
 
-    /* Overwriting an existing record takes the same single path. */
-    CHECK(config_save_record(record) == SPECTRUM_OVL_SAVELOAD_OK);
+    /* Overwriting an existing record re-materializes /CFG (harmless if RAM-backed). */
+    CHECK(config_save_record() == SPECTRUM_OVL_SAVELOAD_OK);
     CHECK(mock_replace_count == 2u);
-    CHECK(mock_mkdir_count == 1u);
+    CHECK(mock_mkdir_count == 2u);
     CHECK(mock_commit_count == 1u);
 
     /* A failed transaction reports IO and leaves nothing to roll back:
        the stored record was never touched. */
     mock_replace_result = -1;
-    CHECK(config_save_record(record) == SPECTRUM_OVL_SAVELOAD_ERR_IO);
+    CHECK(config_save_record() == SPECTRUM_OVL_SAVELOAD_ERR_IO);
     CHECK(mock_replace_count == 3u);
     CHECK(mock_commit_count == 1u);
 
@@ -223,8 +236,19 @@ int main(void)
     mock_replace_result = 0;
     mock_mkdir_ok = 0u;
     mock_dir_present = 0u;
-    CHECK(config_save_record(record) == SPECTRUM_OVL_SAVELOAD_ERR_OPEN);
+    CHECK(config_save_record() == SPECTRUM_OVL_SAVELOAD_ERR_OPEN);
     CHECK(mock_replace_count == 3u);
+
+    /* Post-reboot flash-only /CFG passes OPENDIR and re-MKDIR may report
+       EEXIST (0 here); the save still proceeds without recommitting /CFG. */
+    reset_mock();
+    set_valid_runtime();
+    mock_dir_present = 1u;
+    mock_mkdir_ok = 0u;
+    CHECK(config_save_record() == SPECTRUM_OVL_SAVELOAD_OK);
+    CHECK(mock_mkdir_count == 1u);
+    CHECK(mock_commit_count == 0u);
+    CHECK(mock_replace_count == 1u);
 
     /* MATCH persists as flags bit 2 beside DIRECT and needs no IP. */
     set_valid_runtime();
@@ -233,7 +257,7 @@ int main(void)
                                  NETCHESSZX_COLOR_WHITE);
     netchesszx_link_match = 1u;
     netchesszx_match_code_on = 1u;
-    config_pack(record);
+    pack_record(record);
     CHECK(record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] ==
           (NETCHESSZX_APP_CONFIG_FLAG_ROLE | NETCHESSZX_APP_CONFIG_FLAG_MATCH |
            NETCHESSZX_APP_CONFIG_FLAG_MATCH_CODE));
@@ -241,7 +265,7 @@ int main(void)
     netchesszx_link_match = 0u;
     netchesszx_match_code_on = 0u;
     strcpy(netchesszx_match_code, "7Q2X");
-    config_apply(record);
+    apply_record(record);
     CHECK(netchesszx_link_match == 1u);
     CHECK(netchesszx_transport_is_match());
     /* The CODE choice is saved; the typed code is not. */
@@ -263,7 +287,7 @@ int main(void)
                                  NETCHESSZX_TRANSPORT_MQTT,
                                  NETCHESSZX_COLOR_WHITE);
     netchesszx_link_match = 1u;
-    config_pack(record);
+    pack_record(record);
     CHECK((record[NETCHESSZX_APP_CONFIG_FLAGS_OFF] &
            NETCHESSZX_APP_CONFIG_FLAG_MATCH) == 0u);
     netchesszx_match_code_on = 1u;

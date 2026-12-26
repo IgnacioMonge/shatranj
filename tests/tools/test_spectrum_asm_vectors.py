@@ -3,146 +3,24 @@
 
 from __future__ import annotations
 
-import functools
 import re
 from itertools import combinations
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # make loads it with runpy
+from asm_harness import (
+    ROOT,
+    assemble_vector,
+    execute_vector,
+    required_tool,
+    sdcc_ix_helpers,
+    symbol_address,
+)
 from asm_source import read_asm
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-@functools.cache  # shutil.which walks PATH: 9 ms per emulator run against its 20 ms.
-def required_tool(name: str) -> str:
-    path = shutil.which(name)
-    assert path is not None, f"{name} is required"
-    return path
-
-
-def symbol_address(map_text: str, symbol: str) -> int:
-    match = re.search(
-        rf"^{re.escape(symbol)}\s*=\s*\$([0-9A-Fa-f]+)\b",
-        map_text,
-        re.MULTILINE,
-    )
-    if match is None:
-        raise AssertionError(f"missing {symbol} in z80asm map")
-    return int(match.group(1), 16)
-
-
-def assemble_vector(
-    assembler: str,
-    harness: Path,
-    sources: list[Path],
-    binary: Path,
-    defines: list[str] | None = None,
-) -> str:
-    from gen_ui_layout import layout_asm
-    from roller_z80asm import adapt
-
-    (binary.parent / "roller_z80.inc").write_text(
-        adapt((ROOT / "asm/vendor/roller/roller.inc").read_text()), encoding="ascii"
-    )
-    family = "next" if "NETCHESSZX_NEXT" in (defines or []) else "zx"
-    (binary.parent / "ui_layout.inc").write_text(
-        layout_asm(ROOT / f"src/spectrum/ui/layout_{family}.h"), encoding="ascii"
-    )
-    result = subprocess.run(
-        [
-            assembler,
-            *(f"-D{name}" for name in (defines or [])),
-            "-b",
-            "-m",
-            "-r=32768",
-            f"-I={ROOT}",
-            "-O=.",
-            f"-o={binary.name}",
-            str(harness),
-            *(str(source) for source in sources),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return binary.with_suffix(".map").read_text(encoding="utf-8")
-
-
-def z88dk_sources(assembler: str, directory: str, names: tuple[str, ...]) -> list[Path]:
-    """z88dk library sources: the installed libsrc/<directory>, else the copies
-    kept in tests/spectrum/z88dk for installs without libsrc (the CI image)."""
-    installed = Path(assembler).resolve().parents[1] / "libsrc" / directory
-    if all((installed / name).is_file() for name in names):
-        return [installed / name for name in names]
-    return [ROOT / "tests/spectrum/z88dk" / name for name in names]
-
-
-def sdcc_ix_helpers(assembler: str) -> list[Path]:
-    """z88dk's IX frame helpers, with their real ABI."""
-    return z88dk_sources(
-        assembler, "l/sdcc", ("___sdcc_enter_ix.asm", "____sdcc_4_push_hlix.asm")
-    )
-
-
-def execute_vector(
-    emulator: str,
-    binary: Path,
-    map_text: str,
-    counter: int = 2000,
-    cpu: str = "z80",
-) -> tuple[int, str, int, int, bytes]:
-    start = symbol_address(map_text, "test_start")
-    done = symbol_address(map_text, "test_done")
-    result_addr = symbol_address(map_text, "test_result")
-    image = binary.read_bytes()
-    assert image[result_addr - 0x8000] == 0xFF, (
-        "test_result is not initialized at its mapped binary address"
-    )
-    memory = binary.with_suffix(".ram")
-    run = subprocess.run(
-        [
-            emulator,
-            f"-m{cpu}",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{start:04x}",
-            "-end",
-            f"{done:04x}",
-            "-counter",
-            str(counter),
-            "-output",
-            str(memory),
-            str(binary),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    ram = memory.read_bytes()
-    assert len(ram) >= 65536, (
-        "z88dk-ticks did not emit a full RAM image: "
-        f"{len(ram)} bytes\n{run.stdout}{run.stderr}"
-    )
-    final_pc = int.from_bytes(ram[0x10006:0x10008], "little")
-    return (
-        ram[result_addr],
-        run.stdout.strip(),
-        final_pc,
-        ram[0x10001],
-        ram[result_addr - 4 : result_addr + 5],
-    )
 
 
 RULES_ASM_CASES = (
@@ -639,8 +517,8 @@ def run_shrink_helpers_vector() -> None:
     panel_draw_text = panel_draw.read_text(encoding="utf-8")
     panel_entries_text = read_asm(panel_entries)
 
-    assert kernel_text.count("call netchesszx_load_stack_args2") == 6
-    assert dispatch_text.count("call netchesszx_load_stack_args2") == 2
+    assert kernel_text.count("call netchesszx_load_stack_args2") == 4
+    assert dispatch_text.count("call overlay_ctx_args2") == 2
     old_prologue = (
         "    ld hl, 2\n"
         "    add hl, sp\n"
@@ -678,6 +556,12 @@ def run_shrink_helpers_vector() -> None:
             "review_info_title",
         ),
         (
+            "NETCHESSZX_INFO_CHAT_TITLE_ROW",
+            "NETCHESSZX_INFO_PANEL_COL * 2",
+            "ATTR_CHAT_TITLE",
+            "analysis_title",
+        ),
+        (
             "NETCHESSZX_INFO_SETUP_GAME_HEADER_ROW",
             "NETCHESSZX_INFO_TEXT_COL",
             "ATTR_MOVES_TITLE",
@@ -702,6 +586,11 @@ def run_shrink_helpers_vector() -> None:
     helper_start = panel_entries_text.index("load_ikkle_header:")
     helper_end = panel_entries_text.index("_spectrum_render_ikkle_abs_at:")
     helper_source = panel_entries_text[helper_start:helper_end]
+    scan_start = panel_entries_text.index("draw_ikkle_scan2:")
+    helper_source += (
+        panel_entries_text[scan_start:].split("\n\n", 1)[0].replace(
+            "NETCHESSZX_STATUS_SCAN", "2") + "\n"
+    )
 
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
@@ -717,7 +606,7 @@ def run_shrink_helpers_vector() -> None:
         )
         binary = tmp / "shrink_helpers.bin"
         harness = ROOT / "tests/spectrum/shrink_helpers_vector.asm"
-        # Classic and Next assemble the role-owner parser into DIRECT.
+        # The role-owner parser is assembled into DIRECT.
         role_owner = tmp / "direct_role_owner.asm"
         role_owner.write_text(
             "SECTION code_user\n"
@@ -727,7 +616,8 @@ def run_shrink_helpers_vector() -> None:
             encoding="utf-8",
         )
         map_text = assemble_vector(
-            assembler, harness, [kernels, panel_source, role_owner], binary
+            assembler, harness,
+            [kernels, ROOT / "asm/spectrum/text.asm", panel_source, role_owner], binary,
         )
         result, ticks, pc, reg_a, near = execute_vector(
             emulator, binary, map_text, counter=100000
@@ -960,7 +850,8 @@ def run_setup_match_vector() -> None:
             source.read_text(encoding="utf-8").replace(
                 "PUBLIC _setup_step_ovl_entry",
                 "PUBLIC _setup_step_ovl_entry\n"
-                "PUBLIC _setup_compute_visible_ovl_entry",
+                "PUBLIC _setup_compute_visible_ovl_entry\n"
+                "PUBLIC setup_row_step",
                 1,
             ),
             encoding="utf-8",
@@ -1173,9 +1064,6 @@ def run_spectranext_storage_source_guard() -> None:
     net = (ROOT / "src/spectrum/transport/net.c").read_text(encoding="utf-8")
     time_ovl = (ROOT / "src/spectrum/overlay/time_ovl.c").read_text(encoding="utf-8")
     fileui = (ROOT / "src/spectrum/overlay/fileui_ovl.c").read_text(encoding="utf-8")
-    saveload = (ROOT / "src/spectrum/overlay/saveload_ovl.c").read_text(
-        encoding="utf-8"
-    )
     journal = (ROOT / "asm/overlay/journal/stj_codec.asm").read_text(encoding="utf-8")
     journal_append = (ROOT / "asm/overlay/saveload/journal_append.asm").read_text(
         encoding="utf-8"
@@ -1215,7 +1103,7 @@ def run_spectranext_storage_source_guard() -> None:
     assert "IFDEF NETCHESSZX_SPECTRANEXT" in about
     assert "call _spxn_dat_bind" in about, "About must borrow the retained DAT"
     assert "call _esx_fopen" not in about and "call _spxn_xfs_fseek" not in about
-    assert "call _esx_fclose" in about
+    assert "defc about_close = _esx_fclose" in about
     assert about.count("call about_dzx0_check_room") == 2
     assert "ld (about_output_left), de" in about
     assert "rst 8" in about, "Classic About esxDOS path was removed"
@@ -1225,31 +1113,24 @@ def run_spectranext_storage_source_guard() -> None:
     assert "NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_SIZE 0x100u" in lowram
     assert 'CONFIG_PATH "/CFG/SHATRANJ.CFG"' in config
     assert 'fileui_dir[] = "/CFG"' in fileui
-    assert 'SAVELOAD_CONFIG_DIR "/CFG"' in saveload
-    assert 'SAVELOAD_DIR "/CFG/"' in saveload
-    # Durability: both writers replace through a staged temp plus RENAME.
+    # Durability: the writer replaces through a staged temp plus RENAME.
     # esx_freplace truncated the live file before writing a byte, so a power
     # cut mid-write destroyed the stored record. Do not reintroduce it.
-    assert "esx_freplace" not in config and "esx_freplace" not in saveload
+    assert "esx_freplace" not in config
     assert "config_stage_paths();" in config
     assert "spxf_replace_atomic(CONFIG_PATH_ARG, CONFIG_TEMP_PATH_ARG" in config
-    assert "ld a, SPECTRUM_OVL_CONFIG\n    call call_overlay_cached_ae" in screen_dispatch
-    assert "ld e, 4                         ; SPECTRUM_OVL_RECOVERY_CONFIG_COMMIT" in screen_dispatch
+    assert "(SPECTRUM_OVL_CONFIG_SAVE * 256)\nIFDEF NETCHESSZX_SPECTRANEXT\n    call _spectrum_overlay_exec_cached" in screen_dispatch
+    assert "ld hl, 19 + (4 * 256)           ; SPECTRUM_OVL_RECOVERY, _CONFIG_COMMIT" in screen_dispatch
     assert "ld hl, 57" in entry_recovery
     assert "ld hl, _setup_config_record" in entry_recovery
     assert "ld hl, OVL_SCRATCH + 18" in entry_recovery
     assert "ld hl, OVL_SCRATCH" in entry_recovery
     assert "call _spxf_replace_atomic" in entry_recovery
-    assert "spxf_replace_atomic(SAVELOAD_PATH_ARG, SAVELOAD_TEMP_PATH_ARG" in saveload
     assert 'CONFIG_TEMP_PATH "/CFG/SHATRANJ.TMP"' in config
-    assert 'SAVELOAD_TEMP_PATH "/CFG/SHATSAVE.TMP"' in saveload
     assert "spxn_detect" not in config
-    assert "spxn_detect" not in saveload
-    # Only the directory is committed now; the records ride the transaction.
+    # Only the directory is committed now; the record rides the transaction.
     assert "esx_commit(CONFIG_DIR_ARG)" in config
-    assert "esx_commit(SAVELOAD_CONFIG_DIR_ARG)" in saveload
     assert "spectrum_net_background_drain();" in config
-    assert "spectrum_net_background_drain();" in saveload
     assert "spectrum_net_background_drain();" in fileui
     raw_start = net.index("void spectrum_net_background_drain(void)")
     raw_end = net.index("void spectrum_net_background_drain_clock(void)", raw_start)
@@ -1260,15 +1141,6 @@ def run_spectranext_storage_source_guard() -> None:
     assert "config_read_record(CONFIG_PATH_ARG" in config
     assert "request.host = ntp_host_arg;" in time_ovl
     assert "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR" in time_ovl
-    assert "saveload_stage_paths();" in saveload
-    assert "esx_fopen(saveload_path)" not in saveload
-    assert "esx_fcreate_new(saveload_path);" in saveload
-    assert "esx_frename(SAVELOAD_PATH_ARG);" in saveload
-    assert "end[-3] = 'D';" in saveload
-    assert "end[-2] = 'E';" in saveload
-    assert "end[-1] = 'L';" in saveload
-    assert "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR + 108u" in saveload
-    assert "SAVELOAD_SPECTRANEXT_PATH_SIZE 18u" in saveload
     # The ROM pages its XFS module over Page B. STJ code executes there, so
     # generated and constant path arguments must be copied below the overlay
     # before every file call; payload/header buffers retain the same scratch.
@@ -1308,9 +1180,12 @@ def run_spectranext_storage_source_guard() -> None:
     xfs_read = journal[
         journal.index("stj_xfs_read_chunk:") : journal.index("stj_xfs_write_chunk:")
     ]
-    assert "call stj_io_read_any\n    jr c, stj_xfs_io_bad_close" in xfs_read
-    for operation in ("_esx_fopen", "_esx_fopen_update"):
-        assert f"call ja_spxn_stage_path\n    call {operation}" in journal_append
+    assert re.search(
+        r"call stj_io_read_any(?:_hl)?(?:\n    pop \w+)*\n    jr c, stj_xfs_io_bad_close",
+        xfs_read,
+    )
+    assert "call ja_spxn_stage_path\n    call _esx_fopen\n" in journal_append
+    assert "call ja_spxn_live_path\n    call _esx_fopen_update" in journal_append
     adopt = journal_append[
         journal_append.index("_stj_spxn_adopt_new:") : journal_append.index(
             "ja_spxn_adopt_done:"
@@ -1333,7 +1208,6 @@ def run_spectranext_storage_source_guard() -> None:
     instructions = re.sub(r"[ \t]*;[^\n]*", "", append_io)
     assert "ld hl, (ja_ptr)\n    ld bc, (ja_len)\n    call ja_io_write" in instructions
     assert "ld hl, ja_rec" not in append_io
-    assert saveload.count("if (!saveload_ensure_dir())") == 1
     assert "esx_opendir(fileui_dir)" not in fileui
     assert "fileui_stage_dir();\n    esx_opendir(FILEUI_DIR_ARG);" in fileui
     assert fileui.count("fileui_open_dir();") == 2
@@ -1440,7 +1314,8 @@ def serve_menu_cold(binary: Path, map_text: str) -> None:
     arena; the Setup harness serves it to the loader from test_mc_cold_image."""
     cold = binary.with_name(f"{binary.stem}_mc_cold.bin").read_bytes()
     image_at = symbol_address(map_text, "test_mc_cold_image") - 0x8000
-    assert 0 < len(cold) <= 384, f"cold block is {len(cold)} bytes"
+    slot = symbol_address(map_text, "classic_menu_cold_slot")
+    assert 0 < len(cold) <= slot, f"cold block is {len(cold)} bytes"
     assert cold[-1] == 0xFF, "the cold block must end with its sentinel"
     image = bytearray(binary.read_bytes())
     image[image_at : image_at + len(cold)] = cold
@@ -1475,8 +1350,9 @@ def run_setup_menu_render_vector() -> None:
             'INCLUDE "asm/app/setup_rows.inc"\n'
             "PUBLIC _spectrum_next_3d_start_view\n"
             "_spectrum_next_3d_start_view: DEFB 0\n"
-            "PUBLIC _netchesszx_audio_mute\n"
-            "_netchesszx_audio_mute: DEFB 0\n",
+            "PUBLIC _netchesszx_audio_mute, _netchesszx_cpu_level\n"
+            "_netchesszx_audio_mute: DEFB 0\n"
+            "_netchesszx_cpu_level: DEFB 0\n",
             encoding="ascii",
         )
         map_text = assemble_vector(
@@ -1505,8 +1381,9 @@ def run_setup_menu_render_vector() -> None:
             "SECTION code_user\n"
             "PUBLIC _spectrum_next_3d_start_view\n"
             "_spectrum_next_3d_start_view: DEFB 0\n"
-            "PUBLIC _netchesszx_audio_mute\n"
-            "_netchesszx_audio_mute: DEFB 0\n",
+            "PUBLIC _netchesszx_audio_mute, _netchesszx_cpu_level\n"
+            "_netchesszx_audio_mute: DEFB 0\n"
+            "_netchesszx_cpu_level: DEFB 0\n",
             encoding="ascii",
         )
         spx_map = assemble_vector(
@@ -1516,9 +1393,9 @@ def run_setup_menu_render_vector() -> None:
             spx_binary,
             defines=["NETCHESSZX_SPECTRANEXT"],
         )
-        # Runaway guard: the value rolls take the run to ~2.95M.
+        # Runaway guard: the value rolls take the run to ~3.45M with THINK.
         spx_result, spx_ticks, spx_pc, spx_a, spx_near = execute_vector(
-            emulator, spx_binary, spx_map, counter=3400000
+            emulator, spx_binary, spx_map, counter=4000000
         )
         assert spx_result == 0, (
             "Spectranext setup menu render target vector failed: "
@@ -1598,7 +1475,14 @@ def run_gui_log_notify_vector() -> None:
     assert note_confirm is not None, "missing note prompt macro"
     assert fixture.count(f'    DEFB "{note_confirm[1]}", 0') == 1, note_confirm[1]
     assert re.search(r"^#define SPECTRUM_GUI_MSG_NOTE_CONFIRM 64u$", header, re.MULTILINE)
-    assert re.search(r"^#define SPECTRUM_GUI_MSG_COUNT 65u$", header, re.MULTILINE)
+    # Leaving GAME: CPU: id 65 decodes to its public text.
+    leave = re.search(
+        r'^#define NETCHESSZX_UI_SPECTRUM_CONFIRM_LEAVE "([^"\n]*)"$', header, re.MULTILINE
+    )
+    assert leave is not None, "missing leave prompt macro"
+    assert fixture.count(f'    DEFB "{leave[1]}", 0') == 1, leave[1]
+    assert re.search(r"^#define SPECTRUM_GUI_MSG_LEAVE_CONFIRM 65u$", header, re.MULTILINE)
+    assert re.search(r"^#define SPECTRUM_GUI_MSG_COUNT 66u$", header, re.MULTILINE)
     with tempfile.TemporaryDirectory() as tmp_name:
         harness = Path(tmp_name) / "gui_log_notify_vector.asm"
         harness.write_text(fixture, encoding="ascii")
@@ -2028,6 +1912,65 @@ def run_keyboard_vector(screen_text: str | None = None) -> None:
     print(f"Keyboard ASM: {len(cases)} matrices passed; scanner/tables {size} bytes")
 
 
+def run_key_repeat_vector() -> None:
+    """Hold every key code for 64 frames: first event, then its repeat cadence."""
+    ticks = 64
+
+    def events(key: int) -> list[int]:
+        if key == 8:
+            start, period = 12, 1
+        elif key in (0x81, 0x82):
+            start, period = 15, 5
+        elif 0x83 <= key < 0x8A:
+            start, period = 15, 2
+        else:  # text repeats, the rest only waits
+            start, period = 20, 3 if 33 <= key < 127 else 0
+        out, timer = [key], start
+        for _ in range(ticks - 1):
+            if period and not timer:
+                timer = period
+                out.append(key)
+            else:
+                timer -= bool(period)
+                out.append(0)
+        return out
+
+    with tempfile.TemporaryDirectory() as tmp_name:
+        harness = Path(tmp_name) / "key_repeat.asm"
+        harness.write_text(
+            "SECTION code_user\ntest_start:\n ld sp,0xff00\n ld a,1\n"
+            "key_loop:\n ld (scan_key),a\n xor a\n ld (key_last),a\n"
+            " ld (key_repeat_timer),a\n ld (key_suppress),a\n"
+            f" ld b,{ticks}\n"
+            "tick_loop:\n push bc\n xor a\n ld (latched),a\n call tick\n"
+            " ld hl,(log_ptr)\n ld a,(latched)\n ld (hl),a\n inc hl\n"
+            " ld (log_ptr),hl\n pop bc\n djnz tick_loop\n"
+            " ld a,(scan_key)\n inc a\n jr nz,key_loop\n"
+            " ld (test_result),a\ntest_done:\n jp test_done\n"
+            "spectrum_input_scan_raw:\n ld a,(scan_key)\n ld l,a\n ld h,0\n ret\n"
+            "spectrum_input_queue_latch:\n ld (latched),a\n ret\n"
+            "test_result: DEFB 255\nscan_key: DEFB 0\nlatched: DEFB 0\n"
+            "key_last: DEFB 0\nkey_repeat_timer: DEFB 0\nkey_suppress: DEFB 0\n"
+            "log_ptr: DEFW log\ntick:\n"
+            + (ROOT / "asm/platform/input_tick.inc").read_text(encoding="utf-8")
+            + f"\ntick_end:\nlog: DEFS {255 * ticks}\n",
+            encoding="utf-8",
+        )
+        binary = harness.with_suffix(".bin")
+        map_text = assemble_vector(required_tool("z80asm"), harness, [], binary)
+        result, _, pc, _, _ = execute_vector(
+            required_tool("z88dk-ticks"), binary, map_text, counter=100000000
+        )
+        assert result == 0 and pc == symbol_address(map_text, "test_done")
+        log = symbol_address(map_text, "log")
+        ram = binary.with_suffix(".ram").read_bytes()
+        for key in range(1, 256):
+            got = list(ram[log + (key - 1) * ticks : log + key * ticks])
+            assert got == events(key), (hex(key), got)
+    size = symbol_address(map_text, "tick_end") - symbol_address(map_text, "tick")
+    print(f"Key repeat ASM: 255 keys over {ticks} frames passed; tick {size} bytes")
+
+
 def run_piece_pointer_vector() -> None:
     """Execute the production lookup for every byte and both square parities."""
     screen = read_asm(ROOT / "asm/spectrum/screen.asm")
@@ -2114,31 +2057,55 @@ def run_ikkle_text_vector() -> None:
     rng = random.Random(0x1CC1E)
     screen = bytes(rng.randrange(256) for _ in range(6912))
     glyphs = bytes(rng.randrange(256) for _ in range(128))
-    font = bytes(rng.randrange(256) for _ in range(256))
+    font_lut = bytes(
+        [0x00]
+        + [((n << 4) | n) for n in (rng.randrange(16) for _ in range(8))]
+        + [0xFF]
+    )
+    font_packed = bytes([0, 0, 0]) + bytes(
+        (rng.randrange(10) << 4) | rng.randrange(10) for _ in range(95 * 3)
+    )
+
+    def font_byte(char: int, scan: int) -> int:
+        if char == 127:
+            return 0xF0
+        if char < 33 or char > 127:
+            return 0
+        packed = font_packed[(char - 32) * 3 + (scan >> 1)]
+        nibble = packed & 0x0F if scan & 1 else packed >> 4
+        return font_lut[nibble]
+
     timer_text = b"GAME:12h34m TURN:05m59s"
-    # Row, half-column, attr, text: both nibble phases, case folding, blanks
-    # (controls, space, DEL+), and a stop at column 64 before the NUL.
+    # Y, half-column, attr, skip clear, text. Both heights cross a ULA third.
     cases = (
-        (22, 1, 0x38, b"Ab z{|}~\x7f\x80\xff 09:"),
-        (5, 60, 0x3A, b"OVERFLOW"),
-        (12, 33, 0x45, b"`a_@!\x1f"),
+        (178, 1, 0x38, 0, b"Ab z{|}~\x7f\x80\xff 09:"),
+        (42, 60, 0x3A, 0, b"OVERFLOW"),
+        (98, 33, 0x45, 0, b"`a_@!\x1f"),
+        (58, 31, 0xC6, 0, b"a z\xff"),
+        (125, 18, 0x42, 1, b" A\x80b\x1f"),
     )
     pixels = bytearray(screen[:6144])
     attrs = bytearray(screen[6144:])
 
-    def draw(text: bytes, y: int, col: int, attr: int) -> tuple[int, int]:
+    def draw(y: int, col: int, attr: int, skip: int, text: bytes) -> tuple[int, int]:
+        repeat = 2 if attr & 0x80 else 1
         for index, char in enumerate(text):
             if col >= 64:
                 return col, index
             byte = col >> 1
-            for k in range(4):
-                pixels[ula(y + k) + byte] &= 0xF0 if col & 1 else 0x0F
-            attrs[(y >> 3) * 32 + byte] = attr
-            if 33 <= char < 128:
+            visible = 33 <= char < 128
+            rows = (0, 0, 0, 0)
+            if visible:
                 at = (char - 64 if char >= 96 else char - 32) * 2
                 d, e = glyphs[at], glyphs[at + 1]
-                for k, nibble in enumerate((d >> 4, d & 15, e >> 4, e & 15)):
-                    pixels[ula(y + k) + byte] |= nibble if col & 1 else nibble << 4
+                rows = (d >> 4, d & 15, e >> 4, e & 15)
+            for k in range(4 * repeat):
+                attrs[((y + k) >> 3) * 32 + byte] = attr & 0x7F
+                if visible or not skip:
+                    addr = ula(y + k) + byte
+                    nibble = rows[k // repeat]
+                    pixels[addr] &= 0xF0 if col & 1 else 0x0F
+                    pixels[addr] |= nibble if col & 1 else nibble << 4
             col += 1
         return col, len(text)
 
@@ -2146,8 +2113,8 @@ def run_ikkle_text_vector() -> None:
     for y in range(18, 22):
         pixels[ula(y) + 20 : ula(y) + 32] = bytes(12)
     attrs[2 * 32 + 20 : 2 * 32 + 32] = bytes([0x07] * 12)
-    draw(timer_text, 18, 41, 0x07)
-    exits = [draw(text, row * 8 + 2, col, attr) for row, col, attr, text in cases]
+    draw(18, 41, 0x07, 0, timer_text)
+    exits = [draw(*case) for case in cases]
 
     # 64-column text: row, half-column, bytes, attr (None: pixels only), text.
     # Covers both start phases, NUL padding and the blank first/last scans.
@@ -2155,6 +2122,7 @@ def run_ikkle_text_vector() -> None:
         (20, 0, 1, 0x38, b"> "),
         (21, 2, 6, 0x47, b"Hi!\x7f"),
         (19, 5, 4, None, b"ODDCOLUMNS"),
+        (23, 37, 14, 0x46, b"RIGHT EDGE".rjust(27, b".")),  # Ends at 0x57ff.
     )
     for row, col, count, attr, text in lines:
         for scan in range(8):
@@ -2163,7 +2131,7 @@ def run_ikkle_text_vector() -> None:
 
             def glyph() -> int:
                 char = next(chars, 0)
-                return font[(char * 8 + scan - 1) & 0xFF] if char else 0
+                return font_byte(char, scan - 1) if char else 0
 
             left_pending = not col & 1
             for byte in range(count):
@@ -2182,7 +2150,7 @@ def run_ikkle_text_vector() -> None:
     for row, col, char, attr in cells:
         for scan in range(8):
             at = ula(row * 8 + scan) + (col >> 1)
-            bits = font[(char * 8 + scan - 1) & 0xFF] if 0 < scan < 7 else 0
+            bits = font_byte(char, scan - 1) if 0 < scan < 7 else 0
             mask = 0x0F if col & 1 else 0xF0
             pixels[at] = (pixels[at] & ~mask & 0xFF) | (bits & mask)
         attrs[row * 32 + (col >> 1)] = attr
@@ -2193,11 +2161,12 @@ def run_ikkle_text_vector() -> None:
         return " DEFB " + ",".join(str(value) for value in data) + "\n"
 
     calls = "".join(
-        f" ld a,{attr}\n ld (current_attr),a\n ld a,{row}\n ld (tmp_row),a\n"
-        f" ld a,{col}\n ld (tmp_col),a\n ld a,2\n ld (tmp_scan),a\n"
+        f" ld a,{skip}\n ld (render_skip_clear),a\n"
+        f" ld a,{attr}\n ld (current_attr),a\n ld a,{y // 8}\n ld (tmp_row),a\n"
+        f" ld a,{col}\n ld (tmp_col),a\n ld a,{y % 8}\n ld (tmp_scan),a\n"
         f" ld hl,case_{i}\n call draw_ikkle_text_at\n ld (exit_hl_{i}),hl\n"
         f" ld a,(tmp_col)\n ld (exit_col_{i}),a\n"
-        for i, (row, col, attr, _) in enumerate(cases)
+        for i, (y, col, attr, skip, _) in enumerate(cases)
     )
     calls += "".join(
         (f" ld a,{attr}\n ld (current_attr),a\n" if attr is not None else "")
@@ -2222,7 +2191,7 @@ def run_ikkle_text_vector() -> None:
     )
     data += "".join(
         f"case_{i}:\n{defb(text + bytes(1))}exit_hl_{i}: DEFW 0\nexit_col_{i}: DEFB 0\n"
-        for i, (_, _, _, text) in enumerate(cases)
+        for i, (*_, text) in enumerate(cases)
     )
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
@@ -2236,11 +2205,12 @@ def run_ikkle_text_vector() -> None:
             + calls
             + " xor a\n ld (test_result),a\ntest_done:\n jp test_done\n"
             + helpers
-            # Stub keeps the production clobbers: A, DE, HL; preserves BC.
-            + "font_scanline:\n add a,a\n add a,a\n add a,a\n ld e,a\n"
-            " ld a,(tmp_scan)\n add a,e\n ld e,a\n ld d,0\n ld hl,font\n"
-            " add hl,de\n ld a,(hl)\n ret\n"
-            'INCLUDE "asm/ula/address.inc"\nINCLUDE "asm/ula/text.inc"\n'
+            + primitives[
+                primitives.index("font_scanline:") : primitives.index(
+                    "clear_text_row:"
+                )
+            ]
+            + 'INCLUDE "asm/ula/address.inc"\nINCLUDE "asm/ula/text.inc"\n'
             "tmp_row: DEFB 0\ntmp_col: DEFB 0\ntmp_char: DEFB 0\ntmp_attr: DEFB 0\n"
             "tmp_scan: DEFB 0\ncurrent_attr: DEFB 0\npiece_row: DEFB 0\n"
             "piece_col: DEFB 0\npiece_scan: DEFB 0\nrender_skip_clear: DEFB 0\n"
@@ -2248,8 +2218,10 @@ def run_ikkle_text_vector() -> None:
             "text_ptr: DEFW 0\nsprite_ptr: DEFW 0\n"
             "input_prompt_msg: DEFB 62,32,0\ntimer_ikkle_packed:\n"
             + defb(glyphs)
-            + "font:\n"
-            + defb(font)
+            + "font_lut:\n"
+            + defb(font_lut)
+            + "font_packed:\n"
+            + defb(font_packed)
             + "timer_text:\n"
             + defb(timer_text + bytes(1))
             + data
@@ -2544,6 +2516,7 @@ def run_esxdos_handle_vectors() -> None:
                     ), label
                     assert value("hook") == hook, label
                     if hook in (0x9A, 0xA3):
+                        assert value("a") == (ord("$") if next_target else ord("*")), label
                         assert value("handle") == (0 if failed else handle + 1), label
                         if hook == 0x9A:
                             assert value("hl") & 255 == (5 if failed else 0), label
@@ -2557,6 +2530,74 @@ def run_esxdos_handle_vectors() -> None:
                             count = (0 if i == eof_case else 1) if hook == 0xA4 else 73
                             error = 0xffff if hook == 0xA4 else 0
                             assert value("count") == (error if failed else count), label
+
+
+def run_classic_rtc_vector() -> None:
+    """The RTC probe of MQTT_TX entry 6 against a ROM stand-in at RST 8."""
+    # First hook that answers, FAT date, FAT time; what reaches the clock:
+    # second, minute, hour and the date, or None for a miss.
+    cases = [
+        (0x92, 0x5D59, 0x5DAF, (30, 45, 11, 0x59, 0x5D)),
+        (0x8E, 0x5D59, 0x5DAF, (30, 45, 11, 0x59, 0x5D)),
+        (0x8E, 0x5D59, 0, (0, 0, 0, 0x59, 0x5D)),
+        (0, 0x5D59, 0x5DAF, None),
+        (0x92, 0, 0x5DAF, None),
+        (0x92, 0x5D40, 0x5DAF, None),
+        (0x92, 0x5819, 0xC000, None),
+    ]
+    lines = [
+        "SECTION code_user",
+        "PUBLIC _mqtt_tx_apply_clock_ovl",
+        "EXTERN _mqtt_tx_rtc_clock_ovl",
+        'INCLUDE "asm/app/overlay_layout.inc"',
+        "test_start: ld sp,0xff00",
+        " ld a,0xc3\n ld (8),a\n ld hl,rtc_rom\n ld (9),hl",
+    ]
+    for i, (hook, date, time, _) in enumerate(cases):
+        lines.append(
+            f" ld a,{hook}\n ld (rtc_hook),a\n ld hl,{date}\n ld (rtc_date),hl\n"
+            f" ld hl,{time}\n ld (rtc_time),hl\n"
+            " ld hl,applied\n ld de,applied+1\n ld bc,4\n ld (hl),0xee\n ldir\n"
+            " ld ix,0x1234\n ld iy,0x5678\n call _mqtt_tx_rtc_clock_ovl\n"
+            f" ld de,records+{10 * i}\n ld a,l\n ld (de),a\n inc de\n"
+            " ld hl,applied\n ld bc,5\n ldir\n ex de,hl\n"
+            " push ix\n pop de\n ld (hl),e\n inc hl\n ld (hl),d\n inc hl\n"
+            " push iy\n pop de\n ld (hl),e\n inc hl\n ld (hl),d"
+        )
+    lines += [
+        " xor a\n ld (test_result),a\ntest_done: jp test_done",
+        "rtc_rom: ex (sp),hl\n ld a,(hl)\n inc hl\n ex (sp),hl",
+        " ld ix,0xabcd\n ld iy,0xdcba\n ld hl,rtc_hook\n cp (hl)\n scf\n ret nz",
+        " ld bc,(rtc_date)\n ld de,(rtc_time)\n or a\n ret",
+        "_mqtt_tx_apply_clock_ovl: ld hl,OVL_CONTEXT\n ld de,applied",
+        " ld bc,5\n ldir\n ld l,1\n ret",
+        "test_result: DEFB 255\nrtc_hook: DEFB 0\nrtc_date: DEFW 0",
+        f"rtc_time: DEFW 0\napplied: DEFS 5\nrecords: DEFS {10 * len(cases)}",
+    ]
+    with tempfile.TemporaryDirectory() as tmp_name:
+        harness = Path(tmp_name) / "classic_rtc_vector.asm"
+        harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        binary = harness.with_suffix(".bin")
+        map_text = assemble_vector(
+            required_tool("z80asm"),
+            harness,
+            [ROOT / "asm/overlay/mqtt_tx/rtc_probe.asm"],
+            binary,
+        )
+        result, _, pc, _, _ = execute_vector(
+            required_tool("z88dk-ticks"), binary, map_text, counter=4000000
+        )
+        assert result == 0 and pc == symbol_address(map_text, "test_done")
+        ram = binary.with_suffix(".ram").read_bytes()
+        records = symbol_address(map_text, "records")
+        for i, case in enumerate(cases):
+            applied = case[3]
+            expected = bytes((applied is not None, *(applied or [0xEE] * 5)))
+            observed = ram[records + 10 * i : records + 10 * (i + 1)]
+            assert observed == expected + bytes.fromhex("34 12 78 56"), (
+                f"Classic RTC case {i} {case}: {observed.hex()}"
+            )
+    print(f"Classic RTC probe vectors passed ({len(cases)} cases)")
 
 
 def run_next_rtc_vector() -> None:
@@ -2595,7 +2636,7 @@ def run_next_rtc_vector() -> None:
                 "-DNETCHESSZX_NEXT_BANKING",
                 "-DNETCHESSZX_FIXED_LOW_RAM",
                 f"-I{ROOT / 'src'}",
-                f"-custom-copt-rules={ROOT / 'tools/netchesszx_overlay_copt'}",
+                f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
                 "-S",
                 str(ROOT / "src/spectrum/overlay/mqtt_tx_ovl.c"),
                 "-o",
@@ -2701,7 +2742,98 @@ def run_next_rtc_vector() -> None:
                     f"case {i} {cases[i]}: {observed.hex()} != {expected.hex()}"
                 )
         assert not failures, "\n".join(failures)
-    print(f"Next RTC SDCC/ASM vectors passed ({len(cases)} cases)")
+        # M6: verify compiled mqtt_tx_sync_time_ovl probes local RTC when
+        # offline (SETUP_LINK_OFFLINE_BIT=0x02) without sending SNTP AT cmds.
+        sync_label = "_mqtt_tx_sync_time_ovl:\n"
+        assert sync_label in asm, "SDCC did not emit mqtt_tx_sync_time_ovl"
+        sync_fn = (
+            sync_label
+            + asm.split(sync_label, 1)[1].split(
+                "\n;\t---------------------------------", 1
+            )[0]
+        )
+        # (offline_flag, firmware, zone, expected_rc, expected_rtc_avail, expected_zone, expected_at)
+        sync_cases = [
+            (0x02, 0, 127, 1, 1, 127, 0),  # offline + RTC present -> OK, 0 AT
+            (0x02, 2, 127, 0, 0, 2, 0),    # offline + no RTC -> fallback tz, 0 AT
+            (0x00, 2, 127, 0, 0, 2, 1),    # online + no RTC -> falls through to SNTP AT
+            (0x02, 0, 2, 0, 1, 2, 0),      # offline + numeric tz + RTC -> detects RTC, 0 AT
+        ]
+        sync_lines = [
+            "SECTION code_user",
+            "EXTERN ___sdcc_enter_ix, ____sdcc_4_push_hlix",
+            "test_start: ld sp,0xff00",
+            " ld a,0xc3\n ld (8),a\n ld hl,rtc_rom\n ld (9),hl",
+        ]
+        for i, (off_flag, fw, zone, *_exp) in enumerate(sync_cases):
+            sync_lines.extend(
+                (
+                    f" ld a,{off_flag}\n ld (_setup_restart_requested),a",
+                    f" ld a,{fw}\n ld (rtc_mode),a",
+                    " ld hl,0x5d27\n ld (rtc_date),hl",
+                    " ld hl,0x6000\n ld (rtc_time),hl",
+                    f" ld a,{zone}\n ld (_netchesszx_timezone),a",
+                    " ld a,2\n ld (_netchesszx_timezone_last),a",
+                    " ld a,0xee\n ld (_netchesszx_rtc_available),a",
+                    " xor a\n ld (at_calls),a",
+                    " call _mqtt_tx_sync_time_ovl",
+                    f" ld de,sync_records+{4 * i}",
+                    " ld a,l\n ld (de),a\n inc de",
+                    " ld a,(_netchesszx_rtc_available)\n ld (de),a\n inc de",
+                    " ld a,(_netchesszx_timezone)\n ld (de),a\n inc de",
+                    " ld a,(at_calls)\n ld (de),a",
+                )
+            )
+        sync_lines.extend(
+            (
+                " xor a\n ld (test_result),a\ntest_done: jp test_done",
+                "rtc_rom: ex (sp),hl\n ld a,(hl)\n inc hl\n ex (sp),hl",
+                " cp 0x92\n jr nz,rtc_getdate",
+                " ld a,(rtc_mode)\n or a\n jr z,rtc_ok\n scf\n ret",
+                "rtc_getdate: cp 0x8e\n jr nz,rtc_fail",
+                " ld a,(rtc_mode)\n cp 1\n jr z,rtc_ok",
+                "rtc_fail: scf\n ret",
+                "rtc_ok: ld bc,(rtc_date)\n ld de,(rtc_time)\n or a\n ret",
+                "_reset_line_buf: ld hl,_line_buf\n ld b,6\n xor a",
+                "rb_loop: ld (hl),a\n inc hl\n djnz rb_loop\n ret",
+                "_spectrum_net_runtime_set_clock: ret",
+                "_spectrum_net_runtime_set_fat_stamp: ret",
+                "_mqtt_format_sntp_cfg_ovl: ld hl,_line_buf\n ret",
+                "_spectrum_append_text: pop bc\n pop hl\n pop de\n push bc\n ret",
+                "_spectrum_net_at_cmd: pop bc\n pop de\n pop de\n push bc\n ld hl,at_calls\n inc (hl)\n ld l,1\n ret",
+                "_spectrum_net_guard_wait: ret",
+                "_mqtt_send_at_ovl: ld l,0\n ret",
+                "_mqtt_wait_time_ovl: ld l,0\n ret",
+                *functions,
+                sync_fn,
+                "test_result: DEFB 255\n_line_buf: DEFS 32",
+                "_netchesszx_timezone: DEFB 0\n_netchesszx_timezone_last: DEFB 2",
+                "_netchesszx_rtc_available: DEFB 0\n_setup_restart_requested: DEFB 0",
+                "rtc_mode: DEFB 0\nrtc_date: DEFW 0\nrtc_time: DEFW 0",
+                f"at_calls: DEFB 0\nsync_records: DEFS {4 * len(sync_cases)}",
+            )
+        )
+        sync_harness = tmp / "next_rtc_sync_vector.asm"
+        sync_harness.write_text("\n".join(sync_lines) + "\n", encoding="utf-8")
+        sync_bin = sync_harness.with_suffix(".bin")
+        sync_map = assemble_vector(
+            assembler,
+            sync_harness,
+            sdcc_ix_helpers(assembler),
+            sync_bin,
+            ["__SDCC_IX"],
+        )
+        s_rc, _, s_pc, _, _ = execute_vector(
+            emulator, sync_bin, sync_map, counter=1000000, cpu="z80n"
+        )
+        assert s_rc == 0 and s_pc == symbol_address(sync_map, "test_done")
+        s_ram = sync_bin.with_suffix(".ram").read_bytes()
+        s_rec = symbol_address(sync_map, "sync_records")
+        for i, (*_, exp_rc, exp_avail, exp_tz, exp_at) in enumerate(sync_cases):
+            got = tuple(s_ram[s_rec + 4 * i : s_rec + 4 * (i + 1)])
+            exp = (exp_rc, exp_avail, exp_tz, exp_at)
+            assert got == exp, f"Next offline RTC sync case {i} {sync_cases[i]}: {got} != {exp}"
+    print(f"Next RTC SDCC/ASM vectors passed ({len(cases)} + {len(sync_cases)} offline sync cases)")
 
 
 def run_setup_state_vector() -> None:
@@ -2813,9 +2945,21 @@ fs_pf_dot:
     cp 'N'
     jr z, fs_pf_ok
     inc b
+    cp 'C'                      ; SHATJRNL.CPU uses the LOAD fixture slot
+    jr z, fs_pf_load
     cp 'S'
     jr nz, fs_pf_bad
     ld a, c
+    cp 'C'
+    jr nz, fs_pf_numeric
+    ld de, -8                   ; second letter of CnYMDHmm.STJ
+    add hl, de
+    ld a, (hl)
+    cp '1'
+    jr z, fs_pf_ok
+    dec b                       ; C2 shares NEW in the repeated-save case
+    jr fs_pf_ok
+fs_pf_numeric:
     cp '0'
     jr c, fs_pf_load
     cp '9' + 1
@@ -3221,15 +3365,7 @@ _spectrum_net_background_drain:
     ld de, 0xdede
     ld hl, 0xabab
     ret
-_spectrum_net_runtime_fat_date:
-    ld hl, (t_fat_date)
-    ret
-_spectrum_net_runtime_fat_time:
-    ld hl, (t_fat_time)
-    ret
-_spectrum_net_runtime_fat_day_delta:
-    ld hl, (t_day_delta)
-    ret
+
 """
 
 JOURNAL_FS_DATA = """
@@ -3257,15 +3393,15 @@ fs_count: DEFW 0
 fs_buf: DEFW 0
 fs_n: DEFW 0
 fs_last_open: DEFS 32
-t_fat_date: DEFW 0
-t_fat_time: DEFW 0
-t_day_delta: DEFW 0
+
 _spectrum_journal_fd: DEFB 0
 _spectrum_journal_pend: DEFB 0
 _spectrum_journal_warning: DEFB 0
+_setup_restart_requested: DEFB 0
 _move_line_count: DEFB 0
 _last_ply_seen: DEFW 0
 snapshot: DEFS 60
+    DEFM "000000"                   ; the name stamp RECOVERY leaves
 load_buf: DEFS 60
 """
 
@@ -3404,10 +3540,9 @@ def run_journal_scenario(
         "_saveload_journal_append_ovl,_esx_fseek_set,_esx_handle,_stj_stage_ovl"
     )
     publics = (
-        "_spectrum_net_background_drain,_spectrum_net_runtime_fat_date,"
-        "_spectrum_net_runtime_fat_time,_spectrum_net_runtime_fat_day_delta,"
+        "_spectrum_net_background_drain,"
         "_spectrum_journal_fd,_spectrum_journal_pend,_spectrum_journal_warning,"
-        "_move_line_count,_last_ply_seen,"
+        "_setup_restart_requested,_move_line_count,_last_ply_seen,"
         "_spectrum_gui_side_panels_visible,_spectrum_render_moves,"
         "_spectrum_stj_info,_spectrum_stj_info_load"
     )
@@ -3497,6 +3632,11 @@ def run_journal_scenario(
             lines.append(f" ld a,{step[2]}\n ld ({step[1]}),a")
         elif kind == "poke16":
             lines.append(f" ld hl,{step[2]}\n ld ({step[1]}),hl")
+        elif kind == "stamp":
+            data.append(f'stamp_{i}: DEFM "{step[1]}"')
+            lines.append(
+                f" ld hl,stamp_{i}\n ld de,snapshot + 60\n ld bc,6\n ldir"
+            )
         elif kind == "seek":
             lines.append(
                 " ld a,(_spectrum_journal_fd)\n and 0x3f\n"
@@ -3521,6 +3661,10 @@ def run_journal_scenario(
                 ("_spectrum_journal_after_move" if resident_hook else
                  "_saveload_journal_append_ovl")
             )
+        elif kind == "settle":
+            lines.append(
+                " ld hl,2\n ld (0x5fe0),hl\n call _saveload_journal_append_ovl"
+            )
         else:
             raise AssertionError(kind)
         if resident_hook:
@@ -3529,7 +3673,7 @@ def run_journal_scenario(
                 f" ld a,(_spectrum_journal_warning)\n ld (warning_{i}),a\n"
                 f" ld a,(test_notices)\n ld (notices_{i}),a"
             )
-        if kind in ("move", "undo", "save", "load", "stage", "replay", "note"):
+        if kind in ("move", "undo", "save", "load", "stage", "replay", "settle", "note"):
             data.append(
                 f"res_{i}: DEFW 0\nctx_{i}: DEFB 0\nfd_{i}: DEFB 0\npend_{i}: DEFB 0\n"
                 f"stats_{i}: DEFS 33\ncapture_{i}: DEFB 0"
@@ -3554,6 +3698,7 @@ def run_journal_scenario(
     sources = [
         ROOT / "asm/overlay/journal/entry_journal.asm",
         ROOT / "asm/overlay/journal/stj_codec.asm",
+        ROOT / "asm/overlay/journal/stj_saveload.asm",
         ROOT / "asm/overlay/saveload/journal_append.asm",
         ROOT / "asm/overlay/saveload/game_stats.asm",
         ROOT / "asm/esxdos/esx_journal.asm",
@@ -3568,9 +3713,6 @@ def run_journal_scenario(
         )
         harness.write_text(source + """
 _spectrum_overlay_exec:
-    pop bc
-    pop hl
-    push bc
     ld a,(test_overlay_fail)
     or a
     jp z,_saveload_journal_append_ovl
@@ -3666,7 +3808,7 @@ test_notice: DEFS 64
     state["stats_steps"] = []
     state["capture_steps"] = []
     for i, step in enumerate(steps):
-        if step[0] in ("move", "undo", "save", "load", "stage", "replay", "note"):
+        if step[0] in ("move", "undo", "save", "load", "stage", "replay", "settle", "note"):
             state["steps"].append(
                 (sym(f"res_{i}", 2), sym(f"ctx_{i}"), sym(f"fd_{i}"), sym(f"pend_{i}"))
             )
@@ -3818,11 +3960,7 @@ def run_journal_vectors() -> None:
         )
         assert s["move_rows"] == 7 and s["last_ply"] == 14, s
         assert s["move_log"] == journal_expected_rows(long[:14]), s["move_log"]
-    date = (46 << 9) | (8 << 5) | 19
-    clock = [
-        ("poke16", "t_fat_date", date),
-        ("poke16", "t_fat_time", (15 << 11) | (26 << 5)),
-    ]
+    clock = [("stamp", "68JF26")]
     old = ["a2a3", "h7h6"]
     loaded = ["e2e4", "c7c5", None]
     loaded_stj = journal_stj(JOURNAL_LOADED, journal_body(loaded))
@@ -3837,7 +3975,7 @@ def run_journal_vectors() -> None:
         steps += [("save", "01")]
         steps += [
             ("poke", 0xC000 + 2 * 0x220, 0),
-            ("poke16", "t_day_delta", 13),
+            ("stamp", "691F26"),
             ("move", "d2d4"),
             ("save", "02"),
         ]
@@ -4190,6 +4328,7 @@ def main() -> int:
     run_journal_failure_vectors()
     run_journal_batch_vectors()
     run_next_journal_replay_vectors()
+    run_classic_rtc_vector()
     run_next_rtc_vector()
     run_edit_field_vector()
     run_edit_buf_vector()
@@ -4210,6 +4349,7 @@ def main() -> int:
     run_streq_vector()
     run_piece_pointer_vector()
     run_keyboard_vector()
+    run_key_repeat_vector()
     run_board_coords_vector()
     run_ikkle_text_vector()
     run_scaled_text_vector()
@@ -4231,6 +4371,7 @@ PUBLIC _esx_fseek_end, _spxn_xfs_fseek, _spectrum_net_background_drain
 PUBLIC _spxn_rom_error, _esx_commit, _esx_fopen_write_trunc
 PUBLIC _esx_handle, _esx_buf, _esx_count, _esx_result
 PUBLIC _spectrum_journal_fd, _spectrum_journal_pend, _spectrum_journal_warning
+PUBLIC _setup_restart_requested
 
 test_start:
     ld sp, 0xff00
@@ -4443,6 +4584,60 @@ compare_body:
     ld a, (_spectrum_journal_fd)
     cp 0x7f
     jp nz, test_fail
+
+    ; CPU mode: _stj_spxn_adopt_new must write SHATJRNL.CPU, never SHATJRNL.TMP.
+    ld hl, tmp_body
+    ld de, tmp_body + 1
+    ld bc, 39
+    ld (hl), 'N'
+    ldir
+    ld hl, cpu_body
+    ld de, cpu_body + 1
+    ld bc, 39
+    ld (hl), 0xa5
+    ldir
+    xor a
+    ld (wrong_cpu_path), a
+    ld (rom_error), a
+    ld (_esx_handle), a
+    ld (_spectrum_journal_fd), a
+    ld a, 4
+    ld (_setup_restart_requested), a
+    ld hl, 34
+    ld (source_len), hl
+    ld hl, 40
+    ld (cpu_len), hl
+    call _stj_spxn_adopt_new
+    jp nz, test_fail
+    ld a, (wrong_cpu_path)
+    or a
+    jp nz, test_fail
+    ld a, (_spectrum_journal_fd)
+    cp 1
+    jp nz, test_fail
+    ld hl, (cpu_len)
+    ld de, 34
+    or a
+    sbc hl, de
+    jp nz, test_fail
+    ld hl, new_body
+    ld de, cpu_body
+    ld b, 34
+compare_cpu_body:
+    ld a, (de)
+    cp (hl)
+    jp nz, test_fail
+    inc hl
+    inc de
+    djnz compare_cpu_body
+    ld hl, tmp_body
+    ld b, 40
+check_net_tmp_intact:
+    ld a, (hl)
+    cp 'N'
+    jp nz, test_fail
+    inc hl
+    djnz check_net_tmp_intact
     xor a
     ld (test_result), a
 test_done:
@@ -4460,6 +4655,7 @@ _esx_fopen:
     ld (_esx_handle), a
     ret
 _esx_fopen_update:
+    call select_dst_by_path
     ld hl, (dst_pos)
     ld de, (update_fail_pos)
     or a
@@ -4477,6 +4673,7 @@ open_failed:
     ld (_esx_handle), a
     ret
 _esx_fcreate:
+    call select_dst_by_path
     ld a, (create_calls)
     inc a
     ld (create_calls), a
@@ -4489,9 +4686,51 @@ _esx_fcreate:
     ret
 create_ok:
     ld hl, 0
-    ld (tmp_len), hl
+    call store_dst_len
     ld (dst_pos), hl
     jr open_destination
+select_dst_by_path:
+    xor a
+    ld b, a
+find_path_end:
+    ld c, a
+    ld a, (hl)
+    or a
+    jr z, path_end_found
+    inc hl
+    inc b
+    jr find_path_end
+path_end_found:
+    ld a, c
+    cp 'U'
+    ld (dst_is_cpu), a
+    ld a, (_setup_restart_requested)
+    and 4
+    ret z
+    ld a, c
+    cp 'U'
+    ret z
+    ld a, 1
+    ld (wrong_cpu_path), a
+    ret
+load_dst_len:
+    ld a, (dst_is_cpu)
+    cp 'U'
+    jr z, load_cpu_len
+    ld hl, (tmp_len)
+    ret
+load_cpu_len:
+    ld hl, (cpu_len)
+    ret
+store_dst_len:
+    ld a, (dst_is_cpu)
+    cp 'U'
+    jr z, store_cpu_len
+    ld (tmp_len), hl
+    ret
+store_cpu_len:
+    ld (cpu_len), hl
+    ret
 _spxn_xfs_fseek:
     ld a, (active_mode)
     cp 1
@@ -4557,7 +4796,12 @@ read_failed:
 _esx_fwrite:
     ld hl, (_esx_buf)
     push hl
+    ld a, (dst_is_cpu)
+    cp 'U'
     ld hl, tmp_body
+    jr nz, fwrite_have_base
+    ld hl, cpu_body
+fwrite_have_base:
     ld de, (dst_pos)
     add hl, de
     ex de, hl
@@ -4570,13 +4814,14 @@ _esx_fwrite:
     ld de, (dst_pos)
     add hl, de
     ld (dst_pos), hl
-    ld de, (tmp_len)
+    call load_dst_len
+    ex de, hl
+    ld hl, (dst_pos)
     or a
     sbc hl, de
     ret c
     ld hl, (dst_pos)
-    ld (tmp_len), hl
-    ret
+    jp store_dst_len
 _esx_fclose:
     xor a
     ld (rom_error), a
@@ -4615,7 +4860,7 @@ _esx_fsync:
 _spectrum_net_background_drain:
     ret
 _esx_fseek_end:
-    ld hl, (tmp_len)
+    call load_dst_len
     ld (dst_pos), hl
     ld hl, 0
     ret
@@ -4633,6 +4878,7 @@ _esx_result: DEFW 0
 _spectrum_journal_fd: DEFB 0
 _spectrum_journal_pend: DEFB 0
 _spectrum_journal_warning: DEFB 0
+_setup_restart_requested: DEFB 0
 commits: DEFB 0
 active_mode: DEFB 0
 unlinked: DEFB 0
@@ -4646,10 +4892,14 @@ tmp_len: DEFW 0
 source_len: DEFW 0
 read_fail_pos: DEFW 0
 update_fail_pos: DEFW 0
+dst_is_cpu: DEFB 0
+wrong_cpu_path: DEFB 0
+cpu_len: DEFW 0
 move_text: DEFM "e2e4"
  DEFB 0
 new_body: DEFB {body}
 tmp_body: DEFS 40
+cpu_body: DEFS 40
 """
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -4697,8 +4947,7 @@ SECTION code_user
 EXTERN _stj_save_ovl, _stj_stage_ovl
 PUBLIC _stj_spxn_adopt_new, _spectrum_journal_fd, _spectrum_journal_pend
 PUBLIC _spectrum_stj_info, _spectrum_stj_info_load
-PUBLIC _spectrum_net_background_drain, _spectrum_net_runtime_fat_date
-PUBLIC _spectrum_net_runtime_fat_time, _spectrum_net_runtime_fat_day_delta
+PUBLIC _spectrum_net_background_drain
 {XFS_PUBLIC}
 test_start:
     ld sp, 0xff00
@@ -4731,11 +4980,6 @@ _spectrum_net_background_drain:
     ld de, 0xdede
     ld hl, 0xabab
     ret
-_spectrum_net_runtime_fat_date:
-_spectrum_net_runtime_fat_time:
-_spectrum_net_runtime_fat_day_delta:
-    ld hl, 0
-    ret
 
 test_result: DEFB 255
 test_iy: DEFW 0
@@ -4749,6 +4993,7 @@ save_name:
 stage_name: DEFS 9
 save_snapshot:
     DEFB {snapshot}
+    DEFM "000000"
 {data}
 """ + xfs_model(**failures).replace(
             "/CFG/SAVE01.STJ", "/CFG/SHATSWAP.TMP" if stage else "/CFG/SAVE01.STJ")
@@ -4867,6 +5112,7 @@ def run_spectranext_stj2_notes_vector() -> None:
         pend: int = 0,
         info: bytes = JOURNAL_INFO_EMPTY,
         info_load: bytes = bytes(33),
+        **failures: int,
     ) -> dict:
         assert len(info) == 32 and len(info_load) == 33
         init, xfs_data = xfs_init(files)
@@ -4882,6 +5128,7 @@ def run_spectranext_stj2_notes_vector() -> None:
             "fsync_calls: DEFB 0",
             "_spectrum_journal_fd: DEFB 0",
             "_spectrum_journal_pend: DEFB 0",
+            "_setup_restart_requested: DEFB 0",
             "_spectrum_journal_warning: DEFB 0",
             "_spectrum_journal_count: DEFW 0",
             "_spectrum_journal_crc: DEFW 0xffff",
@@ -4971,10 +5218,10 @@ def run_spectranext_stj2_notes_vector() -> None:
         source = (
             "SECTION code_user\n"
             "EXTERN _saveload_journal_append_ovl, _stj_save_ovl, _stj_load_ovl\n"
-            "PUBLIC _esx_fsync, _game_stats_append, _spectrum_net_background_drain\n"
-            "PUBLIC _spectrum_net_runtime_fat_date, _spectrum_net_runtime_fat_time\n"
-            "PUBLIC _spectrum_net_runtime_fat_day_delta\n"
+            "PUBLIC _esx_fsync, _game_stats_append, _game_stats_note\n"
+            "PUBLIC _spectrum_net_background_drain\n"
             "PUBLIC _spectrum_journal_fd, _spectrum_journal_pend, _spectrum_journal_warning\n"
+            "PUBLIC _setup_restart_requested\n"
             "PUBLIC _spectrum_journal_count, _spectrum_journal_crc\n"
             "PUBLIC _spectrum_stj_info, _spectrum_stj_info_load\n"
             f"{XFS_PUBLIC}\n"
@@ -5006,6 +5253,7 @@ def run_spectranext_stj2_notes_vector() -> None:
             "    ld (0x5fe7), a\n"
             "    ld hl, stats_calls\n"
             "    inc (hl)\n"
+            "_game_stats_note:\n"
             "    ret\n"
             "_esx_fsync:\n"
             "    ld hl, fsync_calls\n"
@@ -5017,16 +5265,12 @@ def run_spectranext_stj2_notes_vector() -> None:
             "    ld de, 0xdede\n"
             "    ld hl, 0xabab\n"
             "    ret\n"
-            "_spectrum_net_runtime_fat_date:\n"
-            "_spectrum_net_runtime_fat_time:\n"
-            "_spectrum_net_runtime_fat_day_delta:\n"
-            "    ld hl, 0\n"
-            "    ret\n"
+
             + "\n".join(data)
             + "\n"
             + xfs_data
             + "\n"
-            + xfs_model()
+            + xfs_model(**failures)
         )
         harness = tmp / f"spxn_stj2_notes_{name}.asm"
         harness.write_text(source, encoding="ascii")
@@ -5157,6 +5401,33 @@ def run_spectranext_stj2_notes_vector() -> None:
         assert s2["crc"] == journal_crc16(combined_body), hex(s2["crc"])
         assert s2["stats_calls"] == 0, s2["stats_calls"]
         assert s2["pend"] == 0 and s2["fd"] == 1 and s2["warning"] == 0, s2
+
+        # R2: SpectraNext STJ2 LOAD copy phase must accumulate short XFS reads
+        # (including 2 of 4 B on the 5th read, and 1/2/3/31 B across all reads)
+        # without dropping history or clearing pend to 0x40.
+        r2_body = journal_body(["e2e4", "e7e5"])
+        r2_stj2 = journal_stj(JOURNAL_SNAPSHOT, r2_body, True, info=JOURNAL_INFO_EMPTY)
+        assert len(r2_stj2) == 112
+        r2_after = journal_body(["e2e4", "e7e5", "g1f3"])
+        for label, extra in (
+            ("r2_5th_read_2b", {"read_limit": 2, "read_limit_from": 5, "read_limit_to": 5}),
+            ("r2_limit_1", {"read_limit": 1}),
+            ("r2_limit_2", {"read_limit": 2}),
+            ("r2_limit_3", {"read_limit": 3}),
+            ("r2_limit_31", {"read_limit": 31}),
+        ):
+            sr = notes_run(
+                tmp, label,
+                [("load", "SAVE01"), ("arm",), ("move", "g1f3"), ("save", "SAVE01")],
+                {"save": (r2_stj2, True)},
+                **extra,
+            )
+            assert sr["steps"][0][:2] == (1, 0) and sr["steps"][0][6] == 0x01, (label, sr["steps"])
+            assert sr["steps"][2][:2] == (1, 0) and sr["steps"][3][:2] == (1, 0), (label, sr["steps"])
+            assert sr["files"]["tmp"] == (r2_after, True), (label, sr["files"])
+            assert (sr["count"], sr["crc"], sr["warning"]) == (3, journal_crc16(r2_after), 0), (label, sr)
+            new_stj = sr["files"]["save"][0]
+            assert len(new_stj) == 114 and new_stj[5] == 1 and new_stj[108:] == r2_after, (label, len(new_stj))
 
     print("SpectraNext STJ2 notes, RECOVERY link and adopt vector passed")
 
@@ -5559,6 +5830,44 @@ def run_journal_stj2_vectors() -> None:
             assert s["NEW"] is None and s["info_load"] == bytes(33), label
             assert s["TMP"] == journal_body(old + ["c2c3"]), (label, s["TMP"].hex())
             check_journal_stj(s["STJ"], old + ["c2c3"], True, label)
+
+        # A2: a partial STJ2 ending inside an unfinished note (0x8102 header
+        # alone, or 0x8106 with only 1 of 3 text words) trims that trailing
+        # torn note on LOAD so continuing with a MOVE and SAVE produces a valid
+        # STJ2 accepted by common review.c and Qt.
+        for label, tail_bytes, kept in (
+            ("torn_note_only", b"\x02\x81", []),
+            ("torn_note_after_move", journal_body(["d2d4"]) + b"\x02\x81", ["d2d4"]),
+            ("torn_note_mid_text",
+             journal_body(["d2d4"]) + b"\x06\x81" + b"a" + bytes([0x80 | ord("b")]),
+             ["d2d4"]),
+        ):
+            partial_torn = journal_stj(
+                JOURNAL_LOADED, tail_bytes, complete=False, info=JOURNAL_INFO
+            )
+            s = run_journal_scenario(
+                tmp, f"a2_{label}",
+                [("load", "saved"), ("arm",), ("move", "e2e4"), ("save", "01")],
+                files={"LOAD": partial_torn}, pend=0x80,
+            )
+            assert s["steps"][0][:2] == (1, 0), (label, s["steps"])
+            assert s["TMP"] == journal_body(kept + ["e2e4"]), (label, s["TMP"].hex())
+            check_journal_stj(s["STJ"], kept + ["e2e4"], False, f"a2_{label}")
+
+        # Complete STJ2 ending in an open note, or partial STJ2 with a move
+        # inside an open note, must be rejected on LOAD.
+        for label, bad_stj in (
+            ("complete_open_note",
+             journal_stj(JOURNAL_LOADED, b"\x02\x81", complete=True, info=JOURNAL_INFO)),
+            ("partial_mid_open_note",
+             journal_stj(JOURNAL_LOADED, b"\x02\x81" + journal_body(["e2e4"]),
+                         complete=False, info=JOURNAL_INFO)),
+        ):
+            s = run_journal_scenario(
+                tmp, f"a2_reject_{label}", [("load", "saved")],
+                files={"LOAD": bad_stj}, pend=0x80,
+            )
+            assert s["steps"][0][:2] == (0, 4), (label, s["steps"])
     print("STJ2 INFO, note and version vectors passed")
 
 
@@ -5579,19 +5888,227 @@ def run_journal_failure_vectors() -> None:
         assert s["TMP"] == journal_body(old) and s["NEW"] is None, s
         check_journal_stj(s["STJ"], [], False, "missing_new_stale_tmp")
 
-        for action in (("move", "g1f3"), ("load", "saved")):
-            label = "adopt_read_error_" + action[0]
-            chunk = 160 if action[0] == "move" else 84
+        # C1: read failure on NEW BEFORE TMP is created must NOT leave fd=0x7f
+        # pointing SAVE at the old game's TMP (with old moves/private notes).
+        stale_old = ["d2d4", journal_note("OLD")]
+        new_partial = ["e2e4"]
+        for label, action in (("move", ("move", "e7e5")), ("replay", ("replay", 1))):
             s = run_journal_scenario(
-                tmp, label,
-                [("poke16", "fs_read_fail_pos", chunk), action, ("save", "01")],
-                files={"NEW": body, "LOAD": loaded}, pend=0x81,
+                tmp, f"c1_adopt_src_fail_{label}",
+                [("poke16", "fs_read_fail_pos", 0), action, ("save", "01")],
+                files={"TMP": journal_body(stale_old), "NEW": journal_body(new_partial)},
+                pend=0xC1, recovery=True,
+            )
+            assert s["steps"][1][0] == 0 and s["steps"][1][2] == 0x40, (label, s["steps"])
+            assert s["warning"] == 1, (label, s)
+            assert (s["count"], s["crc"]) == (0, 0xFFFF), (label, s)
+            check_journal_stj(s["STJ"], [], False, f"c1_{label}")
+            assert b"OLD" not in s["STJ"], (label, s["STJ"])
+
+        # C1 mirror in unified HL=2 settle before LOAD: first read failure on
+        # NEW before TMP create must set fd=0x40, not 0x7f, and isolate TMP.
+        s = run_journal_scenario(
+            tmp, "c1_load_settle_src_fail_call",
+            [("poke16", "fs_read_fail_call", 1), ("settle",),
+             ("poke16", "fs_read_fail_call", 0), ("load", "saved"), ("save", "01")],
+            files={"TMP": journal_body(stale_old), "NEW": journal_body(new_partial),
+                   "LOAD": loaded},
+            pend=0x81, recovery=True,
+        )
+        assert s["steps"][1][:3] == (0, 0, 0x40), s["steps"]
+        assert s["steps"][3][:2] == (1, 0) and s["steps"][3][2] == 0x40, s["steps"]
+        assert (s["count"], s["crc"]) == (0, 0xFFFF), s
+        check_journal_stj(s["STJ"], [], False, "c1_load_settle_src_fail_call")
+        assert b"OLD" not in s["STJ"], s["STJ"]
+
+        # R1 direct guard: entering JOURNAL LOAD with unsettled pend=0x81 must
+        # fail closed (ERR_IO=3) without overwriting TMP, NEW, LOAD or load_buf.
+        s_guard = run_journal_scenario(
+            tmp, "r1_direct_load_fails_closed",
+            [("load", "saved")],
+            files={"TMP": journal_body(stale_old), "NEW": journal_body(new_partial),
+                   "LOAD": loaded},
+            pend=0x81,
+        )
+        assert s_guard["steps"][0] == (0, 3, 0, 0x81), s_guard["steps"]
+        assert s_guard["load_buf"] == bytes([0xEE]) * 60, s_guard["load_buf"]
+        assert s_guard["TMP"] == journal_body(stale_old), s_guard
+        assert s_guard["NEW"] == journal_body(new_partial), s_guard
+        assert s_guard["LOAD"] == loaded and s_guard["handles"] == 0, s_guard
+
+        # R1 Classic 48K CPU isolation: settling pend=0x81 via HL=2 while
+        # _setup_restart_requested bit 2 (CPU) is set MUST write SHATJRNL.CPU
+        # (slot LOAD in harness) and leave network SHATJRNL.TMP untouched.
+        net_tmp = journal_body(["d2d4", journal_note("OLD")])
+        cpu_body = journal_body(["e2e4", "e7e5"])
+        s_cpu = run_journal_scenario(
+            tmp, "r1_cpu_settle_preserves_net_tmp",
+            [("poke", "_setup_restart_requested", 4), ("settle",)],
+            files={"TMP": net_tmp, "NEW": cpu_body},
+            pend=0x81, recovery=True,
+        )
+        assert s_cpu["steps"][1][0] == 1 and s_cpu["steps"][1][3] == 0, s_cpu["steps"]
+        assert s_cpu["TMP"] == net_tmp, s_cpu
+        assert s_cpu["LOAD"] == cpu_body and s_cpu["NEW"] is None, s_cpu
+
+        # R1 bonus: disabled CPU journal (fd=0x7f, CPU save name C1*) SAVE must
+        # read SHATJRNL.CPU, never network SHATJRNL.TMP.
+        s_cpu_save = run_journal_scenario(
+            tmp, "r1_cpu_disabled_save_reads_cpu",
+            [("save", "C168JF26")],
+            files={"TMP": net_tmp, "LOAD": cpu_body},
+            fd=0x7F,
+        )
+        assert s_cpu_save["steps"][0][:2] == (1, 0), s_cpu_save["steps"]
+        check_journal_stj(s_cpu_save["STJ"], ["e2e4", "e7e5"], False, "r1_cpu_disabled_save")
+        assert b"OLD" not in s_cpu_save["STJ"], s_cpu_save["STJ"]
+
+        # R1 network RN variant: settle HL=2 updates count/CRC before LOAD #2;
+        # when LOAD #2 is rejected (no arm) and play continues with g1f3, TMP
+        # and count/CRC describe all three plies (3 / 0xDFDE).
+        s_rn = run_journal_scenario(
+            tmp, "r1_net_rn_count_crc_synced",
+            [("settle",), ("load", "saved"), ("move", "g1f3")],
+            files={"NEW": cpu_body, "LOAD": loaded},
+            pend=0x81, recovery=True,
+        )
+        all3 = journal_body(["e2e4", "e7e5", "g1f3"])
+        assert s_rn["steps"][0][0] == 1 and s_rn["steps"][1][:2] == (1, 0), s_rn["steps"]
+        assert s_rn["steps"][2][0] == 1 and s_rn["TMP"] == all3, s_rn
+        assert (s_rn["count"], s_rn["crc"]) == (3, journal_crc16(all3)), s_rn
+
+        # A1: short reads during SAVE must keep reading until true EOF and
+        # carry odd bytes across reads, only marking torn on an odd byte at EOF.
+        moves48 = (["e2e4", "e7e5", "g1f3", "b8c6"] * 12)
+        body96 = journal_body(moves48)
+        assert len(body96) == 96
+        for limit in (1, 79, 80, 95, 96):
+            s = run_journal_scenario(
+                tmp, f"a1_save_short_{limit}",
+                [("poke", 0xc900, 1), ("poke", 0xc901, 3),
+                 ("poke16", 0xc902, len(body96)),
+                 ("poke16", "fs_read_limit", limit),
+                 ("save", "01"),
+                 ("poke16", "fs_read_limit", 0xFFFF),
+                 ("move", "f1b5")],
+                files={"TMP": body96}, fd=1,
+            )
+            assert s["steps"][4][:2] == (1, 0), (limit, s["steps"])
+            check_journal_stj(s["STJ"], moves48, True, f"a1_save_short_{limit}")
+            assert s["TMP"] == body96 + journal_body(["f1b5"]), (limit, len(s["TMP"]))
+        # True torn odd byte at real EOF (95 bytes) with short read limit 80:
+        s = run_journal_scenario(
+            tmp, "a1_save_short_torn95",
+            [("poke", 0xc900, 1), ("poke", 0xc901, 3),
+             ("poke16", 0xc902, 95),
+             ("poke16", "fs_read_limit", 80),
+             ("save", "01")],
+            files={"TMP": body96[:95]}, fd=1,
+        )
+        assert s["steps"][4][:2] == (1, 0), s["steps"]
+        check_journal_stj(s["STJ"], moves48[:47], False, "a1_save_short_torn95")
+        # 0-byte empty TMP with short read limit:
+        s = run_journal_scenario(
+            tmp, "a1_save_short_empty",
+            [("poke", 0xc900, 1), ("poke", 0xc901, 3),
+             ("poke16", 0xc902, 0),
+             ("poke16", "fs_read_limit", 1),
+             ("save", "01")],
+            files={"TMP": b""}, fd=1,
+        )
+        assert s["steps"][4][:2] == (1, 0), s["steps"]
+        check_journal_stj(s["STJ"], [], True, "a1_save_short_empty")
+
+        for action in (("move", "g1f3"), ("settle",)):
+            label = "adopt_read_error_" + action[0]
+            chunk = 160
+            steps_err = [("poke16", "fs_read_fail_pos", chunk), action]
+            if action[0] == "settle":
+                steps_err += [("poke16", "fs_read_fail_pos", 0xFFFF), ("load", "saved")]
+            steps_err.append(("save", "01"))
+            s = run_journal_scenario(
+                tmp, label, steps_err,
+                files={"NEW": body, "LOAD": loaded}, pend=0x81, recovery=True,
             )
             assert s["steps"][1][2] == 0x7F, (label, s["steps"])
             assert s["TMP"] == body[:chunk] and s["handles"] == 0, (label, s)
+            assert (s["count"], s["crc"]) == (chunk // 2, journal_crc16(body[:chunk])), (label, s)
             check_journal_stj(s["STJ"], moves[:chunk // 2], False, label)
             if action[0] == "move":
                 assert s["steps"][1][0] == 0 and s["NEW"] == body, s
+
+        # F3: fragmented short reads during NEW -> TMP adoption (SAVELOAD
+        # ja_append AND JOURNAL stj_adopt_new) must preserve full history,
+        # carry odd bytes across reads, and keep count/CRC synchronized.
+        pair = ["e2e4", "e7e5"]
+        pair_body = journal_body(pair)
+        s = run_journal_scenario(
+            tmp, "f3_adopt_2plus2",
+            [("poke16", "fs_read_limit", 2), ("replay", 1),
+             ("poke16", "fs_read_limit", 0xFFFF), ("save", "01")],
+            files={"NEW": pair_body}, pend=0x81, recovery=True,
+        )
+        assert s["steps"][1][:3] == (1, 0, 1), s["steps"]
+        assert s["warning"] == 0 and s["NEW"] is None and s["TMP"] == pair_body, s
+        assert (s["count"], s["crc"]) == (2, journal_crc16(pair_body)), s
+        check_journal_stj(s["STJ"], pair, True, "f3_adopt_2plus2")
+
+        moves79 = (["e2e4", "e7e5", "g1f3", "b8c6"] * 20)[:79]
+        f2_items = moves79 + [journal_note("ab")]
+        f2_body = journal_body(f2_items)
+        assert len(f2_body) == 162
+        for limit in (1, 79, 80, 95, 96):
+            s = run_journal_scenario(
+                tmp, f"f3_adopt_162_lim_{limit}",
+                [("poke16", "fs_read_limit", limit), ("replay", 3),
+                 ("poke16", "fs_read_limit", 0xFFFF), ("save", "01")],
+                files={"NEW": f2_body}, pend=0x81, recovery=True,
+            )
+            assert s["steps"][1][:2] == (1, 0) and 1 <= s["steps"][1][2] <= 0x3E, (
+                limit, s["steps"]
+            )
+            assert s["warning"] == 0 and s["TMP"] == f2_body, (limit, s)
+            assert (s["count"], s["crc"]) == (81, journal_crc16(f2_body)), (limit, s)
+            check_journal_stj(s["STJ"], f2_items, True, f"f3_adopt_162_lim_{limit}")
+
+            # Unified HL=2 settle + LOAD path: second LOAD while earlier armed NEW is pending.
+            s2 = run_journal_scenario(
+                tmp, f"f3_settle_load_lim_{limit}",
+                [("poke16", "fs_read_limit", limit), ("settle",), ("load", "saved"),
+                 ("poke16", "fs_read_limit", 0xFFFF), ("save", "01")],
+                files={"NEW": pair_body, "LOAD": loaded}, pend=0x81, recovery=True,
+            )
+            assert s2["steps"][1][0] == 1 and s2["steps"][2][:2] == (1, 0), (limit, s2["steps"])
+            assert s2["TMP"] == pair_body and s2["NEW"] == journal_body(["d2d4"]), (limit, s2)
+            assert (s2["count"], s2["crc"]) == (2, journal_crc16(pair_body)), (limit, s2)
+            check_journal_stj(s2["STJ"], pair, True, f"f3_settle_load_lim_{limit}")
+
+        # F2 end-to-end: fail read at byte 160 while adopting 79 moves + "ab"
+        # (leaves TMP ending in torn note header 02 81, count=80, crc=crc16(160 B)),
+        # Resume via RECOVERY (trims trailing torn note -> 158 B NEW, pend=0x41),
+        # continue with b4a3, SAVE and re-LOAD cleanly.
+        import test_recovery as tr
+        s_cut = run_journal_scenario(
+            tmp, "f2_cut_at_160",
+            [("poke16", "fs_read_fail_pos", 160), ("replay", 3)],
+            files={"NEW": f2_body}, pend=0xC1, recovery=True,
+        )
+        assert s_cut["steps"][1][2] == 0x7F and s_cut["TMP"] == f2_body[:160], s_cut
+        assert s_cut["count"] == 80 and s_cut["crc"] == journal_crc16(f2_body[:160]), s_cut
+        snap = bytes(range(0x30, 0x30 + 60))
+        rec_cut = tr.record(5, snap, s_cut["count"], s_cut["crc"], tr.OFFER | tr.F_PARTIAL)
+        s_res = tr.run_case(tmp, "f2_e2e_resume",
+                            files={"slot1": rec_cut, "tmp": s_cut["TMP"]})
+        assert s_res["pend"] == 0x41 and s_res["new"] == f2_body[:158], s_res
+        s_cont = run_journal_scenario(
+            tmp, "f2_e2e_continue",
+            [("arm",), ("move", "b4a3"), ("save", "01"), ("load", "01")],
+            files={"TMP": s_cut["TMP"], "NEW": s_res["new"]},
+            pend=s_res["pend"], recovery=True,
+        )
+        assert s_cont["steps"][1][0] == 1 and s_cont["steps"][2][:2] == (1, 0), s_cont["steps"]
+        assert s_cont["steps"][3][:2] == (1, 0), s_cont["steps"]
+        check_journal_stj(s_cont["STJ"], moves79 + ["b4a3"], False, "f2_e2e_continue")
 
         # Failure of the final one-byte read does not prove the exact length.
         s = run_journal_scenario(
@@ -5746,36 +6263,47 @@ def run_journal_batch_vectors() -> None:
         assert s["move_log"] == journal_expected_rows(moves[:14]), s["move_log"]
         assert (s["last_ply"], s["move_rows"]) == (14, 7), s
 
-        # Short even reads are not EOF; all records still reach the display.
+        # Short even and odd reads are not EOF; ja_read_chunk accumulates each
+        # 160-byte block across short reads so all records reach the display.
         s = run_journal_scenario(
             tmp, "batch_replay_short_even",
             [("poke16", "fs_read_limit", 6), ("replay",)],
             files={"NEW": body}, pend=0x01,
         )
         assert s["move_log"] == journal_expected_rows(moves), s["move_log"]
-        assert (s["reads"], s["drains"]) == (136, 404), s
+        assert (s["reads"], s["drains"]) == (138, 404), s
 
-        # Odd successful reads and failures in the first/refilled/final read
-        # must discard every visible prefix, with either RESTORED colour marker.
+        for odd_lim in (1, 3, 79, 95):
+            s = run_journal_scenario(
+                tmp, f"batch_replay_short_odd_{odd_lim}",
+                [("poke16", "fs_read_limit", odd_lim), ("replay",)],
+                files={"NEW": body}, pend=0x01,
+            )
+            assert s["move_log"] == journal_expected_rows(moves), (odd_lim, s["move_log"])
+            assert s["drains"] == 404, (odd_lim, s["drains"])
+
+        # Truly odd-length files (torn final record) and failures in the
+        # first/refilled/final read must discard every visible prefix, with
+        # either RESTORED colour marker.
         for marker, offset, ply in ((1, 18, 2), (3, 0, 1)):
-            for label, injection in (
-                ("first", [("poke16", "fs_read_fail_pos", 0)]),
-                ("refill", [("poke16", "fs_read_fail_pos", 160)]),
-                ("eof", [("poke16", "fs_read_fail_pos", 400)]),
-                ("second_pass", [("poke16", "fs_read_fail_call", 5)]),
+            for label, injection, src_body in (
+                ("first", [("poke16", "fs_read_fail_pos", 0)], body),
+                ("refill", [("poke16", "fs_read_fail_pos", 160)], body),
+                ("eof", [("poke16", "fs_read_fail_pos", 400)], body),
+                ("second_pass", [("poke16", "fs_read_fail_call", 5)], body),
                 ("interior", [("poke16", "fs_read_limit", 84),
-                              ("poke16", "fs_read_fail_pos", 84)]),
-                ("odd", [("poke16", "fs_read_limit", 3)]),
+                              ("poke16", "fs_read_fail_pos", 84)], body),
+                ("torn_odd_file", [], body[:-1]),
             ):
                 s = run_journal_scenario(
                     tmp, f"batch_replay_fail_{label}_{marker}",
-                    [*injection, ("replay", marker)], files={"NEW": body}, pend=0x01,
+                    [*injection, ("replay", marker)], files={"NEW": src_body}, pend=0x01,
                 )
                 expected_log = bytearray(224)
                 expected_log[offset:offset + 9] = b"RESTORED\0"
                 assert s["move_log"] == expected_log, (label, marker, s["move_log"])
                 assert (s["last_ply"], s["move_rows"]) == (ply, 1), (label, marker)
-                assert (s["fd"], s["pend"], s["handles"], s["NEW"]) == (0, 0x01, 0, body), s
+                assert (s["fd"], s["pend"], s["handles"], s["NEW"]) == (0, 0x01, 0, src_body), s
     print("Journal chunk/replay boundaries and I/O budgets passed")
 
 
@@ -5817,24 +6345,32 @@ def run_next_journal_replay_vectors() -> None:
         assert s["NEW"] is None and s["TMP"] == body + journal_body(["g8f6"]), s["TMP"]
         assert s["handles"] == 1 and s["count"] == len(moves) + 1, s
 
-        # Partial or unreadable bodies keep the RESTORED marker contract.
+        # Odd short reads on a valid body succeed on Next too (F3).
+        valid_body = journal_body((cycle * 25)[:120])
+        s = run_journal_scenario(
+            tmp, "next_replay_short_odd3",
+            [("poke16", "fs_read_limit", 3), ("replay", 1)],
+            files={"NEW": valid_body}, pend=0x01, recovery=True, next_target=True,
+        )
+        assert s["move_log"] == journal_expected_rows((cycle * 25)[:120]), s["move_log"]
+
+        # Partial, unreadable, or genuinely torn odd-length bodies keep RESTORED.
         for marker, offset, ply in ((1, 18, 2), (3, 0, 1)):
-            for label, pend, steps in (
-                ("partial", 0x41, [("replay", marker)]),
+            for label, pend, steps, src_body in (
+                ("partial", 0x41, [("replay", marker)], valid_body),
                 ("read_fail", 0x01,
-                 [("poke16", "fs_read_fail_pos", 160), ("replay", marker)]),
-                ("torn", 0x01, [("poke16", "fs_read_limit", 3), ("replay", marker)]),
+                 [("poke16", "fs_read_fail_pos", 160), ("replay", marker)], valid_body),
+                ("torn", 0x01, [("replay", marker)], valid_body[:-1]),
             ):
-                body = journal_body((cycle * 25)[:120])
                 s = run_journal_scenario(
                     tmp, f"next_replay_{label}_{marker}", steps,
-                    files={"NEW": body}, pend=pend, recovery=True, next_target=True,
+                    files={"NEW": src_body}, pend=pend, recovery=True, next_target=True,
                 )
                 expected_log = bytearray(224)
                 expected_log[offset:offset + 9] = b"RESTORED\0"
                 assert s["move_log"] == expected_log, (label, marker, s["move_log"])
                 assert (s["last_ply"], s["move_rows"]) == (ply, 1), (label, marker)
-                assert (s["pend"], s["handles"], s["NEW"]) == (pend, 0, body), (label, s)
+                assert (s["pend"], s["handles"], s["NEW"]) == (pend, 0, src_body), (label, s)
     print("Next SAVELOAD journal replay vectors passed")
 
 

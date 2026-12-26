@@ -18,22 +18,36 @@ from __future__ import annotations
 import os
 import random
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from c2asm_calls import (
+    APP_DEFINES,
+    COMPARE_LOGS,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_ASM_RUN,
+    PAIR_START,
+    PAIR_STATE,
+    PAIR_VERDICT,
+    QUEUE_POP,
+    SCRAMBLE,
+    SOURCE,
+    STACK_WORD,
+    STUB_QUEUE,
+    check_abi,
+    compile_variants,
+    helpers,
+    log_vars,
+    mutate_flip,
+    names_for,
+    offsets,
+    run_cases,
+    step_case,
+)
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
 
-SOURCE = "src/spectrum/app/app.c"
 ENTRY = "session_presence_handle_event"
 C_HELPERS = ("session_has_live_peer", "session_show_ready")
-# Production app.c defines outside c2asm_vectors.RESIDENT_FLAGS.
-APP_DEFINES = (
-    "-DNETCHESSZX_PORT=5000",
-    "-DNETCHESSZX_MQTT_HOST_TOKEN=broker.hivemq.com",
-    "-DNETCHESSZX_MQTT_PORT=1883",
-    "-DNETCHESSZX_MQTT_CODE_TOKEN=NC0000",
-)
 
 # Variables, in harness order: (label, size).
 VARIABLES = (
@@ -50,11 +64,7 @@ VARIABLES = (
     ("_setup_restart_requested", 1),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES:
-    OFFSET[_name] = _at
-    _at += _size
+OFFSET = offsets(VARIABLES)
 PAYLOAD_SIZE = 24
 QUEUE_SIZE = 16
 MUT_SIZE = 24
@@ -72,7 +82,7 @@ STUBS = (
     ("_spectrum_gui_moves_header", "", "v", ""),
     ("_status_show_phase", "L", "v", ""),
     ("_spectrum_gui_notify_msg", "HL", "v", ""),
-    ("_netchesszx_session_direct_apply_hello", "SW", "q", ""),
+    ("_netchesszx_session_direct_apply_hello", "HL", "q", ""),
     ("_notify_error", "STR", "v", ""),
     ("_notify_info", "STR", "v", ""),
     ("_netchesszx_session_send_text", "STR", "q", ""),
@@ -85,7 +95,7 @@ STUBS = (
     ("_tcp_required", "L", "q", ""),
     ("_session_send_mach", "", "v", ""),
     ("_status_show_endpoint", "", "v", ""),
-    ("_spectrum_gui_set_board_view", "L", "v", ""),
+    ("_board_view_local", "", "v", ""),
     ("_spectrum_gui_redraw_board_view", "", "v", ""),
     ("_spectrum_gui_set_connected", "L", "v", ""),
     ("_ready_notice", "L", "v", ""),
@@ -220,15 +230,7 @@ def stubs() -> str:
 VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 
 HARNESS = f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
+{PAIR_START}
     ld hl,log_ref
     ld (log_ptr),hl
     ld hl,_session_presence_reference
@@ -238,60 +240,11 @@ next_case:
     ld hl,log_asm
     ld (log_ptr),hl
     ld hl,_{ENTRY}
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_ASM_RUN}
+{COMPARE_LOGS}
+{step_case(CASE_SIZE)}
     jr nz,next_case
-    jr finish
-case_abi:
-    ld a,2
-    ld (mismatch),a
-    jr finish
-case_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT}
 ; HL = entry. Seed the image, push (event, payload, retained), call, log.
 run_case:
     ld (entry_call+1),hl
@@ -331,27 +284,7 @@ entry_call:
     ld (end_sp),sp
     ld (end_ix),ix
     ld (end_iy),iy
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld a,(result)
     call log_a
     ld hl,vars
@@ -363,117 +296,14 @@ run_log:
     sbc hl,de
     ld a,l
     jp log_a
-
-stack_word:
-    ld hl,4
-    add hl,sp
-    ld a,(hl)
-    inc hl
-    ld h,(hl)
-    ld l,a
-    ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; Flip bit 0 of the scripted image byte after this call, if any.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {MUTABLE}
-    jr nc,mutate_done
-    ld e,a
-    ld d,0
-    ld hl,vars
-    add hl,de
-    ld a,(hl)
-    xor 1
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-keep_l:
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
+{STACK_WORD}
+{LOG_BYTES}
+{LOG_STR}
+{log_vars(VARS_SIZE)}
+{mutate_flip(MUTABLE)}
+{QUEUE_POP}
+{STUB_QUEUE}
+{SCRAMBLE}
 
 _msg_host_busy:
     DEFM "Host busy"
@@ -484,16 +314,7 @@ _msg_load_cancelled:
 _NETCHESS_PROTO_BYE:
     DEFM "BYE"
     DEFB 0
-
-test_result: DEFB 255
-mismatch: DEFB 0
-abi_bad: DEFB 0
-case_count: DEFB 0
-case_index: DEFB 0
-case_ptr: DEFW 0
-log_ptr: DEFW 0
-log_ref_end: DEFW 0
-log_asm_end: DEFW 0
+{PAIR_STATE}
 queue_ptr: DEFW 0
 mut_ptr: DEFW 0
 junk: DEFW 0
@@ -512,22 +333,6 @@ log_ref: DEFS {LOG_SIZE}
 log_asm: DEFS {LOG_SIZE}
 script: DEFS {CASE_SIZE * BATCH_SIZE}
 """
-
-
-def helpers() -> str:
-    text = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
-    parts = [
-        text[
-            text.index("_netchesszx_asm_ld_hl_ix4:") : text.index(
-                "; Fixed RESTORE RS state kernel."
-            )
-        ]
-    ]
-    parts.extend(
-        path.read_text(encoding="ascii")
-        for path in sdcc_ix_helpers(required_tool("z80asm"))
-    )
-    return "\n".join(parts)
 
 
 HANDLED = (0x01, 0x0D, *range(0x1C, 0x24), *range(0x40, 0x48))
@@ -613,29 +418,10 @@ def run_target(label: str, defines: tuple[str, ...], native: str, reference: str
             tmp,
             "presence",
             HARNESS + stubs() + native + reference + helpers(),
-            [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"],
+            names_for(defines),
         )
         assert len(vector.original) < 0x7000, "vector overlaps the stack"
-        for start in range(0, len(inputs), BATCH_SIZE):
-            batch = inputs[start : start + BATCH_SIZE]
-
-            def seed(patch) -> None:
-                patch("case_count", bytes((len(batch),)))
-                patch("script", b"".join(record for _, record in batch))
-
-            ram = vector.run(seed, counter=400_000_000)
-            index = ram.byte("case_index")
-            if ram.byte("mismatch"):
-                case_name = batch[index][0]
-                ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-                asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-                want = ram.data("log_ref", ref_len)
-                got = ram.data("log_asm", asm_len)
-                raise AssertionError(
-                    (label, case_name, "abi" if ram.byte("mismatch") == 2 else "log",
-                     batch[index][1].hex(), want.hex(), got.hex())
-                )
-            assert index == len(batch), (label, start, index)
+        run_cases(label, vector, inputs, BATCH_SIZE)
         size = (
             vector.address("session_pres_str_active")
             + len("Game already active") + 1
@@ -655,16 +441,7 @@ def main() -> int:
     inputs = cases(random.Random(0x5E55))
     # app.c takes minutes per compile: build every target and variant at once.
     with tempfile.TemporaryDirectory(prefix="c2asm_presence_cc_") as name:
-        root = Path(name)
-        with ThreadPoolExecutor(max_workers=2 * len(targets)) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, Path(name), 2 * len(targets))
     for label, defines in targets:
         run_target(label, defines, bodies[label, 1], bodies[label, 0], inputs)
     return 0

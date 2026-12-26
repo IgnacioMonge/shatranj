@@ -4,16 +4,16 @@
 The driver's adapters/xfs_compat.asm links every esx_* entry into every
 overlay copy. Each overlay listed in OVERLAY_ENTRIES gets its own aggregate
 instead: the driver members it reaches from the entries it calls, unmodified
-and in the driver aggregate's order, because open falls through into
-open_selected, mkdir into mkdir_selected, opendir into opendir_selected,
-commit into path_result and fopen_write_trunc into open. The dependencies are
-each member's archive-mode EXTERN list (the one the driver's
-spectranext_xfs.lib resolves) plus the labels its jumps and loads name.
+and in the driver aggregate's order, because mkdir falls through into
+mkdir_selected, opendir into opendir_selected and commit into path_result.
+The dependencies are each member's archive-mode EXTERN list (the one the
+driver's spectranext_xfs.lib resolves) plus the labels its jumps and loads
+name. The members the resident loader already has (RESIDENT) stay out and the
+overlay calls those.
 
 OUTPUT stays the whole adapter (INCLUDE of the driver file) for any XFS
-overlay without an entry list. A list that misses an entry fails that
-overlay's link: XFS overlays bind none of these names from the resident
-(SPXN_XFS_LOCAL_SYMBOLS in tools/build_overlays.py).
+overlay without an entry list. A list that misses an entry the resident lacks
+fails that overlay's link.
 
 usage: gen_xfs_overlay_adapters.py ADAPTER OUTPUT
 """
@@ -38,7 +38,7 @@ from gen_overlay_atlas import replace_if_changed  # noqa: E402
 OVERLAY_ENTRIES: dict[str, tuple[str, ...]] = {
     "BOARD": (
         "_esx_fopen", "_esx_fcreate", "_esx_fopen_update", "_esx_fread",
-        "_esx_fwrite", "_esx_fclose",
+        "_esx_fwrite", "_esx_fclose", "_esx_mkdir",
     ),
     "SAVELOAD": (
         "_esx_fopen", "_esx_fcreate", "_esx_fopen_update", "_esx_fopen_write_trunc",
@@ -47,7 +47,7 @@ OVERLAY_ENTRIES: dict[str, tuple[str, ...]] = {
     ),
     # FILEUI includes both game and review modes on SpectraNext.
     "FILEUI": ("_esx_opendir", "_esx_readdir", "_esx_fclose",
-                     "_esx_fopen", "_esx_fcreate", "_esx_frename", "_esx_commit", "_esx_fread"),
+                     "_esx_fopen", "_esx_fcreate", "_esx_frename", "_esx_commit", "_esx_fread", "_esx_mkdir"),
     "CONTROL": (
         "_esx_fopen", "_esx_fcreate", "_esx_fopen_update", "_esx_fread",
         "_esx_fwrite", "_esx_fclose", "_esx_funlink", "_esx_mkdir",
@@ -64,11 +64,18 @@ OVERLAY_ENTRIES: dict[str, tuple[str, ...]] = {
     ),
     "REVIEW_IO": (
         "_esx_fopen", "_esx_fcreate", "_esx_fopen_update", "_esx_fread",
-        "_esx_fwrite", "_esx_fclose", "_esx_funlink",
+        "_esx_fwrite", "_esx_fclose", "_esx_funlink", "_esx_mkdir",
     ),
     "PGN_TEXT": ("_esx_fopen", "_esx_fclose", "_esx_frename", "_esx_funlink"),
 }
 ALWAYS = ("bindings",)
+# Defined by asm/esxdos/xfs_loader_spectranext.asm with the driver's contracts.
+RESIDENT = (
+    "_esx_fopen", "_esx_fread", "_esx_fclose", "_spxn_xfs_fseek",
+    "xfs_open", "xfs_select_slot0", "xfs_clear_state", "xfs_publish_handle",
+)
+# The driver aggregate runs on into its open here.
+FALLS_INTO_OPEN = "fopen_write_trunc"
 
 _MEMBER_RE = re.compile(r'^\s*INCLUDE\s+"\.\./lib/xfs_compat/(\w+)\.asm"', re.M)
 _COMMON_RE = re.compile(r'^\s*INCLUDE\s+"\.\./lib/xfs_compat/common\.inc"', re.M)
@@ -108,6 +115,7 @@ class Driver:
             self.names[member] = names
         self.owner = {label: member for member, labels in self.labels.items()
                       for label in labels}
+        self.resident = {self.owner[name] for name in RESIDENT if name in self.owner}
 
     def members_for(self, entries: tuple[str, ...]) -> list[str]:
         missing = [entry for entry in entries if entry not in self.owner]
@@ -120,7 +128,7 @@ class Driver:
         pending = [self.owner[entry] for entry in entries] + list(ALWAYS)
         while pending:
             member = pending.pop()
-            if member in needed:
+            if member in needed or member in self.resident:
                 continue
             needed.add(member)
             pending.extend(self.owner[name] for name in self.names[member]
@@ -141,7 +149,14 @@ class Driver:
             "defc SPXN_AGGREGATE=1",
             "ENDIF",
         ]
-        lines.extend(f'INCLUDE "{lib}/{member}.asm"' for member in members)
+        called = set().union(*(self.names[member] for member in members))
+        if FALLS_INTO_OPEN in members:
+            called.add("xfs_open")
+        lines.extend(f"EXTERN {name}" for name in RESIDENT if name in called)
+        for member in members:
+            lines.append(f'INCLUDE "{lib}/{member}.asm"')
+            if member == FALLS_INTO_OPEN:
+                lines.append("    jp xfs_open")
         return "\n".join(lines) + "\n"
 
 

@@ -5,12 +5,43 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+import z80
+
+from asm_harness import required_tool, symbol_address
 
 
 HELP_PACK_ADDR = 0x0200
-CLASSIC_DAT_OFFSET = 16384
+CLASSIC_DAT_OFFSET = 9216
 NEXT_DAT_OFFSET = 2041
+
+
+def check_help_open(mapping, ram):
+    render = symbol_address(mapping, "_spectrum_render_help")
+    state = symbol_address(mapping, "_help_state")
+    panels = symbol_address(mapping, "_spectrum_gui_side_panels_visible_state")
+    for page in range(8):  # Index and seven topics.
+        sel = max(0, page - 1)
+        for ok in (0, 1):
+            cpu = z80.Z80Machine()
+            cpu.memory[:] = ram
+            cpu.memory[panels] = 1
+            cpu.memory[symbol_address(mapping, "_spectrum_gui_hide_menu")] = 0xc9
+            cpu.set_memory_block(render, bytes((0x2e, ok, 0xc9)))  # LD L,ok / RET
+            cpu.pc = symbol_address(mapping, "_spectrum_help_open")
+            cpu.hl, cpu.sp, cpu.ix, cpu.iy = page, 0xf800, 0x1234, 0x5c3a
+            cpu.set_memory_block(cpu.sp, b"\x00\x00")
+            cpu.set_breakpoint(render)
+            cpu.set_breakpoint(0)
+            cpu.ticks_to_stop = 10000
+            cpu.run()
+            assert cpu.pc == render and cpu.sp == 0xf800 - 6
+            assert bytes(cpu.memory[cpu.sp + 2:cpu.sp + 6]) == bytes((page, sel, 0, 0))
+            active = 0x80 | (sel << 4) | page
+            assert cpu.memory[panels] == 0 and cpu.memory[state] == active
+            cpu.clear_breakpoint(render)
+            cpu.run()
+            assert cpu.pc == 0 and cpu.l == ok and cpu.memory[state] == (active if ok else 0)
+            assert (cpu.sp, cpu.ix, cpu.iy) == (0xf802, 0x1234, 0x5c3a)
 
 
 def main():
@@ -34,6 +65,7 @@ def main():
     ram = bytearray(65536)
     origin = symbol_address(mapping, "__CODE_head")
     ram[origin:origin + len(code)] = code
+    check_help_open(mapping, ram)
     if args.next:
         ext = (args.build / "SHATRANJ_EXTENSION.BIN").read_bytes()
         ram[0x2000:0x2000 + len(ext)] = ext
@@ -178,7 +210,8 @@ def main():
             assert dumped[attr_base:attr_base + 18] == b"\xa5" * 18
             assert dumped[attr_base + 18:attr_base + 21] == b"\x45\x45\x45", (page, row)
 
-    # 4. Topic -> Topic in-place turn (mode 2): page 7 -> page 3 keeps row 5 hline, header tail and footer in place.
+    # 4. Topic -> Topic in-place turn (mode 2): page 7 (11 lines) -> page 6 (10 lines)
+    # keeps row 5 hline, header tail and footer in place while wiping trailing line 10.
     dumped, ret, calls, _ = run_case(7, 6, 0, 0)
     assert ret == 1 and calls == 1
     dumped = bytearray(dumped)
@@ -186,18 +219,18 @@ def main():
     dumped[0x4280 + 29:0x4280 + 32] = b"\x5a" * 3       # row 4 scan 2 right of 21-char header (not cleared)
     dumped[0x5000 + 18:0x5000 + 32] = b"\x5a" * 14      # row 16 scan 0 sentinel
     dumped[0x5800 + 16 * 32 + 18:0x5800 + 16 * 32 + 32] = b"\x5a" * 14
-    dumped2, ret, calls, off = run_case(3, 2, 2, 6, init_memory=dumped)
-    assert ret == 1 and calls == 1 and off == dat_offset + 3 * 384
+    dumped2, ret, calls, off = run_case(6, 5, 2, 6, init_memory=dumped)
+    assert ret == 1 and calls == 1 and off == dat_offset + 6 * 384
     assert dumped2[0x40A0 + 18:0x40A0 + 32] == b"\x5a" * 14
     assert dumped2[0x4280 + 29:0x4280 + 32] == b"\x5a" * 3
     assert dumped2[0x5000 + 18:0x5000 + 32] == b"\x5a" * 14
     assert dumped2[0x5800 + 16 * 32 + 18:0x5800 + 16 * 32 + 32] == b"\x5a" * 14
-    # Footer page digit ('7'->'3' at col 19) updates while 'I: INDEX  BREAK: EXIT' stays intact.
+    # Footer page digit ('7'->'6' at col 19) updates while 'I: INDEX  BREAK: EXIT' stays intact.
     assert any(dumped2[a + 19] != dumped[a + 19] for a in (0x5280, 0x5380, 0x5480, 0x5580))
     for addr in (0x5280, 0x5380, 0x5480, 0x5580):
         assert dumped2[addr + 21:addr + 32] == dumped[addr + 21:addr + 32], hex(addr)
-    # Old lines 9 & 10 from page 7 (y=104..107 -> row 13 scans 0..3; y=110..113 -> scans 6..7 + row 14 scans 0..1)
-    for addr in (0x48A0, 0x49A0, 0x4AA0, 0x4BA0, 0x4EA0, 0x4FA0, 0x48C0, 0x49C0):
+    # Old line 10 from page 7 (y=110..113 -> row 13 scans 6..7 + row 14 scans 0..1)
+    for addr in (0x4EA0, 0x4FA0, 0x48C0, 0x49C0):
         assert dumped2[addr + 18:addr + 32] == b"\x00" * 14, hex(addr)
     for row in range(6, 20):
         attr_base = 0x5800 + row * 32

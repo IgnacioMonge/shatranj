@@ -10,6 +10,7 @@ static uint16_t word(const uint8_t *p) __z88dk_fastcall
 #endif
 
 /* Packed in one register: action low byte, phase high byte. */
+#if !STUDY_ASM_KERNELS
 static uint8_t request_packed(uint16_t action_phase) __z88dk_fastcall
 {
     spectrum_study_t *w = SPECTRUM_STUDY_CONTEXT(0);
@@ -73,6 +74,169 @@ static uint8_t io(uint8_t op, uint8_t len,
     w->io_offset = offset;
     return request(STUDY_IO, phase);
 }
+#else
+typedef char study_source_asm_contract[
+    offsetof(spectrum_study_t, io_offset) == 180u &&
+    offsetof(spectrum_study_t, request) == 198u &&
+    offsetof(spectrum_study_t, owner) == 199u &&
+    offsetof(spectrum_study_t, phase) == 200u &&
+    offsetof(spectrum_study_t, ui_phase) == 201u &&
+    offsetof(spectrum_study_t, io_op) == 204u &&
+    offsetof(spectrum_study_t, io_len) == 205u &&
+    offsetof(spectrum_study_t, pgn_op) == 209u &&
+    offsetof(spectrum_study_t, error) == 211u &&
+    offsetof(spectrum_study_t, record) == 411u &&
+    offsetof(spectrum_study_t, move) == 426u &&
+    offsetof(spectrum_study_t, panel_neg_rows) == 432u &&
+    offsetof(spectrum_study_t, panel_neg_half) == 434u &&
+    offsetof(spectrum_study_t, chat) == 439u &&
+    STUDY_UI == 1u && STUDY_SOURCE == 2u && STUDY_IO == 3u &&
+    STUDY_PGN == 12u &&
+    NETCHESSZX_REVIEW_NOTES == 0x10u && NETCHESSZX_REVIEW_INFO == 0x20u &&
+    STUDY_CHAT_INFO == 1u && STUDY_CHAT_FRESH == 4u &&
+    NETCHESSZX_MOVE_ROWS == 7u && STUDY_PANEL_ROWS == 19u ? 1 : -1];
+
+static uint8_t request_packed(uint16_t action_phase) __z88dk_fastcall __naked
+{
+    (void)action_phase;
+#asm
+    ld de,_spectrum_study_ws + 198
+    ld a,l
+    ld (de),a
+    inc de
+    ld a,2
+    ld (de),a
+    inc de
+    ld a,h
+    ld (de),a
+    ld l,1
+    ret
+#endasm
+}
+#define request(action, phase) \
+    request_packed((uint16_t)((action) | ((uint16_t)(phase) << 8)))
+
+/* Setup's NOTES or INFO keeps the game's split panel: the moves area above
+   and CHAT below (the STUDY overlay then keeps CHAT's title and rule). */
+static void panel_rows(void) __naked
+{
+#asm
+    ld a,(_netchesszx_review_flags)
+    ld c,a
+    and 0x30
+    ld hl,0xffed
+    ld de,0xfff7
+    jr z,pr_store
+    ld l,0xf9
+    ld e,0xfd
+pr_store:
+    ld (_spectrum_study_ws + 432),hl
+    ex de,hl
+    ld (_spectrum_study_ws + 434),hl
+    bit 5,c
+    ret z
+    ld a,5
+    ld (_spectrum_study_ws + 439),a
+    ret
+#endasm
+}
+
+static uint8_t failure(uint8_t error) __z88dk_fastcall __naked
+{
+    (void)error;
+#asm
+    ld a,l
+    ld (_spectrum_study_ws + 211),a
+    ld a,8
+    ld (_spectrum_study_ws + 201),a
+    ld a,1
+    ld (_spectrum_study_ws + 198),a
+    ld l,a
+    ret
+#endasm
+}
+
+static void move_text(uint16_t packed) __naked
+{
+    (void)packed;
+#asm
+    pop bc
+    pop hl
+    push hl
+    push bc
+    ld (_spectrum_study_ws + 411),hl
+    ld de,_spectrum_study_ws + 426
+    ld b,h
+    ld a,l
+    call mt_sq
+    add hl,hl
+    add hl,hl
+    ld a,h
+    call mt_sq
+    ld a,b
+    rrca
+    rrca
+    rrca
+    rrca
+    and 7
+    jr z,mt_end
+    ld c,a
+    ld b,0
+    ld hl,mt_promos - 1
+    add hl,bc
+    ld a,(hl)
+mt_end:
+    ld (de),a
+    inc de
+    xor a
+    ld (de),a
+    ret
+mt_sq:
+    ld c,a
+    and 7
+    add a,0x61
+    ld (de),a
+    inc de
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 7
+    ld c,a
+    ld a,0x38
+    sub c
+    ld (de),a
+    inc de
+    ret
+mt_promos:
+    DEFM "qrbn"
+#endasm
+}
+
+static uint8_t io(uint8_t op, uint8_t len,
+                   uint32_t offset, uint8_t phase) NETCHESSZX_CALLEE __naked
+{
+    (void)op;
+    (void)len;
+    (void)offset;
+    (void)phase;
+#asm
+    pop bc
+    pop hl
+    ld (_spectrum_study_ws + 204),hl
+    pop hl
+    ld (_spectrum_study_ws + 180),hl
+    pop hl
+    ld (_spectrum_study_ws + 182),hl
+    pop de
+    dec sp
+    push bc
+    ld h,e
+    ld l,3
+    jp _request_packed
+#endasm
+}
+#endif
 
 /* Unpadded and monotonic: later shorter texts use spectrum_gui_set_status*. */
 static void progress(uint16_t done)
@@ -93,13 +257,30 @@ static void progress(uint16_t done)
 }
 
 #ifdef STUDY_SOURCE_PGN
+#if !STUDY_ASM_KERNELS
 static uint8_t pgn(uint8_t op, uint8_t phase)
 {
     spectrum_study_t *w = SPECTRUM_STUDY_CONTEXT(0);
     w->pgn_op = op;
     return request(STUDY_PGN, phase);
 }
-
+#else
+static uint8_t pgn(uint8_t op, uint8_t phase) __naked
+{
+    (void)op;
+    (void)phase;
+#asm
+    pop bc
+    pop hl
+    push hl
+    push bc
+    ld a,l
+    ld (_spectrum_study_ws + 209),a
+    ld l,12
+    jp _request_packed
+#endasm
+}
+#endif
 #endif
 
 /* PLAY > GOTO, which the review UI requests here (owner STUDY_UI) because

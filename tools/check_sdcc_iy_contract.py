@@ -131,8 +131,11 @@ def check_rst8_iy_file(path, label):
         print(f"[ERR] {label} has no esxDOS RST 8 sites")
         return False
     for index in rst_indices:
-        if (index == 0 or index + 2 >= len(lines) or
-                lines[index - 1] != "push iy" or
+        before = lines[:index]
+        if before and before[-1] == "ld iy, 0x5c3a":
+            before.pop()
+        if (not before or index + 2 >= len(lines) or
+                before[-1] != "push iy" or
                 not lines[index + 1].startswith("defb 0x") or
                 lines[index + 2] != "pop iy"):
             print(f"[ERR] {label} RST 8 at site {index} does not preserve IY")
@@ -244,12 +247,13 @@ def main(argv):
     iy_contracts = (
         ("asm/esxdos/overlay_loader.asm", "Classic overlay loader"),
         ("asm/overlay/about/entry_about.asm", "Classic About overlay"),
+        ("asm/overlay/mqtt_tx/rtc_probe.asm", "Classic RTC probe"),
         ("asm/spectrum/classic_boot.asm", "Classic boot capsule"),
     )
     next_mmu1_contracts = (
         ("asm/esxdos/esx_fileio_spectalk.asm", "Next file I/O"),
         ("asm/esxdos/esx_fileui.asm", "Next favourite file I/O"),
-        ("asm/overlay/time_config/entry_time_config.asm", "Next TIME_CONFIG RTC"),
+
         ("src/spectrum/overlay/mqtt_tx_ovl.c", "Next MQTT_TX RTC"),
         ("asm/esxdos/esx_fseek_set.asm", "Next SAVELOAD F_SEEK"),
         ("asm/esxdos/esx_fsync.asm", "Next SAVELOAD F_SYNC"),

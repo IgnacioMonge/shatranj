@@ -17,9 +17,15 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import (
+    FILL_STACK,
+    LOG_A,
+    RESULT_START,
+    SAVE_REGS_SCAN,
+    helpers,
+    result_next,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 SOURCE = "src/spectrum/transport/net.c"
 ASM_NAMES = (
@@ -37,16 +43,7 @@ ABI = b"\x00\xff\x34\x12\x3a\x5c"
 
 HARNESS = f"""
 SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 read_case:
     ld hl,(case_ptr)
     ld de,seed_count
@@ -79,12 +76,7 @@ clear_record:
     ld (take_calls),a
     ld (drain_calls),a
     ld (error_calls),a
-    ld hl,0xfe00
-    ld b,0xf0
-fill_stack:
-    ld (hl),0xa5
-    inc hl
-    djnz fill_stack
+{FILL_STACK}
     ld a,(seed_cap)
     push af
     inc sp
@@ -96,19 +88,7 @@ fill_stack:
     pop af
     inc sp
     ld (rec_ret),hl
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    ld hl,0xfe00
-    ld b,0xf0
-scan_stack:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    djnz scan_stack
-scanned:
-    ld (stack_low),hl
+{SAVE_REGS_SCAN}
     ld a,(_net_payload_flags)
     ld (rec_flags),a
     ld a,(_mqtt_payload_count)
@@ -125,27 +105,8 @@ scanned:
     ld de,(result_ptr)
     ld bc,{RECORD}
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,read_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
+{result_next("read_case")}
+{LOG_A}
 _mqtt_take_stream_packet:
     ld a,'T'
     call log_a

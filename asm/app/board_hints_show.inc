@@ -32,7 +32,6 @@ _spectrum_board_show_legal_hints:
     ld a, (_ep_square)
     ld (hl), a
     ld hl, SPECTRUM_OVL_HINTS + (SPECTRUM_OVL_HINTS_SHOW * 256)
-    push hl
     call _spectrum_overlay_exec_cached
 IFDEF NETCHESSZX_NEXT
     call next_draw_legal_hints

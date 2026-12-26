@@ -3,10 +3,11 @@
 import argparse
 import binascii
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 
 
 def main():
@@ -57,10 +58,28 @@ def main():
         assert exit_action == 0 and workspace + arena <= 0x5F90 and workspace_size <= arena
         source, dumped = temp / "input.bin", temp / "output.ram"
 
-        def memory():
+        # SpectraNext: STUDY's installer copies the controller to the loading
+        # stage. Its LDIR runs here from a copy of the overlay at 0x1000.
+        controller = None
+        if slot == 0x2000:
+            image = (args.build / "SHATRANJ_STUDY.OVL").read_bytes()
+            install = re.search(
+                rb"\x21..\x11\x20\x68\x01(..)\xed\xb0\x2e\x01\xc9", image, re.S)
+            length = int.from_bytes(install[1], "little")
+            controller = image[install.end():install.end() + length]
+            assert len(controller) == length <= 1024
+
+        def memory(loads=True):
             ram = bytearray(65536)
             ram[origin:origin + len(code)] = code
             ram[0x5FE0:0x5FE2] = workspace.to_bytes(2, "little")
+            if controller is not None:
+                ram[0x1000:0x1000 + len(controller)] = controller
+                run = symbol_address(mapping, "_spectrum_overlay_exec_cached")
+                stub = bytes.fromhex("2100101120680100002e01c9")
+                stub = (stub[:7] + len(controller).to_bytes(2, "little")
+                        + b"\xed\xb0" + stub[9:]) if loads else b"\x2e\x00\xc9"
+                ram[run:run + len(stub)] = stub
             return ram
 
         def call(ram, address, argument=0x5FE0, expected=1):
@@ -95,6 +114,9 @@ def main():
             ram[flush:flush + 3] = b"\xc3\x00\x48"
             ram[0x4500:0x4509] = b"TEST.PGN\0"
             call(ram, entry, 0x4500, expected)
+
+        if controller is not None:
+            call(memory(loads=False), entry, 0x4500, 6)
 
         overlay_cases = 0
         goto_reads = []
@@ -351,18 +373,20 @@ def main():
             expected = {"error": 2} if count > 32767 else {
                 "error": 0 if history else 5, "count": count.to_bytes(2, "little"),
                 "expected_crc": b"\xcd\xab", "source.stj.b64": b"A" * 60}
-            overlay_case("REVIEW", {"io": bytes(header), "io_len": 76}, expected, "_header_check")
+            overlay_case("REVIEW", {"phase": 1, "result": 1, "io": bytes(header), "io_len": 76},
+                         expected)
         info = bytes(range(32))
         header = bytearray(b"STJ2\2\1" + (76 + len(info)).to_bytes(2, "little") +
                            bytes(8) + b"A" * 60)
         header[14:16] = binascii.crc_hqx(header + info, 0xFFFF).to_bytes(2, "little")
-        overlay_case("REVIEW", {"io": bytes(header) + info, "io_len": 108},
+        overlay_case("REVIEW", {"phase": 1, "result": 1, "io": bytes(header) + info,
+                                "io_len": 108},
                      {"error": 0, "source_offset": (108).to_bytes(4, "little"),
-                      "source.stj.b64": b"A" * 60}, "_header_check")
-        overlay_case("REVIEW", {"io": bytes(header) + bytes(32), "io_len": 108},
-                     {"error": 2}, "_header_check")
-        overlay_case("REVIEW", {"io": bytes(header) + info, "io_len": 107},
-                     {"error": 2}, "_header_check")
+                      "source.stj.b64": b"A" * 60})
+        overlay_case("REVIEW", {"phase": 1, "result": 1, "io": bytes(header) + bytes(32),
+                                "io_len": 108}, {"error": 2})
+        overlay_case("REVIEW", {"phase": 1, "result": 1, "io": bytes(header) + info,
+                                "io_len": 107}, {"error": 2})
         for op, value, expected in ((1, 32766, 491490), (2, 32766, 491490),
                                     (0, 0x12345678, 0x12345678),
                                     (5, 0x12345678, 0x12345678)):

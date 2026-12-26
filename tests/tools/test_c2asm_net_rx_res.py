@@ -5,8 +5,9 @@ src/spectrum/transport/net.c as hand-written Z80 and as its C reference.
 NET_RX_ASM: spectrum_net_read_payload() with direct_read_payload() folded in,
 reading the transport through net_rx_is_mqtt(). NET_RX_ASM=0:
 spectrum_net_read_payload() calling direct_read_payload(). Both are compiled
-with the production resident flags of Classic and Next and run under one
-harness with the same cases.
+with the production resident flags of each target and run under one harness
+with the same cases. SpectraNext keeps its DIRECT queue in the overlay, so
+there every DIRECT read is an overlay read.
 
 Scripted stubs stand for spectrum_net_mqtt_read_payload, the DIRECT queue pop
 (netchesszx_asm_direct_pop), the overlay read (spectrum_overlay_exec_cached,
@@ -31,15 +32,25 @@ from __future__ import annotations
 
 import random
 import re
-import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT, required_tool
+from c2asm_calls import (
+    COVER_SIZE,
+    RECORD_DONE,
+    SCAN_LOW,
+    SCRAMBLE_SCR,
+    check_covered,
+    code_only,
+    helpers,
+    instrument,
+    measure_ticks,
+    run_records,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS
+from c2asm_vectors import Vector, compile_functions
+from asm_harness import ROOT
 
 SOURCE = "src/spectrum/transport/net.c"
 ASM_NAMES = ("net_rx_is_mqtt", "spectrum_net_read_payload")
@@ -138,17 +149,7 @@ case_loop:
     ld (rec_argc),a
     ld (end_sp),sp
     ld sp,0xff00
-    ld hl,STACK_LOW
-scan:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp 0xf0
-    jr nz,scan
-scanned:
-    ld (low),hl
+{SCAN_LOW}
     ld hl,payload_buf
     ld de,rec_payload
     ld bc,{PAYLOAD}
@@ -171,18 +172,7 @@ scanned:
     ld de,(result_ptr)
     ld bc,{RECORD}
     ldir
-    ld (result_ptr),de
-    ld hl,case_left
-    dec (hl)
-    jp nz,case_loop
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-fail:
-    ld (test_result),a
-    jp test_done
-
+{RECORD_DONE}
 ; A = id. Records the stub SP, logs id, context 0-2 and payload[0]; returns
 ; HL = the three argument bytes of the entry.
 stub_log:
@@ -251,15 +241,14 @@ pop_kept:
     ld a,(seed_pop)
     jr stub_ret_l
 
-; Callee: logs and pops its two argument bytes.
+; Fastcall: logs its two argument bytes.
 _spectrum_overlay_exec_cached:
     ld (stub_sp),sp
+    ld (exec_pair),hl
     ld a,'X'
     call stub_log
     ex de,hl
-    ld hl,(stub_sp)
-    inc hl
-    inc hl
+    ld hl,exec_pair
     ldi
     ldi
     ld a,(seed_exec_wf)
@@ -268,11 +257,9 @@ _spectrum_overlay_exec_cached:
     ld a,(seed_exec_w)
     ld (payload_buf),a
 exec_kept:
-    pop hl
-    pop de
-    push hl
     ld a,(seed_exec)
     jr stub_ret_l
+exec_pair: defw 0
 
 ; Call n (from 1) reports an error when bit n-1 of seed_err is set.
 _spectrum_uart_error:
@@ -308,15 +295,7 @@ stub_ret_l:
     ld a,(scr)
     ld h,a
 stub_scramble:
-    ld a,(scr)
-    ld b,a
-    ld c,a
-    ld d,a
-    ld e,a
-    add a,0x4b
-    ld (scr),a
-    ret
-
+{SCRAMBLE_SCR}
 seed:
 seed_transport: defb 0
 seed_cap: defb 0
@@ -376,24 +355,13 @@ result_data: defs {BATCH * RECORD}
 """
 
 
-def clean(body: str) -> str:
-    return (
-        "\n".join(
-            line
-            for line in body.split("\n\tSECTION ", 1)[0].splitlines()
-            if not line.lstrip().upper().startswith(("EXTERN ", "GLOBAL ", "PUBLIC "))
-        )
-        + "\n"
-    )
-
-
 def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     tmp.mkdir()
     names = ASM_NAMES if native else C_NAMES
     body = compile_functions(SOURCE, names, (*defines, f"-DNET_RX_ASM={native}"), tmp)
     assert ("net_rx_overlay:" in body) == bool(native), "wrong variant"
     # DEFB keeps instrument() from marking the end label.
-    return clean(body) + "net_rx_end:\n    defb 0\n"
+    return code_only(body) + "net_rx_end:\n    defb 0\n"
 
 
 def build(tmp: Path, name: str, bodies: str) -> Vector:
@@ -453,35 +421,15 @@ def cases() -> list[bytes]:
 def run_batches(vector: Vector, inputs: list[bytes], want=None, strict: bool = True):
     """Every record and the OR of the cover buffer. Against want (the C
     records), a mismatch raises (strict) or returns None at once."""
-    records, cover = [], bytearray(COVER_SIZE)
-    for start in range(0, len(inputs), BATCH):
-        batch = inputs[start : start + BATCH]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("case_data", b"".join(batch))
-
-        try:
-            ram = vector.run(seed, counter=80_000_000)
-        except AssertionError:
-            if strict:
-                raise
-            return None  # runaway or failed harness check: the mutant differs
-        data = ram.data("result_data", len(batch) * RECORD)
-        got = [data[i * RECORD : (i + 1) * RECORD] for i in range(len(batch))]
-        if want is not None:
-            for record, expected, case_bytes in zip(got, want[start:], batch):
-                problem = check(record, expected, case_bytes, vector)
-                if problem is not None:
-                    if strict:
-                        raise AssertionError(
-                            (problem, case_bytes.hex(), record.hex(), expected.hex())
-                        )
-                    return None
-        records += got
-        for i, value in enumerate(ram.data("cover", COVER_SIZE)):
-            cover[i] |= value
-    return records, cover
+    return run_records(
+        vector,
+        inputs,
+        BATCH,
+        RECORD,
+        lambda a, c, case: check(a, c, case, vector),
+        want,
+        strict,
+    )
 
 
 def word(record: bytes, at: int) -> int:
@@ -522,8 +470,9 @@ def check(asm: bytes, c: bytes, case_bytes: bytes, vector: Vector) -> str | None
     return None
 
 
-# (pattern, replacement[, the only target that assembles it]) on the ASM text;
-# each must match once and fail.
+QUEUED = ("Classic", "Next")
+# (pattern, replacement[, the targets that assemble it]) on the ASM text; each
+# must match once and fail.
 MUTANTS = (
     (r"(_spectrum_net_read_payload:\s+)xor\s+a", r"\1ld a,0x41"),
     (r"ld\s+\(_net_payload_flags\),a", "nop"),
@@ -540,14 +489,14 @@ MUTANTS = (
     (r"(0x[0-9a-fA-F]+\s*\+\s*)2\),a", r"\g<1>1),a"),
     (r"(push\s+bc\s+)push\s+de(\s+IF)", r"\1push hl\2"),
     (r"call\s+nz,_direct_rx_resync", "call z,_direct_rx_resync", "Next"),
-    (r"(ld\s+a,\(_direct_rx_count\)\s+or\s+a\s+jr\s+)z", r"\1nz"),
-    (r"ld\s+a,\(_direct_intruder_link\)", "ld a,(_direct_rx_count)"),
-    (r"inc\s+a(\s+jr\s+z,net_rx_pop)", r"dec a\1"),
-    (r"(inc\s+a\s+jr\s+)z(,net_rx_pop)", r"\1nz\2"),
-    (r"(ld\s+a,h\s+or\s+l\s+jr\s+)z(,net_rx_overlay)", r"\1nz\2"),
-    (r"jr\s+net_rx_done", "nop"),
-    (r"ld\s+hl,0x0305", "ld hl,0x0405"),
-    (r"ld\s+hl,0x0305", "ld hl,0x0302"),
+    (r"(ld\s+a,\(_direct_rx_count\)\s+or\s+a\s+jr\s+)z", r"\1nz", *QUEUED),
+    (r"ld\s+a,\(_direct_intruder_link\)", "ld a,(_direct_rx_count)", *QUEUED),
+    (r"inc\s+a(\s+jr\s+z,net_rx_pop)", r"dec a\1", *QUEUED),
+    (r"(inc\s+a\s+jr\s+)z(,net_rx_pop)", r"\1nz\2", *QUEUED),
+    (r"(ld\s+a,h\s+or\s+l\s+jr\s+)z(,net_rx_overlay)", r"\1nz\2", *QUEUED),
+    (r"jr\s+net_rx_done", "nop", *QUEUED),
+    (r"ld\s+hl,\s*0x0[03]05", "ld hl,0x0405"),
+    (r"ld\s+hl,\s*0x0([03])05", r"ld hl,0x0\g<1>02"),
     (r"(pop\s+hl\s+or\s+a\s+jr\s+)nz(,net_rx_lost)", r"\1z\2", "Next"),
     (r"(call\s+_spectrum_uart_error\s+ld\s+a,)l(\s+pop\s+hl)", r"\1h\2", "Next"),
     (
@@ -565,19 +514,6 @@ MUTANTS = (
     (r"(or\s+c\s+jr\s+)z(,net_rx_timeout)", r"\1nz\2", "Next"),
     (r"xor\s+a(\s+ld\s+\(de\),a\s+jr\s+net_rx_timeout)", r"ld a,0x41\1", "Next"),
 )
-
-
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
 
 
 def size(vector: Vector, first: str) -> int:
@@ -617,9 +553,6 @@ _netchesszx_asm_direct_pop:
 _spectrum_overlay_exec_cached:
     ld hl,hits + 2
     inc (hl)
-    pop hl
-    pop de
-    push hl
     ld l,0
     ret
 _spectrum_uart_error:
@@ -648,38 +581,9 @@ def ticks(vector: Vector, transport: int, count: int) -> tuple[int, bytes]:
     image = bytearray(vector.original)
     image[vector.address("_netchesszx_transport") - 0x8000] = transport
     image[vector.address("_direct_rx_count") - 0x8000] = count
-    binary = vector.binary.with_name(vector.binary.stem + "_t.bin")
-    binary.write_bytes(image)
-    ram = binary.with_suffix(".ram")
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address('test_start'):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "100000",
-            "-output",
-            str(ram),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
+    t_states, memory = measure_ticks(vector, image, "test_start", 100_000)
     at = vector.address("hits")
-    return int(match.group(1)), ram.read_bytes()[at : at + 3]
+    return t_states, memory[at : at + 3]
 
 
 # --- Target ----------------------------------------------------------------------
@@ -700,7 +604,7 @@ def run_target(
         bytes(fields(r)["log"][ENTRY * i] for i in range(fields(r)["ncalls"]))
         for r in want
     )
-    ids = b"MPXER" if label == "Next" else b"MPX"
+    ids = {"Next": b"MPXER", "SpectraNext": b"MX"}.get(label, b"MPX")
     for tag in ids:
         assert logs.count(bytes((tag,))) > 100, (label, chr(tag))
     assert not set(logs) - set(ids), (label, set(logs))
@@ -716,15 +620,8 @@ def run_target(
     _, hit_reference = run_batches(
         build(tmp, f"c_cover_{label}", reference_cover), inputs
     )
-    named = marker_names(native_cover, native_live)
-    missed = [named[i] for i in native_live if not seen(hit_native, i)]
-    assert not missed, (label, "ASM branches missed", missed)
-    missed_c = [i for i in reference_live if not seen(hit_reference, i)]
-    assert not missed_c, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_c),
-    )
+    check_covered(label, "ASM", hit_native, native_cover, native_live)
+    check_covered(label, "C", hit_reference, reference_cover, reference_live)
 
     caught = 0
     for n, (pattern, repl, *only) in enumerate(MUTANTS):
@@ -732,7 +629,7 @@ def run_target(
             "mutant pattern not unique",
             pattern,
         )
-        if only and only[0] != label:
+        if only and label not in only:
             continue
         mutated = re.sub(pattern, repl, native, count=1)
         # An assembly error raises here: it aborts, it is never "caught".
@@ -750,6 +647,8 @@ def run_target(
     )
     timing = []
     for path, transport, count, expected in PATHS:
+        if count and label not in QUEUED:
+            continue
         (t_asm, r_asm), (t_c, r_c) = (
             ticks(v, transport, count) for v in (timer_asm, timer_c)
         )
@@ -759,7 +658,7 @@ def run_target(
     return (
         f"[OK] {label} net receive dispatch: ASM = C on {len(inputs)} cases "
         f"({len(outcomes)} return/call outcomes), stack no deeper, "
-        f"{len(named)} named ASM branches and {len(reference_live)} C markers "
+        f"{len(native_live)} named ASM branches and {len(reference_live)} C markers "
         f"reached, {caught} mutants caught; ASM {size(asm_vector, ASM_NAMES[0])} B "
         f"(net_rx_is_mqtt + spectrum_net_read_payload), C {size(c_vector, C_NAMES[0])} B "
         f"(spectrum_net_read_payload + direct_read_payload); ASM/C " + ", ".join(timing)

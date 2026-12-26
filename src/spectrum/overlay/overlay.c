@@ -12,8 +12,263 @@
 #define SPECTRUM_OVL_GUI_LOG_APPLY_MOVE_PRIVATE 7u
 #endif
 
+/* OVERLAY_CALLS_ASM: the wrappers below as hand-written Z80, with the C under
+   #else as their reference (tests/tools/test_c2asm_overlay_calls_res.py). Each
+   stores its arguments in the context, where the stack order is the context
+   order, and leaves the overlay in L and its entry in H. The inline ASM
+   hardcodes these literals (C macros carry a u suffix). */
+#ifndef OVERLAY_CALLS_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define OVERLAY_CALLS_ASM 1
+#else
+#define OVERLAY_CALLS_ASM 0
+#endif
+#endif
+
+#if OVERLAY_CALLS_ASM
+#ifdef NETCHESSZX_SPECTRANEXT
+#define OVERLAY_CALLS_SPXN 1
+#else
+#define OVERLAY_CALLS_SPXN 0
+#endif
+typedef char overlay_calls_asm_contract[
+    SPECTRUM_OVL_CTX_PTR_LO == 0 && SPECTRUM_OVL_CTX_GUI_MSG_ID == 0 &&
+    SPECTRUM_OVL_CTX_GUI_MSG_KIND == 1 &&
+    SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO == 0 &&
+    SPECTRUM_OVL_CTX_GUI_MOVE_TEXT_LO == 2 &&
+    SPECTRUM_OVL_CTX_GUI_CHAT_WHO == 0 &&
+    SPECTRUM_OVL_CTX_GUI_CHAT_TEXT_LO == 1 &&
+    SPECTRUM_OVL_CTX_GUI_RENDER == 4 && SPECTRUM_OVL_CTX_INPUT_KEY == 0 &&
+    SPECTRUM_OVL_CTX_STATUS_PHASE == 0 && SPECTRUM_OVL_CTX_STATUS_REVIEW == 0 &&
+    SPECTRUM_OVL_GUI_LOG == 2 && SPECTRUM_OVL_GUI_LOG_ADD_MOVE == 0 &&
+    SPECTRUM_OVL_GUI_LOG_ADD_CHAT == 1 && SPECTRUM_OVL_GUI_LOG_NOTIFY_MSG == 2 &&
+    SPECTRUM_OVL_GUI_LOG_REMOVE_LAST_MOVE == 3 &&
+    SPECTRUM_OVL_GUI_LOG_ANIMATE_PRIVATE == 4 &&
+    SPECTRUM_OVL_GUI_LOG_MORPH_PRIVATE == 5 &&
+    SPECTRUM_OVL_GUI_LOG_RESTORE_PANELS_PRIVATE == 6 &&
+    SPECTRUM_OVL_STATUS == 7 && SPECTRUM_OVL_STATUS_PHASE == 0 &&
+    SPECTRUM_OVL_STATUS_MOVES_HEADER == 1 && SPECTRUM_OVL_STATUS_HELP == 3 &&
+    SPECTRUM_OVL_STATUS_HELP_STEP == 4 &&
+    SPECTRUM_OVL_INPUT_EDIT == 9 && SPECTRUM_OVL_INPUT_EDIT_RENDER == 0 &&
+    SPECTRUM_OVL_INPUT_EDIT_BEGIN_EMPTY == 1 &&
+    SPECTRUM_OVL_INPUT_EDIT_STOP_CLEAR == 2 &&
+    SPECTRUM_OVL_INPUT_EDIT_KEY == 3 &&
+    SPECTRUM_OVL_INPUT_EDIT_HISTORY_ADD == 4 &&
+    SPECTRUM_OVL_CONTROL == 14 && SPECTRUM_OVL_CONTROL_CLASSIFY == 0 &&
+    SPECTRUM_OVL_MQTT_CONNECT == 3 && SPECTRUM_OVL_MQTT_CONNECT_CLASSIFY == 4 &&
+    SPECTRUM_OVL_MQTT_CONNECT_HOST_FLAGS == 5 && SPECTRUM_OVL_DIRECT == 5 &&
+    SPECTRUM_OVL_DIRECT_HANDSHAKE == (OVERLAY_CALLS_SPXN ? 3 : 5) &&
+    SPECTRUM_GUI_TURN_MARKER_CLEAR == 5 ? 1 : -1];
+
+static void overlay_calls_asm(void) __naked
+{
+#asm
+    PUBLIC _netchesszx_session_classify_game_payload
+    PUBLIC _netchesszx_session_direct_apply_start_side
+    PUBLIC _netchesszx_session_direct_apply_hello
+    PUBLIC _spectrum_gui_animate_board_pieces
+    PUBLIC _spectrum_gui_morph_board_pieces
+    PUBLIC _spectrum_gui_restore_side_panels
+    PUBLIC _spectrum_gui_moves_header
+    PUBLIC _spectrum_gui_status_phase
+    PUBLIC _spectrum_render_help
+    PUBLIC _spectrum_gui_add_move
+    PUBLIC _spectrum_gui_prepare_move_row
+    PUBLIC _spectrum_gui_mark_last_move
+    PUBLIC _spectrum_gui_add_chat
+    PUBLIC _spectrum_gui_remove_last_move
+    PUBLIC _spectrum_gui_notify_msg
+    PUBLIC _netchesszx_input_edit_render_overlay
+    PUBLIC _netchesszx_input_edit_stop_clear_overlay
+    PUBLIC _netchesszx_input_edit_begin_overlay
+    PUBLIC _netchesszx_input_edit_history_add_overlay
+    PUBLIC _netchesszx_input_edit_key_overlay
+    PUBLIC overlay_ctx_args2
+    EXTERN _spectrum_overlay_context
+    EXTERN _spectrum_overlay_exec_cached
+    EXTERN _spectrum_gui_set_turn_label
+    EXTERN _spectrum_gui_side_panels_visible
+; DEFB 0x11 is LD DE,nn and 0x01 LD BC,nn: each swallows the two-byte load of
+; the next entry.
+; Copies the caller two stacked words to the context.
+overlay_ctx_args2:
+    ld hl,4
+    add hl,sp
+    ld de,_spectrum_overlay_context
+    ld bc,4
+    ldir
+    ret
+
+ovc_exec:
+    jp _spectrum_overlay_exec_cached
+
+IF OVERLAY_CALLS_SPXN
+    PUBLIC _netchesszx_session_format_busy
+_netchesszx_session_format_busy:
+    ld de,0x010e
+    jr ovc_pointer
+ENDIF
+_netchesszx_session_classify_game_payload:
+    ld de,0x000e
+ovc_pointer:
+    ld (_spectrum_overlay_context),hl
+    ex de,hl
+    jr ovc_exec
+
+_netchesszx_session_direct_apply_start_side:
+    ld a,1
+    defb 0x01
+_netchesszx_session_direct_apply_hello:
+    ld a,0
+    ld (_spectrum_overlay_context+2),a
+IF OVERLAY_CALLS_SPXN
+    ld de,0x0305
+ELSE
+    ld de,0x0505
+ENDIF
+    jr ovc_pointer
+
+_spectrum_render_help:
+    call overlay_ctx_args2
+    ld hl,0x0307
+    jr ovc_exec
+
+_spectrum_gui_restore_side_panels:
+    ld h,6
+    call ovc_gui_log
+_spectrum_gui_moves_header:
+    ld hl,0x0100
+    defb 0x11
+_spectrum_gui_status_phase:
+    ld h,0
+; L = context byte 0, H = the STATUS entry.
+ovc_status:
+    ld a,l
+    ld (_spectrum_overlay_context),a
+    ld l,7
+    jr ovc_exec
+
+IF OVERLAY_CALLS_SPXN
+    PUBLIC _spectrum_gui_apply_move
+_spectrum_gui_apply_move:
+    ld de,0x0702
+    jr ovc_pointer
+ENDIF
+
+_netchesszx_input_edit_history_add_overlay:
+    ld (_spectrum_overlay_context),hl
+    ld h,4
+    defb 0x11
+_netchesszx_input_edit_stop_clear_overlay:
+    ld h,2
+    defb 0x11
+_netchesszx_input_edit_render_overlay:
+    ld h,0
+ovc_input_edit:
+    ld l,9
+    jr ovc_exec
+_netchesszx_input_edit_begin_overlay:
+    ld h,1
+    defb 0x11
+_netchesszx_input_edit_key_overlay:
+    ld h,3
+    ld a,l
+    ld (_spectrum_overlay_context),a
+    jr ovc_input_edit
+
+; spectrum_gui_notify_msg. shortcut: a GUI_LOG load failure drops this notice
+; (C3 already retried the read; remote prompts expire at 60 s). Upgrade to
+; spectrum_gui_notify(spectrum_app_overlay_load_error, 1u) (~12 B resident) if
+; such a failure is ever observed.
+_spectrum_gui_notify_msg:
+    ld (_spectrum_overlay_context),hl
+    ld h,2
+    defb 0x11
+_spectrum_gui_animate_board_pieces:
+    ld h,4
+    defb 0x11
+_spectrum_gui_morph_board_pieces:
+    ld h,5
+ovc_gui_log:
+    ld l,2
+    jr ovc_exec
+
+_spectrum_gui_add_move:
+    ld l,5                              ; SPECTRUM_GUI_TURN_MARKER_CLEAR
+    call _spectrum_gui_set_turn_label
+    call overlay_ctx_args2              ; ply, move
+    ld hl,0
+    jr ovc_log_render
+_spectrum_gui_add_chat:
+    call overlay_ctx_args2              ; who, text; context 3 is not read
+    ld hl,0x0100
+    jr ovc_log_render
+_spectrum_gui_remove_last_move:
+    ld (_spectrum_overlay_context),hl
+    ld hl,0x0300
+    jr ovc_log_render
+_spectrum_gui_prepare_move_row:
+    ld hl,0x0080
+    jr ovc_log_render
+_spectrum_gui_mark_last_move:
+    ld a,l
+    ld (_spectrum_overlay_context),a
+    ld hl,0x0040
+; H = the GUI_LOG entry, L = the flags over "side panels visible".
+ovc_log_render:
+    push hl
+    call _spectrum_gui_side_panels_visible
+    ld a,l
+    pop hl
+    or l
+    ld (_spectrum_overlay_context+4),a
+    jr ovc_gui_log
+#endasm
+}
+
+#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT)
+static void overlay_calls_paged_asm(void) __naked
+{
+#asm
+    PUBLIC _netchesszx_session_mqtt_classify
+    PUBLIC _netchesszx_session_mqtt_host_flags
+    PUBLIC _spectrum_render_help_step
+_netchesszx_session_mqtt_classify:
+    call overlay_ctx_args2              ; payload, retained, is_host
+    ld hl,0x0403
+    jp _spectrum_overlay_exec_cached
+
+_netchesszx_session_mqtt_host_flags:
+    call overlay_ctx_args2              ; payload, game_active, retained
+    ld hl,0x0503
+    call _spectrum_overlay_exec_cached
+    ld e,l
+    ld hl,6
+    add hl,sp
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a                              ; bad_color
+    ld a,(_spectrum_overlay_context+4)
+    ld (hl),a
+    ld l,e
+    ret
+
+; L = key, H = help state. Returns the result in L and the new state in H.
+_spectrum_render_help_step:
+    ld a,h
+    ld (_spectrum_overlay_context+4),a
+    ld h,4
+    call ovc_status
+    ld a,(_spectrum_overlay_context+4)
+    ld h,a
+    ret
+#endasm
+}
+#endif
+#else
 netchesszx_session_event_t netchesszx_session_classify_game_payload(
-    const char *payload)
+    const char *payload) NETCHESSZX_FASTCALL
 {
     uint16_t payload_addr = (uint16_t)payload;
 
@@ -24,7 +279,8 @@ netchesszx_session_event_t netchesszx_session_classify_game_payload(
                                      SPECTRUM_OVL_CONTROL_CLASSIFY);
 }
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
 netchesszx_session_event_t netchesszx_session_mqtt_classify(const char *payload,
                                                             uint8_t retained,
                                                             uint8_t is_host)
@@ -58,7 +314,7 @@ uint8_t netchesszx_session_mqtt_host_flags(const char *payload,
 
 #ifdef NETCHESSZX_SPECTRANEXT
 #define SPECTRUM_OVL_CONTROL_FORMAT_BUSY_PRIVATE 1u
-uint8_t netchesszx_session_format_busy(const char *ply)
+uint8_t netchesszx_session_format_busy(const char *ply) NETCHESSZX_FASTCALL
 {
     uint16_t ply_addr = (uint16_t)ply;
 
@@ -69,14 +325,26 @@ uint8_t netchesszx_session_format_busy(const char *ply)
 }
 #endif
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
-uint8_t netchesszx_session_direct_handshake(const char *payload, uint8_t kind)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+static uint8_t direct_handshake(const char *payload, uint8_t kind)
 {
     SPECTRUM_OVL_CTX_SET16(SPECTRUM_OVL_CTX_PTR_LO,
                            SPECTRUM_OVL_CTX_PTR_HI, (uint16_t)payload);
     spectrum_overlay_context[2] = kind;
     return spectrum_overlay_exec_cached(SPECTRUM_OVL_DIRECT,
                                         SPECTRUM_OVL_DIRECT_HANDSHAKE);
+}
+
+uint8_t netchesszx_session_direct_apply_start_side(const char *payload)
+    NETCHESSZX_FASTCALL
+{
+    return direct_handshake(payload, 1u);
+}
+
+uint8_t netchesszx_session_direct_apply_hello(const char *payload)
+    NETCHESSZX_FASTCALL
+{
+    return direct_handshake(payload, 0u);
 }
 #endif
 
@@ -127,7 +395,8 @@ uint8_t spectrum_gui_status_phase(uint8_t phase) __z88dk_fastcall
                                         SPECTRUM_OVL_STATUS_PHASE);
 }
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && defined(NETCHESSZX_NEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
 uint16_t spectrum_render_help_step(uint16_t key_state) __z88dk_fastcall
 {
     uint8_t kept;
@@ -200,7 +469,7 @@ void spectrum_gui_add_chat(char who, const char *text)
     gui_log_exec_rendered(SPECTRUM_OVL_GUI_LOG_ADD_CHAT);
 }
 
-void spectrum_gui_remove_last_move(uint16_t ply)
+void spectrum_gui_remove_last_move(uint16_t ply) NETCHESSZX_FASTCALL
 {
     SPECTRUM_OVL_CTX_SET16(SPECTRUM_OVL_CTX_GUI_MOVE_PLY_LO,
                            SPECTRUM_OVL_CTX_GUI_MOVE_PLY_HI, ply);
@@ -256,3 +525,4 @@ void netchesszx_input_edit_key_overlay(uint8_t key) __z88dk_fastcall
     spectrum_overlay_context[SPECTRUM_OVL_CTX_INPUT_KEY] = key;
     input_edit_exec(SPECTRUM_OVL_INPUT_EDIT_KEY);
 }
+#endif

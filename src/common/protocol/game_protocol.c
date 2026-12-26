@@ -138,8 +138,7 @@ void netchess_proto_copy_rest(const char *p, char *out, uint8_t cap)
 #endif
 
 #ifndef PROTO_PARSE_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define PROTO_PARSE_ASM 1
 #else
 #define PROTO_PARSE_ASM 0

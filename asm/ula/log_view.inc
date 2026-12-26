@@ -10,24 +10,13 @@ render_log_at:
     ld (move_ptr), hl
     or a
     sbc hl, de
-    ld d, b
+    ld a, b
     ld b, 0
-render_log_at_row_loop:
-    ld a, l
-    cp c
-    jr c, render_log_at_row_ready
-    sub c
-    ld l, a
-    inc b
-    jr render_log_at_row_loop
-render_log_at_row_ready:
-    ld a, d
-render_log_at_y_loop:
-    inc b
-    dec b
-    jr z, render_log_at_y_ready
+render_log_at_row_loop:         ; carry stays clear until HL runs out
+    sbc hl, bc
+    jr c, render_log_at_y_ready
     add a, NETCHESSZX_INFO_TIGHT_LINE_STEP
-    djnz render_log_at_y_loop
+    jr render_log_at_row_loop
 render_log_at_y_ready:
     ld (tmp_scan), a
     dec a
@@ -153,11 +142,9 @@ b5s_loop:
     djnz b5s_loop
     ret
 
+; The two draws rewrite every pixel and attribute byte of the row.
 _spectrum_render_input:
-    ld (notice_ptr), hl
-    ld a, NETCHESSZX_INPUT_ROW
-    ld c, ATTR_TEXT
-    call clear_text_row
+    push hl
     ld a, ATTR_TEXT
     ld (current_attr), a
     ld b, NETCHESSZX_INPUT_ROW
@@ -168,7 +155,7 @@ _spectrum_render_input:
     ld b, NETCHESSZX_INPUT_ROW
     ld c, 2
     ld d, 31                  ; bytes: 62 half-width glyphs, bounded to 0x57ff
-    ld hl, (notice_ptr)
+    pop hl
     jp draw_text64_line_attr_fast
 
 _spectrum_render_input_cell:

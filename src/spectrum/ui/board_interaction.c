@@ -1,7 +1,7 @@
 #include "spectrum/ui/interaction.h"
 #include "spectrum/app/ux_ports.h"
 #include "spectrum/ui/board_view.h"
-#include "spectrum/ui/cell_cursor.h"
+#include "common/space/space.h"
 
 /* Capture the ID once: z88dk -SO3 miscompiles repeated global byte casts.
    This also keeps the Shatranj coordinate conversion in one small adapter. */
@@ -12,18 +12,19 @@ static void redraw_cell(space_cell_t cell) NETCHESSZX_FASTCALL
 /* Arguments below are side-effect-free IDs. */
 #define MARK(cell, selected) spectrum_gui_mark_cursor((uint8_t)(cell), (uint8_t)((cell) >> 8), (selected))
 
+/* Row in the low byte, column in the high one. */
+static space_cell_t cell_cursor;
 static space_cell_t selected_position;
 
 void cursor_home(uint16_t square) NETCHESSZX_FASTCALL
 {
-    spectrum_cell_cursor_home(square);
+    cell_cursor = square;
     selected_position = SPACE_CELL_NONE;
 }
 
 void cursor_refresh(void)
 {
-    space_cell_t cell = spectrum_cell_cursor_current();
-    redraw_cell(cell);
+    redraw_cell(cell_cursor);
 }
 
 void cursor_request_hints(void)
@@ -34,8 +35,7 @@ void cursor_request_hints(void)
 }
 
 #ifndef BOARD_CURSOR_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define BOARD_CURSOR_ASM 1
 #else
 #define BOARD_CURSOR_ASM 0
@@ -58,8 +58,8 @@ void cursor_hide(void) __naked
     PUBLIC _cursor_show
     PUBLIC _cursor_move
     PUBLIC _spectrum_ux_board_activate
-    call _spectrum_cell_cursor_current
-    push hl                             ; the cursor cell
+    ld hl,(_cell_cursor)
+    push hl
     call _movement_hints_clear
     call _spectrum_gui_clear_cursor_coords
     ld hl,(_selected_position)
@@ -84,7 +84,7 @@ bcur_none:                              ; nothing selected (0xffff)
     ld (_selected_position),hl
     ret
 
-_cursor_move:                           ; L = key
+_cursor_move:                           ; L = key, 0x81..0x84
     push hl
     call _spectrum_ux_can_navigate
     ld a,l
@@ -92,15 +92,33 @@ _cursor_move:                           ; L = key
     pop hl
     ret z
     push hl
-    call _spectrum_cell_cursor_current
-    ex (sp),hl                          ; HL = key, the old cell stacked
-    call _spectrum_cell_cursor_move
-    pop de                              ; DE = old, HL = next
-    or a
-    sbc hl,de
-    ret z
-    add hl,de
-    push hl
+    call _spectrum_gui_is_board_flipped
+    pop de
+    ld a,e
+    sub 0x81                            ; 0 up, 1 down, 2 left, 3 right
+    inc l
+    dec l
+    jr z,bcur_direction
+    xor 1
+bcur_direction:
+    ld de,(_cell_cursor)                ; DE = old
+    ld hl,_cell_cursor
+    rra                                 ; carry = forward, kept up to the jr c
+    bit 0,a
+    jr z,bcur_axis
+    inc hl                              ; the column
+bcur_axis:
+    ld a,(hl)
+    inc a
+    jr c,bcur_step
+    dec a
+    dec a
+bcur_step:
+    bit 3,a                             ; 8 or 0xff: off the board
+    ret nz
+    ld (hl),a
+    ld hl,(_cell_cursor)
+    push hl                             ; next
     ex de,hl
     call bcur_redraw_square             ; cursor_redraw_square(old)
     call _cursor_request_hints
@@ -119,8 +137,7 @@ _cursor_show:
     ld a,l
     or a
     ret z
-    call _spectrum_cell_cursor_current
-    ex de,hl                            ; DE = cell
+    ld de,(_cell_cursor)
     ld hl,(_selected_position)
     or a
     sbc hl,de
@@ -159,8 +176,7 @@ bcur_mark:                              ; mark_cursor(E, D, A); the callee pops 
     ret
 
 _spectrum_ux_board_activate:
-    call _spectrum_cell_cursor_current
-    ex de,hl                            ; DE = cell
+    ld de,(_cell_cursor)
     ld hl,(_selected_position)
     ld a,h
     and l
@@ -246,7 +262,7 @@ static void cursor_redraw_square(space_cell_t cell) NETCHESSZX_FASTCALL
 
 void cursor_hide(void)
 {
-    space_cell_t cell = spectrum_cell_cursor_current();
+    space_cell_t cell = cell_cursor;
     movement_hints_clear();
     spectrum_gui_clear_cursor_coords();
     if (selected_position != SPACE_CELL_NONE) {
@@ -266,7 +282,7 @@ void cursor_show(void)
     if (!spectrum_ux_can_navigate()) {
         return;
     }
-    cell = spectrum_cell_cursor_current();
+    cell = cell_cursor;
     if (selected_position == cell) {
         MARK(cell, 1u);
         return;
@@ -279,25 +295,37 @@ void cursor_show(void)
 
 void cursor_move(uint8_t key) NETCHESSZX_FASTCALL
 {
-    space_cell_t old;
+    space_cell_t old = cell_cursor;
     space_cell_t next;
+    uint8_t direction;
+    uint8_t coord;
     if (!spectrum_ux_can_navigate()) {
         return;
     }
-    old = spectrum_cell_cursor_current();
-    next = spectrum_cell_cursor_move(key);
-    if (old != next) {
-        cursor_redraw_square(old);
-        cursor_request_hints();
-        if (spectrum_ux_move_pending() == 0u) {
-            MARK(next, (uint8_t)(selected_position == next));
-        }
+    /* 0 up, 1 down, 2 left, 3 right, as seen on the screen. */
+    direction = (uint8_t)(key - 0x81u);
+    if (spectrum_gui_is_board_flipped()) {
+        direction ^= 1u;
+    }
+    coord = (direction & 2u) ? (uint8_t)(old >> 8) : (uint8_t)old;
+    coord = (direction & 1u) ? (uint8_t)(coord + 1u) : (uint8_t)(coord - 1u);
+    if (coord > 7u) {
+        return;
+    }
+    next = (direction & 2u) ?
+        (space_cell_t)((old & 0x00ffu) | ((uint16_t)coord << 8)) :
+        (space_cell_t)((old & 0xff00u) | coord);
+    cell_cursor = next;
+    cursor_redraw_square(old);
+    cursor_request_hints();
+    if (spectrum_ux_move_pending() == 0u) {
+        MARK(next, (uint8_t)(selected_position == next));
     }
 }
 
 uint8_t spectrum_ux_board_activate(void)
 {
-    space_cell_t cell = spectrum_cell_cursor_current();
+    space_cell_t cell = cell_cursor;
     uint8_t move_rc;
     if (selected_position == SPACE_CELL_NONE) {
         if (!spectrum_ux_selectable(cell)) {
@@ -348,7 +376,7 @@ send_move:
 #ifdef NETCHESSZX_HOST_TEST
 uint16_t spectrum_ux_cursor_position(void)
 {
-    space_cell_t cell = spectrum_cell_cursor_current();
+    space_cell_t cell = cell_cursor;
     return (uint16_t)((uint8_t)cell * 8u + (cell >> 8));
 }
 

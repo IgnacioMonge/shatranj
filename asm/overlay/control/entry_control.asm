@@ -1,8 +1,10 @@
 SECTION code_user
 INCLUDE "asm/app/overlay_layout.inc"
 EXTERN _control_classify_ovl
+EXTERN _netchesszx_transport
 PUBLIC _control_format_busy_ovl_entry
 PUBLIC _control_recovery_resume_ovl_entry
+PUBLIC _control_link_is_mqtt
 IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _control_format_busy_ovl
 ENDIF
@@ -68,6 +70,12 @@ ELSE
     ld l, 1
     ret
 ENDIF
+; Z when the link is MQTT; only A and F change. C units may not read session
+; storage, not even in #asm (tools/check_session_boundaries.py).
+_control_link_is_mqtt:
+    ld a, (_netchesszx_transport)
+    dec a
+    ret
 ; Game recovery probe/stage (asm/overlay/recovery/rcv_resume.asm). Cold,
 ; once per connection: CONTROL has the room RECOVERY's checkpoint path lacks.
 ; Without the journal hook (tools/build_overlays.py) nothing is ever offered.

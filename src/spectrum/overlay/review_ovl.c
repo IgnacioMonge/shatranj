@@ -11,18 +11,31 @@ typedef char study_header_fits[
     offsetof(spectrum_study_t, input) + sizeof(((spectrum_study_t *)0)->input)
     ? 1 : -1];
 
+/* review_step_ovl below runs in ASM wherever the study kernels do; a test
+   may predefine 0 for its C. */
+#ifndef REVIEW_STEP_ASM
+#define REVIEW_STEP_ASM STUDY_ASM_KERNELS
+#endif
+
+/* The ASM step validates the header inline, at rs_header. */
+#if !REVIEW_STEP_ASM
 static void header_check(void)
 {
     spectrum_study_t *w = SPECTRUM_STUDY_CONTEXT(0);
     uint8_t *header = STUDY_HEADER_BYTES(w);
     uint8_t size = NETCHESSZX_STJ1_HEADER_SIZE;
     uint16_t crc = word(header + 14u);
+    uint8_t version = header[4];
 
     w->error = 2u;
-    if (!memcmp(header, "STJ2\2", 5u)) {
-        size = NETCHESSZX_STJ2_HEADER_SIZE;
-    } else if (memcmp(header, "STJ1\1", 5u)) {
+    /* "STJ1\1" or "STJ2\2": the digit matches the version byte. Five
+       compares are shorter than memcmp(), which nothing else here links. */
+    if (header[0] != 'S' || header[1] != 'T' || header[2] != 'J' ||
+        (uint8_t)(version - 1u) > 1u || header[3] != (uint8_t)('0' + version)) {
         return;
+    }
+    if (version == 2u) {
+        size = NETCHESSZX_STJ2_HEADER_SIZE;
     }
     if (w->io_len < size || (header[5] & 0xfeu) ||
         word(header + 6u) != size || word(header + 12u)) {
@@ -42,11 +55,6 @@ static void header_check(void)
                NETCHESSZX_STJ_INFO_SIZE);
     }
 }
-
-/* review_step_ovl below runs in ASM wherever the study kernels do; a test
-   may predefine 0 for its C. */
-#ifndef REVIEW_STEP_ASM
-#define REVIEW_STEP_ASM STUDY_ASM_KERNELS
 #endif
 
 #if REVIEW_STEP_ASM
@@ -79,8 +87,10 @@ typedef char review_step_asm_contract[
     offsetof(spectrum_study_t, input) == 347 &&
     offsetof(spectrum_study_t, record) == 411 &&
     offsetof(spectrum_study_t, note_low) == RS_NOTE_LOW &&
+    offsetof(spectrum_study_t, source.stj.info) == 138 &&
     STUDY_RECORD_SIZE == 15 && NETCHESSZX_STJ2_HEADER_SIZE == 108 &&
-    NETCHESSZX_STJ1_HEADER_SIZE == 76 &&
+    NETCHESSZX_STJ1_HEADER_SIZE == 76 && NETCHESSZX_STJ_INFO_OFFSET == 76 &&
+    NETCHESSZX_STJ_INFO_SIZE == 32 &&
     STUDY_UI == 1 && STUDY_SOURCE == 2 && STUDY_IO == 3 && STUDY_RESET == 4 &&
     STUDY_LEGAL == 5 && STUDY_APPLY == 6 && STUDY_UNDO == 7 &&
     STUDY_DECODE == 8 && STUDY_SNAPSHOT == 9 && STUDY_RESTORE == 10 &&
@@ -393,14 +403,115 @@ rs_p1:
     ld (_spectrum_study_ws + 210),hl
     dec bc
     ld (_spectrum_study_ws + 190),bc
-    jr rs_decode
+    jp rs_decode
+rs_bad:
+    jp rs_fail2
+; header_check() of the C: the header is io (267). error stays 2, and
+; the step fails 2, until every check passes. The CRC sees error 2, CRC
+; bytes 14..15 cleared and count set, as in the C.
 rs_header:
     cp 76
     jp c,rs_fail1
-    call _header_check
-    ld a,(_spectrum_study_ws + 211)
+    ld c,a
+    ld a,2
+    ld (_spectrum_study_ws + 211),a
+    ld hl,_spectrum_study_ws + 267
+    ld a,(hl)
+    cp 'S'
+    jr nz,rs_bad
+    inc hl
+    ld a,(hl)
+    cp 'T'
+    jr nz,rs_bad
+    inc hl
+    ld a,(hl)
+    cp 'J'
+    jr nz,rs_bad
+    inc hl
+    ld a,(_spectrum_study_ws + 271)
+    ld b,a
+    dec a
     cp 2
-    jp z,rs_fail2
+    jr nc,rs_bad
+    ld a,b
+    add a,'0'
+    cp (hl)
+    jr nz,rs_bad
+; size: 76 for STJ1, 108 for STJ2; io_len must hold it.
+    djnz rs_stj2
+    ld b,76
+    jr rs_size
+rs_stj2:
+    ld b,108
+rs_size:
+    ld a,c
+    cp b
+    jr c,rs_bad
+    ld hl,_spectrum_study_ws + 272
+    ld a,(hl)
+    and 0xfe
+    jr nz,rs_bad
+    inc hl
+    ld a,(hl)
+    cp b
+    jr nz,rs_bad
+    inc hl
+    ld a,(hl)
+    or a
+    jr nz,rs_bad
+    ld hl,(_spectrum_study_ws + 279)
+    ld a,h
+    or l
+    jr nz,rs_bad
+    ld hl,(_spectrum_study_ws + 281)
+    push hl
+    ld h,a
+    ld l,a
+    ld (_spectrum_study_ws + 281),hl
+    ld hl,(_spectrum_study_ws + 275)
+    ld (_spectrum_study_ws + 184),hl
+    ld c,b
+    ld b,a
+    push bc
+    ld hl,_spectrum_study_ws + 267
+    push hl
+    ld hl,0xffff
+    push hl
+    call _netchesszx_crc16_ccitt
+    pop af
+    pop af
+    pop af
+    pop de
+    or a
+    sbc hl,de
+    jr nz,rs_bad
+    ld a,(_spectrum_study_ws + 185)
+    rla
+    jp c,rs_fail2
+; Passed: size (header[6]) as the 32-bit source offset, the expected CRC,
+; error 0 with history or 5 without, the position and the STJ2 INFO.
+    ld a,(_spectrum_study_ws + 273)
+    ld l,a
+    ld h,0
+    ld (_spectrum_study_ws + 176),hl
+    ld l,h
+    ld (_spectrum_study_ws + 178),hl
+    ld hl,(_spectrum_study_ws + 277)
+    ld (_spectrum_study_ws + 190),hl
+    ld a,(_spectrum_study_ws + 272)
+    dec a
+    and 5
+    ld (_spectrum_study_ws + 211),a
+    ld hl,_spectrum_study_ws + 283
+    ld de,_spectrum_study_ws + 67
+    ld bc,60
+    ldir
+    ld a,(_spectrum_study_ws + 273)
+    cp 108
+    jr nz,rs_decode
+    ld de,_spectrum_study_ws + 138
+    ld c,32
+    ldir
 rs_decode:
     ld hl,0x0208
     jp _request_packed

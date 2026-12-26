@@ -24,13 +24,39 @@ from __future__ import annotations
 import random
 import re
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
-from test_c2asm_session_presence_res import APP_DEFINES, SOURCE, helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import (
+    APP_DEFINES,
+    COVER_SIZE,
+    LAY_SENTINELS,
+    LI_ADDR,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_START,
+    PAIR_STATE,
+    PAIR_VERDICT_DEPTH,
+    QUEUE_POP,
+    RUN_TABLES,
+    SCAN_SENTINELS,
+    SCRAMBLE,
+    SOURCE,
+    STACK_LOW,
+    STUB_QUEUE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    helpers,
+    instrument,
+    log_vars,
+    lowram,
+    mutate_xor,
+    names_for,
+    run_cases,
+    step_case,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 NATIVE = ("restore_handle_event", "restore_send_chunks")
 REFERENCE = ("restore_handle_event", "restore_dispatch_reply", "restore_send_chunks")
@@ -39,16 +65,7 @@ RENAME = re.compile(
 )
 
 
-def lowram(name: str) -> int:
-    text = (ROOT / "src/spectrum/lowram_map.h").read_text(encoding="utf-8")
-    return int(
-        re.search(rf"^#define {name} (0x[0-9a-fA-F]+)\s*$", text, re.M).group(1), 16
-    )
-
-
-LI_ADDR = lowram("NETCHESSZX_LOWRAM_LOCAL_INPUT_ADDR")
 LI_SIZE = lowram("NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE")
-STACK_LOW = 0xFE00
 
 # Variables logged at every call: (label, size).
 VARIABLES = (
@@ -189,88 +206,11 @@ VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 def harness(cover: bool) -> str:
     return f"""
 STACK_LOW EQU 0x{STACK_LOW:04x}
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
-    ld hl,log_ref
-    ld (log_ptr),hl
-    ld hl,ref_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_ref_end),hl
-    ld hl,(run_low)
-    ld (ref_low),hl
-    ld hl,log_asm
-    ld (log_ptr),hl
-    ld hl,asm_entries
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(run_low)
-    ld de,(ref_low)
-    or a
-    sbc hl,de
-    jr c,case_deeper
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_START}
+{RUN_TABLES}
+{step_case(CASE_SIZE)}
     jr nz,next_case
-    jr finish
-case_deeper:
-    ld a,3
-    jr case_flag
-case_abi:
-    ld a,2
-    jr case_flag
-case_bad:
-    ld a,1
-case_flag:
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT_DEPTH}
 ; HL = entry table. Seed the image, push the arguments of the case's entry,
 ; lay sentinels under the return address, call, then log the outcome.
 run_case:
@@ -318,71 +258,14 @@ run_entry:
     push af
     inc sp
 run_fill:
-    ld hl,0
-    add hl,sp
-    ld de,STACK_LOW+2
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,STACK_LOW
-fill_loop:
-    ld (hl),0xa5
-    inc hl
-    dec bc
-    ld a,b
-    or c
-    jr nz,fill_loop
-    ld ix,0x1234
-    ld iy,0x5c3a
-    call scramble
+{LAY_SENTINELS}
     ld (pre_sp),sp
 entry_call:
     call 0
     ld a,l
     ld (result),a
-    ld (end_sp),sp
-    ld (end_ix),ix
-    ld (end_iy),iy
-    ld sp,(run_sp)
-    ld de,(pre_sp)
-    dec de
-    dec de
-    ld hl,STACK_LOW
-scan_loop:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp e
-    jr nz,scan_loop
-    ld a,h
-    cp d
-    jr nz,scan_loop
-scanned:
-    ld (run_low),hl
-    ld hl,(end_sp)
-    ld de,(pre_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{SCAN_SENTINELS}
+{check_abi("pre_sp")}
     ld a,(result)
     call log_a
     ld hl,vars
@@ -397,44 +280,8 @@ run_log:
     sbc hl,de
     ld a,l
     jp log_a
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-; B bytes from HL; HL ends past them.
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
+{LOG_BYTES}
+{LOG_STR}
 
 ; HL = meta: its distance from the decoded meta, then its 11 bytes.
 log_meta:
@@ -446,73 +293,11 @@ log_meta:
     pop hl
     ld b,{META_SIZE}
     jr log_block
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; XOR the scripted value into the scripted variable after this call.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {VARS_SIZE}
-    jr nc,mutate_done
-    ld l,a
-    ld h,0
-    ld a,d
-    ld de,vars
-    add hl,de
-    xor (hl)
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{log_vars(VARS_SIZE)}
+{mutate_xor(VARS_SIZE)}
+{QUEUE_POP}
+{STUB_QUEUE}
+{SCRAMBLE}
 ref_entries:
     DEFW _ref_restore_handle_event, _ref_restore_send_chunks
 asm_entries:
@@ -530,16 +315,7 @@ _msg_restore_ra:
 _spectrum_app_overlay_load_error:
     DEFM "File read failed"
     DEFB 0
-
-test_result: DEFB 255
-mismatch: DEFB 0
-abi_bad: DEFB 0
-case_count: DEFB 0
-case_index: DEFB 0
-case_ptr: DEFW 0
-log_ptr: DEFW 0
-log_ref_end: DEFW 0
-log_asm_end: DEFW 0
+{PAIR_STATE}
 queue_ptr: DEFW 0
 mut_ptr: DEFW 0
 meta_ptr: DEFW 0
@@ -657,47 +433,6 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     return RENAME.sub(r"_ref_\1", body)
 
 
-def run_cases(
-    label: str, vector: Vector, inputs, cover: bool = False, strict: bool = True
-):
-    """Run every case; on a mismatch raise (strict) or return None."""
-    covers = []
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        if strict:
-            ram = vector.run(seed, counter=400_000_000)
-        else:
-            try:
-                ram = vector.run(seed, counter=400_000_000)
-            except AssertionError:
-                return None  # runaway or failed harness check: the mutant differs
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            if not strict:
-                return None
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    batch[index][0],
-                    {1: "log", 2: "abi", 3: "stack"}[ram.byte("mismatch")],
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        if cover:
-            covers.append(ram.data("cover", COVER_SIZE))
-    return covers
-
-
 # (pattern, replacement, targets) on the ASM text; each must change a log.
 MUTANTS = (
     (r"and\s+0xc0", "and 0x80", None),
@@ -771,23 +506,10 @@ MUTANTS = (
 )
 
 
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
-
-
 def run_target(
     label: str, defines: tuple[str, ...], native: str, reference: str, inputs
 ) -> None:
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     with tempfile.TemporaryDirectory(prefix="c2asm_restore_") as name:
         tmp = Path(name)
         vector = Vector(
@@ -803,7 +525,7 @@ def run_target(
             names,
         )
         assert 0x8000 + len(vector.original) < STACK_LOW, "vector overlaps the stack"
-        run_cases(label, vector, inputs)
+        run_cases(label, vector, inputs, BATCH_SIZE)
         address = vector.address
         asm_event = address("_restore_send_chunks") - address("_restore_handle_event")
         asm_chunks = address("native_end") - address("_restore_send_chunks")
@@ -823,19 +545,9 @@ def run_target(
             harness(True) + stubs() + native_cover + reference_cover + helpers(),
             names,
         )
-        hit = bytearray(COVER_SIZE)
-        for cover in run_cases(label + " cover", cover_vector, inputs, True):
-            for i, value in enumerate(cover):
-                hit[i] |= value
-        named = marker_names(native_cover, native_live)
-        missed_native = [named[i] for i in native_live if not seen(hit, i)]
-        missed_reference = [i for i in reference_live if not seen(hit, i)]
-        assert not missed_native, (label, "ASM branches missed", missed_native)
-        assert not missed_reference, (
-            label,
-            "C markers missed",
-            marker_lines(reference_cover, missed_reference),
-        )
+        hit = cover_hits(run_cases(label + " cover", cover_vector, inputs, BATCH_SIZE))
+        check_covered(label, "ASM", hit, native_cover, native_live)
+        check_covered(label, "C", hit, reference_cover, reference_live)
 
         probe = inputs[: 4 * BATCH_SIZE]
         mutants = [m for m in MUTANTS if m[2] in (None, label)]
@@ -849,12 +561,11 @@ def run_target(
                 harness(False) + stubs() + mutated + reference + helpers(),
                 names,
             )
-            assert run_cases(label, mutant, probe, strict=False) is None, (
-                f"{label}: mutant {pattern!r} survived"
-            )
+            outcome = run_cases(label, mutant, probe, BATCH_SIZE, strict=False)
+            assert isinstance(outcome, str), f"{label}: mutant {pattern!r} survived"
     print(
         f"[OK] {label} RESTORE handlers: ASM = C on {len(inputs)} cases, stack no "
-        f"deeper, {len(named)} named ASM branches and {len(reference_live)} C "
+        f"deeper, {len(native_live)} named ASM branches and {len(reference_live)} C "
         f"markers reached, {len(mutants)} mutants caught; restore_handle_event ASM "
         f"{asm_event} B, C {c_event} + restore_dispatch_reply {c_reply} = "
         f"{c_event + c_reply} B; restore_send_chunks ASM {asm_chunks} B, C {c_chunks} B"
@@ -866,16 +577,9 @@ def main() -> int:
     inputs = cases(random.Random(0x5E57))
     # app.c takes minutes per compile: build every target and variant at once.
     with tempfile.TemporaryDirectory(prefix="c2asm_restore_cc_") as name:
-        root = Path(name)
-        with ThreadPoolExecutor(max_workers=2 * len(targets)) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(
+            compile_variant, targets, Path(name), 2 * len(targets)
+        )
     for label, defines in targets:
         run_target(label, defines, bodies[label, 1], bodies[label, 0], inputs)
     return 0

@@ -114,6 +114,18 @@ static void fileui_open_dir(void)
 
 static void fileui_read_dir(void);
 
+/* The row renderer, entry checks and directory walk run in ASM on the target;
+   host builds keep the C. A test may predefine 0 to compile the C reference
+   for the Z80 vector. */
+#ifndef FILEUI_ASM_KERNELS
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define FILEUI_ASM_KERNELS 1
+#else
+#define FILEUI_ASM_KERNELS 0
+#endif
+#endif
+
+#if !FILEUI_ASM_KERNELS
 /* Nonzero when READDIR filled ent; zero at the end or on an error. */
 static uint8_t fileui_next_entry(unsigned char *ent)
 {
@@ -121,6 +133,32 @@ static uint8_t fileui_next_entry(unsigned char *ent)
     fileui_read_dir();
     return (uint8_t)(esx_result && esx_result != 0xffffu);
 }
+#else
+/* Nonzero when READDIR filled ent; zero at the end or on an error. */
+static uint8_t fileui_next_entry(unsigned char *ent) __naked
+{
+    (void)ent;
+#asm
+    pop bc
+    pop hl
+    push hl
+    push bc
+    ld (_esx_buf),hl
+    call _fileui_read_dir
+    ld hl,(_esx_result)
+    ld a,h
+    or l
+    ret z
+    inc hl
+    ld a,h
+    or l
+    ld l,0
+    ret z
+    inc l
+    ret
+#endasm
+}
+#endif
 
 static void fileui_read_dir(void)
 {
@@ -173,13 +211,16 @@ void esx_commit(const char *path) __z88dk_fastcall;
 static uint8_t fileui_marker_close(void)
 {
     uint8_t invalid;
+    uint8_t err;
     esx_buf = FILEUI_ADDR(FILEUI_PATH + 24u);
     esx_count = 1u;
     esx_fread();
     invalid = (uint8_t)esx_result;
-    if (spxn_rom_error()) { invalid = 0xffu; }
+    err = spxn_rom_error();
+    if (err && err != 0x21u) { invalid = 0xffu; }
     return (uint8_t)(esx_fclose() | invalid);
 }
+void esx_mkdir(const char *path) __z88dk_fastcall;
 #endif
 static uint8_t fileui_favourite(const char *name, uint8_t kind, uint8_t mode)
 {
@@ -254,6 +295,9 @@ static uint8_t fileui_favourite(const char *name, uint8_t kind, uint8_t mode)
         return esx_result ? 1u : 0xffu;
     }
     if (spxn_rom_error() != 2u) { return 0xffu; }
+    /* Materialize a flash-only /CFG in RAM before creating a new marker. */
+    FILEUI_FAV_PATH[25u + 4u] = '\0';
+    esx_mkdir(FILEUI_FAV_PATH + 25u);
 #endif
     esx_fcreate(FILEUI_FAV_PATH);
     if (!esx_handle || esx_fclose()) { return 0xffu; }
@@ -275,16 +319,6 @@ static uint8_t fileui_favourite(const char *name, uint8_t kind, uint8_t mode)
 #define FILEUI_ROW_WIDTH 28
 #else
 #define FILEUI_ROW_WIDTH 24
-#endif
-
-/* The row renderer runs in ASM on the target; host builds keep the C. A
-   test may predefine 0 to compile the C reference for the Z80 vector. */
-#ifndef FILEUI_ASM_KERNELS
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
-#define FILEUI_ASM_KERNELS 1
-#else
-#define FILEUI_ASM_KERNELS 0
-#endif
 #endif
 
 
@@ -310,15 +344,21 @@ static char *fileui_ctx_name(uint8_t *ctx) NETCHESSZX_FASTCALL
 }
 #endif
 
-/* The directory entry filters are hand-written Z80 on Classic and Next; the
-   C below (FILEUI_ENTRY_ASM=0) is the reference and SpectraNext's code. */
+/* The directory entry filters are hand-written Z80; the C below
+   (FILEUI_ENTRY_ASM=0) is the reference. */
 #ifndef FILEUI_ENTRY_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define FILEUI_ENTRY_ASM 1
 #else
 #define FILEUI_ENTRY_ASM 0
 #endif
+#endif
+
+/* XFS names may hold what a path cannot: the review filter drops them. */
+#ifdef NETCHESSZX_SPECTRANEXT
+#define FILEUI_ASM_XFS_NAMES 1
+#else
+#define FILEUI_ASM_XFS_NAMES 0
 #endif
 
 #if FILEUI_ENTRY_ASM
@@ -329,6 +369,10 @@ typedef char fileui_entry_asm_contract[
 #endif
 
 #if FILEUI_GAME
+extern uint8_t setup_restart_requested;
+#define FILEUI_CPU (setup_restart_requested & 4u)
+#define FILEUI_CPU_LOAD (setup_restart_requested & 8u)
+
 /* Accepts a slot save (NN plus six stamp characters, *.STJ, size > 0) and
    copies the name without the extension into out (out[FILEUI_NAME_MAX + 1]). */
 #if FILEUI_ENTRY_ASM
@@ -337,7 +381,8 @@ typedef char fileui_entry_asm_contract[
    extension and size tests, and the slot is read back from out: less
    0x3030, 01..09 give 1..9 and 10 gives 0x100. A high byte of 0 with a
    low byte L of 10 or more falls into the 10 test with A = L, which fails
-   it: (L - 1) | L is not 0. */
+   it: (L - 1) | L is not 0. A CPU name is CA, the tenth, or C1..C9, which
+   the network test then reads as 01..09. */
 static uint8_t fileui_entry_stj(const unsigned char *ent, char *out) __naked
 {
     (void)ent;
@@ -388,6 +433,17 @@ fes_ext_loop:
     inc hl
     ld l,(hl)
     ld h,a
+    ld a,(_setup_restart_requested)
+    and 4
+    jr z,fes_network
+    ld a,h
+    cp 0x43
+    jr nz,fes_zero
+    ld a,l
+    cp 0x41
+    jr z,fes_ten_result
+    ld h,0x30
+fes_network:
     ld de,0xcfd0
     add hl,de
     ld a,h
@@ -399,6 +455,7 @@ fes_ext_loop:
 fes_ten:
     dec a
     or l
+fes_ten_result:
     ld l,10
     ret z
     jr fes_zero
@@ -432,6 +489,11 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
         p[12] != '\0' || !(p[17] | p[18] | p[19] | p[20])) {
         return 0u;
     }
+    if (FILEUI_CPU) {
+        if (out[0] != 'C') { return 0u; }
+        if (out[1] == 'A') { return 10u; }
+        return (uint8_t)(out[1] >= '1' && out[1] <= '9' ? out[1] - '0' : 0);
+    }
     if (out[0] == '0' && out[1] >= '1' && out[1] <= '9') {
         return (uint8_t)(out[1] - '0');
     }
@@ -442,8 +504,9 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
 #endif
 
 #if FILEUI_REVIEW_MODE
-/* Review mode accepts a slot save or a non-empty NAME.PGN (base name of 1
-   to 8 characters), copies the base name and marks the kind. An empty base
+/* Review accepts a slot save, a C1..C9 or CA..CZ CPU archive or a non-empty
+   NAME.PGN (base name of 1 to 8 characters), copies the base name and marks
+   the kind. An empty base
    would leave its list row blank while picks still count it. RENDER and
    PICK both filter here, so LIST keeps counts, pages and picks aligned:
    LIST PGN hides the saves, LIST SAVED the PGN files. */
@@ -455,7 +518,7 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
    STJ adds 0xacac (-ST) to the first two extension bytes and 0xb5f8 (-J
    and n 8) to the third and n. The slot test subtracts 0x3031 from the
    first two name bytes: 01..09 give 0..8 and 10 gives 0xff, with a zero
-   high byte. out[n] is cleared before out[8] takes the kind, so an
+   high byte; C1..C9 pass it as 01..09. out[n] is cleared before out[8] takes the kind, so an
    eight-character PGN keeps P. */
 static uint8_t fileui_entry_review(const unsigned char *ent, char *out) __naked
 {
@@ -544,6 +607,14 @@ fev_stj:
     push hl
     ld a,(hl)
     inc hl
+    cp 0x43
+    jr nz,fev_slot
+    ld a,(hl)
+    sub 0x41
+    cp 26
+    jr c,fev_saved
+    ld a,0x30
+fev_slot:
     ld l,(hl)
     ld h,a
     ld de,0xcfcf
@@ -555,10 +626,41 @@ fev_stj:
     inc a
     cp 10
     jr nc,fev_fail
+fev_saved:
     ld a,(_netchesszx_review_flags)
     and 1
     jr nz,fev_fail
 fev_take:
+IF FILEUI_ASM_XFS_NAMES
+    pop hl
+    push hl
+    ld d,a                          ; kind
+    ld b,c
+    ld e,0                          ; the character before
+fev_name:
+    ld a,(hl)
+    cp 0x20
+    jr c,fev_fail
+    cp 0x7f
+    jr z,fev_fail
+    cp 0x2f                         ; slash
+    jr z,fev_fail
+    cp 0x5c                         ; backslash
+    jr z,fev_fail
+    cp 0x3a                         ; colon
+    jr z,fev_fail
+    cp 0x2e                         ; two dots in a row
+    jr nz,fev_name_next
+    cp e
+    jr z,fev_fail
+fev_name_next:
+    ld e,a
+    inc hl
+    djnz fev_name
+    cp 0x2e                         ; a final dot
+    jr z,fev_fail
+    ld a,d
+ENDIF
     pop hl
     pop de
     push de
@@ -600,7 +702,9 @@ static uint8_t fileui_entry_review(const unsigned char *ent, char *out)
         kind = FILEUI_KIND_PGN;
     } else if (p[1] != 'S' || p[2] != 'T' || p[3] != 'J' || n != 8u ||
                !((ent[1] == '0' && ent[2] >= '1' && ent[2] <= '9') ||
-                 (ent[1] == '1' && ent[2] == '0')) ||
+                 (ent[1] == '1' && ent[2] == '0') ||
+                 (ent[1] == 'C' && ((ent[2] >= '1' && ent[2] <= '9') ||
+                                    (ent[2] >= 'A' && ent[2] <= 'Z')))) ||
                (netchesszx_review_flags & NETCHESSZX_REVIEW_LIST_PGN)) {
         return 0u;
     }
@@ -630,7 +734,62 @@ static uint8_t fileui_entry_review(const unsigned char *ent, char *out)
 
 #endif
 
-#if FILEUI_GAME
+static char *fileui_candidate(char *names, uint8_t slot)
+{
+    while (--slot != 0u) {
+        names += FILEUI_CANDIDATE_SIZE;
+    }
+    return names;
+}
+
+#if FILEUI_GAME && FILEUI_ASM_KERNELS
+typedef char fileui_keep_newest_asm_contract[FILEUI_NAME_MAX == 8u ? 1 : -1];
+
+/* Same result and copy as the C below: the stamp bytes 2..7 compare as
+   unsigned, the first difference decides. */
+static uint8_t fileui_keep_newest(char *candidate, const char *name) __naked
+{
+    (void)candidate;
+    (void)name;
+#asm
+    pop bc
+    pop de
+    pop hl
+    push hl
+    push de
+    push bc
+    ld a,(de)
+    or a
+    jr z,fkn_take
+    push de
+    push hl
+    inc de
+    inc de
+    inc hl
+    inc hl
+    ld b,6
+fkn_cmp:
+    ld a,(de)
+    cp (hl)
+    jr nz,fkn_diff
+    inc de
+    inc hl
+    djnz fkn_cmp
+fkn_diff:
+    pop hl
+    pop de
+    jr c,fkn_take
+    ld l,0
+    ret
+fkn_take:
+    push hl
+    push de
+    call _spectrum_append_text
+    ld l,1
+    ret
+#endasm
+}
+#elif FILEUI_GAME
 /* Keep one basename per slot. The compact timestamp suffix sorts oldest to
    newest in byte order, including the 000000 no-clock fallback. */
 static uint8_t fileui_newer(const char *name, const char *current)
@@ -642,17 +801,7 @@ static uint8_t fileui_newer(const char *name, const char *current)
     }
     return (uint8_t)(i < FILEUI_NAME_MAX && name[i] > current[i]);
 }
-#endif
 
-static char *fileui_candidate(char *names, uint8_t slot)
-{
-    while (--slot != 0u) {
-        names += FILEUI_CANDIDATE_SIZE;
-    }
-    return names;
-}
-
-#if FILEUI_GAME
 static uint8_t fileui_keep_newest(char *candidate, const char *name)
 {
     if (candidate[0] != '\0' && !fileui_newer(name, candidate)) {
@@ -662,6 +811,15 @@ static uint8_t fileui_keep_newest(char *candidate, const char *name)
     return 1u;
 }
 #endif
+
+#if !FILEUI_ASM_KERNELS
+/* Closes the directory: nonzero when the walk or the close failed. */
+static uint8_t fileui_close_dir(void)
+{
+    uint8_t failed = (uint8_t)(esx_result == 0xffffu);
+
+    return (uint8_t)(esx_fclose() | failed);
+}
 
 /* Copies the name of the index-th saved game into out. Returns 1 if found.
    Review mode counts list entries instead of slots and returns the full
@@ -674,11 +832,11 @@ static uint8_t fileui_nth_name(uint8_t index, char *out
 {
     unsigned char ent[FILEUI_DIRENT_MAX];
     char name[FILEUI_NAME_SIZE];
-    uint8_t slot;
 #if FILEUI_REVIEW_MODE
     uint8_t page_remaining = FILEUI_SLOTS;
 #endif
 #if FILEUI_GAME
+    uint8_t slot;
     uint8_t target_slot = 1u;
     uint16_t bit = 1u;
 #endif
@@ -725,22 +883,259 @@ static uint8_t fileui_nth_name(uint8_t index, char *out
 #endif
 #if FILEUI_GAME
         slot = fileui_entry_stj(ent, name);
-        if (slot != 0u) {
-            if (slot == target_slot &&
-                (out[0] == '\0' || fileui_newer(name, out))) {
-                spectrum_append_text(out, name);
-            }
+        if (slot != 0u && slot == target_slot) {
+            (void)fileui_keep_newest(out, name);
         }
 #endif
     }
-    slot = (uint8_t)(esx_result == 0xffffu);
-    if (esx_fclose() != 0u || slot) {
+    if (fileui_close_dir()) {
         return 0xffu;
     }
     return (uint8_t)(out[0] != '\0');
 }
+#else
+typedef char fileui_nth_asm_contract[
+    FILEUI_DIRENT_MAX == 24u && FILEUI_NAME_SIZE == 9u &&
+    FILEUI_SLOTS == 10u ? 1 : -1];
 
+/* Closes the directory: nonzero when the walk or the close failed. */
+static uint8_t fileui_close_dir(void) __naked
+{
+#asm
+    ld hl,(_esx_result)
+    inc hl
+    ld a,h
+    or l
+    ld a,0
+    jr nz,fcd_not_ff
+    inc a
+fcd_not_ff:
+    push af
+    call _esx_fclose
+    pop af
+    or l
+    ld l,a
+    ret
+#endasm
+}
+
+/* Copies the name of the index-th saved game into out. Returns 1 if found.
+   Review mode counts list entries instead of slots and returns the full
+   8.3 name of the index-th one. Stack frame below IX:
+   ix-35 page_remaining, ix-34 target_slot, ix-33..-10 ent, ix-9..-1 name. */
+static uint8_t fileui_nth_name(uint8_t index, char *out
+#if FILEUI_REVIEW_MODE
+                               , uint16_t pages
+#endif
+                               ) __naked
+{
+    (void)index;
+    (void)out;
+#if FILEUI_REVIEW_MODE
+    (void)pages;
+#endif
+#asm
+    call ___sdcc_enter_ix
+    ld hl,-35
+    add hl,sp
+    ld sp,hl
+    ld l,(ix+5)
+    ld h,(ix+6)
+    ld (hl),0
 #if FILEUI_GAME
+#if FILEUI_REVIEW_MODE
+    ld a,(_spectrum_fileui_review)
+    or a
+    jr nz,fnn_open_dir
+#endif
+    ld hl,(_spectrum_fileui_used_mask)
+    ld c,(ix+4)
+    ld b,1
+fnn_slot_loop:
+    srl h
+    rr l
+    jr nc,fnn_slot_next
+    ld a,c
+    or a
+    jr z,fnn_slot_found
+    dec c
+fnn_slot_next:
+    inc b
+    ld a,b
+    cp 11
+    jr c,fnn_slot_loop
+    ld l,0
+    jp fnn_ret
+fnn_slot_found:
+    ld (ix-34),b
+fnn_open_dir:
+#endif
+#if FILEUI_REVIEW_MODE
+    ld (ix-35),10
+#endif
+    call _fileui_open_dir
+    ld a,(_esx_handle)
+    or a
+    jr nz,fnn_loop
+    ld hl,(_esx_result)
+    inc hl
+    ld a,h
+    or l
+    ld l,0
+    jr nz,fnn_open_ret
+    dec l
+fnn_open_ret:
+    jp fnn_ret
+fnn_loop:
+    ld hl,2
+    add hl,sp
+    push hl
+    call _fileui_next_entry
+    pop bc
+    ld a,l
+    or a
+    jr z,fnn_done
+    ld hl,2
+    add hl,sp
+    ld e,l
+    ld d,h
+    ld bc,24
+    add hl,bc
+#if FILEUI_REVIEW_MODE
+#if FILEUI_GAME
+    ld a,(_spectrum_fileui_review)
+    or a
+    jr z,fnn_game
+#endif
+    push hl
+    push de
+    call _fileui_entry_review
+    pop bc
+    pop bc
+    ld a,l
+    or a
+    jr z,fnn_loop
+    ld l,(ix+7)
+    ld h,(ix+8)
+    ld a,h
+    or l
+    jr z,fnn_rev_pick
+    dec (ix-35)
+    jr nz,fnn_loop
+    dec hl
+    ld (ix+7),l
+    ld (ix+8),h
+    ld (ix-35),10
+    jr fnn_loop
+fnn_rev_pick:
+    ld a,(ix+4)
+    dec (ix+4)
+    or a
+    jr nz,fnn_loop
+    ld hl,3
+    add hl,sp
+    push hl
+    ld l,(ix+5)
+    ld h,(ix+6)
+    push hl
+    call _spectrum_append_text
+    jr fnn_done
+#endif
+#if FILEUI_GAME
+fnn_game:
+    push hl
+    push de
+    call _fileui_entry_stj
+    pop bc
+    pop bc
+    ld a,l
+    or a
+    jr z,fnn_loop
+    cp (ix-34)
+    jr nz,fnn_loop
+    ld hl,26
+    add hl,sp
+    push hl
+    ld l,(ix+5)
+    ld h,(ix+6)
+    push hl
+    call _fileui_keep_newest
+    pop bc
+    pop bc
+    jr fnn_loop
+#endif
+fnn_done:
+    call _fileui_close_dir
+    ld a,l
+    or a
+    ld l,0xff
+    jr nz,fnn_ret
+    ld l,(ix+5)
+    ld h,(ix+6)
+    ld a,(hl)
+    or a
+    ld l,0
+    jr z,fnn_ret
+    inc l
+fnn_ret:
+    ld sp,ix
+    pop ix
+    ret
+#endasm
+}
+#endif
+
+#if FILEUI_GAME && FILEUI_ASM_KERNELS
+typedef char fileui_gen_slot_asm_contract[
+    FILEUI_SLOTS == 10u && SPECTRUM_OVL_FILEUI_ACT_SAVE == 2u &&
+    SPECTRUM_OVL_FILEUI_ACT_OVERWRITE == 4u ? 1 : -1];
+
+/* Same name and action as the C below. */
+static uint8_t fileui_gen_slot(char *out) __z88dk_fastcall __naked
+{
+    (void)out;
+#asm
+    ex de,hl
+    ld hl,(_spectrum_fileui_used_mask)
+    ld bc,0x0a31            ; ten slots, the first one is 1
+fg_scan:
+    srl h
+    rr l
+    jr nc,fg_found
+    inc c
+    djnz fg_scan
+    ld l,b
+    ret
+fg_found:
+    ex de,hl
+    ld de,0x3002            ; first character, action
+    ld a,(_setup_restart_requested)
+    and 4
+    ld a,c
+    jr z,fg_network
+    ld de,0x4304
+    cp 0x3a
+    jr nz,fg_store
+    ld a,0x41
+    jr fg_store
+fg_network:
+    cp 0x3a
+    jr nz,fg_store
+    inc d
+    ld a,0x30
+fg_store:
+    ld (hl),d
+    inc hl
+    ld (hl),a
+    inc hl
+    ld (hl),0
+    ld l,e
+    ret
+#endasm
+}
+#elif FILEUI_GAME
+/* The first free slot's name, 01..10 or C1..C9 and CA for the computer's
+   games, and its action: those ask before a new save too. 0 when full. */
 static uint8_t fileui_gen_slot(char *out) __z88dk_fastcall
 {
     uint16_t used = spectrum_fileui_used_mask;
@@ -756,7 +1151,14 @@ static uint8_t fileui_gen_slot(char *out) __z88dk_fastcall
                 out[1] = '0';
             }
             out[2] = '\0';
-            return 1u;
+            if (FILEUI_CPU) {
+                if (n == 10u) {
+                    out[1] = 'A';
+                }
+                out[0] = 'C';
+                return SPECTRUM_OVL_FILEUI_ACT_OVERWRITE;
+            }
+            return SPECTRUM_OVL_FILEUI_ACT_SAVE;
         }
         bit <<= 1;
     }
@@ -768,11 +1170,18 @@ static uint8_t fileui_gen_slot(char *out) __z88dk_fastcall
    title sits 2 px under the frame at double height. */
 #define FILEUI_TEXT_Y(row) ((uint8_t)((row) * 8u + 2u))
 /* Fixed text stored with the y, column and attribute prefix that
-   spectrum_render_ikkle_abs_at reads, so it is drawn in place. */
-#define FILEUI_TEXT(name, y, col, attr, text) \
+   spectrum_render_ikkle_abs_at reads, so it is drawn in place. SIZE is a
+   number: SDCC keeps a second copy of a literal under sizeof. The host build
+   checks it. */
+#ifdef NETCHESSZX_SDCC_IY
+#define FILEUI_TEXT_SIZE(size, text) (size)
+#else
+#define FILEUI_TEXT_SIZE(size, text) ((size) == sizeof(text) ? (size) : -1)
+#endif
+#define FILEUI_TEXT(name, y, col, attr, size, text) \
     static const struct { \
         uint8_t y_, col_, attr_; \
-        char text_[sizeof(text)]; \
+        char text_[FILEUI_TEXT_SIZE(size, text)]; \
     } name = { (y), (col), (attr), text }
 
 #if FILEUI_ASM_KERNELS
@@ -883,30 +1292,37 @@ fr_unstarred:
 fr_pgn:
     ld a,(de)
     or a
-    jr z,fr_render
+    jp z,fr_render
     ld (hl),a
     inc hl
     inc de
     djnz fr_pgn
-    jr fr_render
+    jp fr_render
 fr_game:
 #endif
-    ld (hl),0x47
-    inc hl
-    ld (hl),0x41
-    inc hl
-    ld (hl),0x4d
-    inc hl
-    ld (hl),0x45
-    inc hl
     ld a,(de)
-    cp 0x30
-    jr z,fr_units
-    ld (hl),a
-    inc hl
-fr_units:
+    cp 0x43
+    push de
+    ex de,hl
+    ld hl,fr_kinds
+    ld bc,4
+    jr z,fr_kind
+    add hl,bc
+fr_kind:
+    ldir
+    ex de,hl
+    pop de
     inc de
     ld a,(de)
+    cp 0x41                 ; CA or 10
+    jr z,fr_ten
+    cp 0x30
+    jr nz,fr_unit
+fr_ten:
+    ld (hl),0x31
+    inc hl
+    ld a,0x30
+fr_unit:
     ld (hl),a
     inc de
     ld h,d
@@ -999,6 +1415,8 @@ fr_ones:
     ld (hl),a
     inc hl
     ret
+fr_kinds:
+    DEFM "CPU GAME"
 #if FILEUI_GAME
 fr_free_text:
     DEFM "-FREE-"
@@ -1046,13 +1464,24 @@ static void fileui_row(uint8_t slot, const char *name)
             v = 0u;
         } else
 #endif
-        {
+        if (name[0] == 'C') {
+            *q++ = 'C';
+            *q++ = 'P';
+            *q++ = 'U';
+            *q++ = ' ';
+            if (name[1] == 'A') {
+                *q++ = '1';
+                *q++ = '0';
+            } else {
+                *q++ = name[1];
+            }
+        } else {
             *q++ = 'G';
             *q++ = 'A';
             *q++ = 'M';
             *q++ = 'E';
-            if (name[0] != '0') {
-                *q++ = name[0];
+            if (name[1] == '0') {
+                *q++ = '1';
             }
             *q++ = name[1];
         }
@@ -1108,29 +1537,35 @@ static void fileui_row(uint8_t slot, const char *name)
 #define FILEUI_BY_MODE(review, game) (game)
 #endif
 #if FILEUI_GAME
+FILEUI_TEXT(fileui_footer_cpu_load, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_FOOTER),
+            9u, NETCHESSZX_ATTR_FILEUI_FOOTER,
+            19, "ENTER-LOAD E-ERASE");
+FILEUI_TEXT(fileui_footer_cpu, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_FOOTER),
+            8u, NETCHESSZX_ATTR_FILEUI_FOOTER,
+            21, "ENTER/S-SAVE E-ERASE");
 FILEUI_TEXT(fileui_footer_game, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_FOOTER),
             NETCHESSZX_FILEUI_COL_ITEM - 1u, NETCHESSZX_ATTR_FILEUI_FOOTER,
-            "ENTER-LOAD/SAVE S-SAVE E-ERASE");
+            31, "ENTER-LOAD/SAVE S-SAVE E-ERASE");
 FILEUI_TEXT(fileui_header_game, NETCHESSZX_FILEUI_HEADER_Y,
             NETCHESSZX_FILEUI_COL_HEADER, NETCHESSZX_ATTR_FILEUI_HEADER,
-            " SAVED GAMES");
+            13, " SAVED GAMES");
 FILEUI_TEXT(fileui_legend_game, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_LEGEND),
             NETCHESSZX_FILEUI_COL_ITEM, NETCHESSZX_ATTR_FILEUI_LEGEND,
-            "NAME     DATE     TIME");
+            23, "NAME     DATE     TIME");
 #endif
 #if FILEUI_REVIEW_MODE
 FILEUI_TEXT(fileui_footer_review, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_FOOTER),
             NETCHESSZX_FILEUI_COL_ITEM - 1u, NETCHESSZX_ATTR_FILEUI_FOOTER,
-            "ENTER-LOAD E-ERASE F- Favourite");
+            32, "ENTER-LOAD E-ERASE F- Favourite");
 FILEUI_TEXT(fileui_header_review, NETCHESSZX_FILEUI_HEADER_Y,
             NETCHESSZX_FILEUI_COL_HEADER, NETCHESSZX_ATTR_FILEUI_HEADER,
-            "REVIEW GAMES");
+            13, "REVIEW GAMES");
 FILEUI_TEXT(fileui_legend_review, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_LEGEND),
             NETCHESSZX_FILEUI_COL_ITEM, NETCHESSZX_ATTR_FILEUI_LEGEND,
-            " NAME     DATE     TIME TYPE");
+            29, " NAME     DATE     TIME TYPE");
 FILEUI_TEXT(fileui_none_review, FILEUI_TEXT_Y(NETCHESSZX_FILEUI_ROW_FIRST),
             NETCHESSZX_FILEUI_COL_ITEM, NETCHESSZX_ATTR_FILEUI_FREE,
-            "-NONE-");
+            7, "-NONE-");
 #endif
 #define FILEUI_TEXT_BY_MODE(review, game) \
     FILEUI_BY_MODE((const char *)&(review), (const char *)&(game))
@@ -1177,8 +1612,10 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
             FILEUI_TEXT_BY_MODE(fileui_header_review, fileui_header_game));
         spectrum_render_ikkle_abs_at(
             FILEUI_TEXT_BY_MODE(fileui_legend_review, fileui_legend_game));
-        spectrum_render_ikkle_abs_at(
-            FILEUI_TEXT_BY_MODE(fileui_footer_review, fileui_footer_game));
+        spectrum_render_ikkle_abs_at(FILEUI_BY_MODE((const char *)&fileui_footer_review,
+            FILEUI_CPU ? (FILEUI_CPU_LOAD ? (const char *)&fileui_footer_cpu_load
+                                          : (const char *)&fileui_footer_cpu)
+                       : (const char *)&fileui_footer_game));
     }
     fileui_open_dir();
     for (slot = 0u; slot < FILEUI_SLOTS; ++slot) {
@@ -1236,8 +1673,7 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
             }
 #endif
         }
-        slot = (uint8_t)(esx_result == 0xffffu);
-        if (esx_fclose() != 0u || slot) {
+        if (fileui_close_dir()) {
             ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = SPECTRUM_OVL_FILEUI_ACT_FAIL;
             return 1u;
         }
@@ -1278,9 +1714,91 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
     return 1u;
 }
 
+#if FILEUI_GAME && !defined(NETCHESSZX_NEXT)
+/* PICK runs while the name and its stamp are available. Keep the name for
+   the subsequent save and write the question in the rest of local_input. */
+#if FILEUI_ASM_KERNELS
+static void fileui_format_prompt(char *name) __z88dk_fastcall __naked
+{
+    (void)name;
+#asm
+    ld c,(hl)
+    inc hl
+    ld b,(hl)
+    inc hl
+    ld a,(hl)               ; nonzero stamp means an existing save
+    push bc
+    ld de,7                 ; name + 2 + 7 = first byte after the name
+    add hl,de
+    ex de,hl
+    ld hl,fop_save
+    ld bc,5
+    or a
+    jr z,fop_verb
+    ld hl,fop_overwrite
+    ld c,10
+fop_verb:
+    ldir
+    pop hl
+    ld a,l
+    cp 0x43
+    ld a,h                  ; LDIR preserves the slot digit
+    ld hl,fop_cpu
+    ld c,4
+    jr z,fop_kind
+    ld hl,fop_game
+    inc c
+fop_kind:
+    ldir
+    cp 0x41                 ; CA or 10
+    jr z,fop_ten
+    cp 0x30
+    jr nz,fop_unit
+fop_ten:
+    ld a,0x31
+    ld (de),a
+    inc de
+    ld a,0x30
+fop_unit:
+    ld (de),a
+    inc de
+    ld hl,fop_yn
+    ld c,6
+    ldir
+    ret
+fop_save:
+    DEFM "Save "
+fop_overwrite:
+    DEFM "Overwrite "
+fop_cpu:
+    DEFM "CPU "
+fop_game:
+    DEFM "GAME "
+fop_yn:
+    DEFM "? Y/N"
+    DEFB 0
+#endasm
+}
+#else
+static void fileui_format_prompt(char *name) NETCHESSZX_FASTCALL
+{
+    char *end = name + FILEUI_NAME_SIZE;
+    end = spectrum_append_text(end, name[2] ? "Overwrite " : "Save ");
+    end = spectrum_append_text(end, name[0] == 'C' ? "CPU " : "GAME ");
+    if (name[0] == '1' || name[1] == 'A') {
+        *end++ = '1';
+        *end++ = '0';
+    } else {
+        *end++ = name[1];
+    }
+    spectrum_append_text(end, "? Y/N");
+}
+#endif
+#endif
+
 /* Resolves the file name for the current selection into the resident
-   buffer: ACTION = 1 existing file name, 2 generated free-slot name,
-   0 not found. */
+   buffer: ACTION = 1 existing file name, 2 generated free-slot name, 4
+   either one in a game with the computer, 0 not found. */
 uint8_t fileui_pick_ovl(uint8_t *ctx) __z88dk_fastcall
 {
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_SPECTRANEXT)
@@ -1328,10 +1846,21 @@ uint8_t fileui_pick_ovl(uint8_t *ctx) __z88dk_fastcall
                   ((uint16_t)ctx[SPECTRUM_OVL_CTX_FILEUI_PAGE_HI] << 8)
 #endif
                 );
-    }
 #if FILEUI_GAME
-    else if (!fileui_review && fileui_gen_slot(dst)) {
-        ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 2u;
+        if (FILEUI_CPU && !FILEUI_CPU_LOAD &&
+            ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] == 1u) {
+            ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = SPECTRUM_OVL_FILEUI_ACT_OVERWRITE;
+        }
+    } else if (!fileui_review && !FILEUI_CPU_LOAD) {
+        ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = fileui_gen_slot(dst);
+#endif
+    }
+#if FILEUI_GAME && !defined(NETCHESSZX_NEXT)
+    /* The resident can turn a load into an overwrite on S. REVIEW needs
+       the full 8.3 name, including the bytes after the eighth character. */
+    if (!fileui_review && (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] == 1u ||
+        ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] == SPECTRUM_OVL_FILEUI_ACT_OVERWRITE)) {
+        fileui_format_prompt(dst);
     }
 #endif
     return 1u;

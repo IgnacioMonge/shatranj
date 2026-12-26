@@ -23,25 +23,39 @@ model branches must all occur, and seeded mutants of the ASM must fail."""
 
 from __future__ import annotations
 
-import os
 import random
-import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_c2asm_review_step_ovl import (
+from c2asm_calls import (
+    CASE_FILL,
+    CASE_GLOBALS,
+    CASE_POKES,
+    CASE_SENTINELS,
+    CASE_TOUCHED,
+    CHANGE_REGS,
     COVER,
     COVER_SIZE,
-    cover_module,
-    missed_lines,
-    module_sizes,
-    seen,
+    DUMP_COVER,
+    ENTRY_DEPTH,
+    FILE_FAULTS,
+    FILE_LOG,
+    FILE_RESET,
+    HASH_A,
+    HASH_STR,
+    WS_HASH,
+    check_markers,
+    kill_mutants,
+    run_script,
+    run_scripts,
+    same_records,
+    script_batches,
+    script_text,
 )
+from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
+from test_c2asm_review_step_ovl import cover_module, module_sizes
 from test_c2asm_study_ui_ovl import TARGETS as UI_TARGETS
-from test_spectrum_asm_vectors import ROOT, required_tool
+from asm_harness import ROOT, required_tool
 
 SOURCE = ROOT / "src/spectrum/overlay/review_notes_ovl.c"
 ENTRY = "_review_notes_ovl"
@@ -110,66 +124,17 @@ fail2_l: DEFB 0
 fail2_res: DEFW 0
 """
 GLOBALS_SIZE = 15
-OP_CASE, OP_DUMP, OP_SWEEP = 3, 4, 5
+OP_CASE, OP_SWEEP = 3, 5
 
-HARNESS = r"""
+HARNESS = f"""
 op_table:
     DEFW op_poke, op_fill, op_case, op_dump, op_sweep
 
 ; DEFB seed; pokes DEFW offset | len << 10 and len bytes; DEFW 0; GLOBALS.
 op_case:
-    call fetch
-    ld e, a
-    ld hl, WS
-    ld bc, WS_SIZE
-case_fill:
-    ld (hl), e
-    ld a, e
-    add a, a
-    add a, a
-    add a, e
-    add a, 0x35
-    ld e, a
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, case_fill
-case_poke:
-    call fetch_word
-    ld a, d
-    or e
-    jr z, case_globals
-    ld a, d
-    rrca
-    rrca
-    and 0x3f
-    ld b, a
-    ld a, d
-    and 3
-    ld d, a
-    ld hl, WS
-    add hl, de
-case_byte:
-    push hl
-    call fetch
-    pop hl
-    ld (hl), a
-    inc hl
-    djnz case_byte
-    jr case_poke
-case_globals:
-    ld hl, globals
-    ld b, GLOBALS_SIZE
-case_global:
-    push hl
-    call fetch
-    pop hl
-    ld (hl), a
-    inc hl
-    djnz case_global
-    ld hl, 0
-    ld (call_hash), hl
+{CASE_FILL}
+{CASE_POKES}
+{CASE_GLOBALS}
     xor a
     ld (call_count), a
     ld (deepest), a
@@ -179,37 +144,14 @@ ids_clear:
     ld (hl), a
     inc hl
     djnz ids_clear
-    ld hl, 0xa5c3
-    ld (_esx_count), hl
-    ld (_esx_result), hl
-    ld (last_seek), hl
-    ld (last_seek + 2), hl
-    ld hl, JUNK
-    ld (_esx_buf), hl
-    ld a, 0x3c
-    ld (_esx_handle), a
-    ld hl, 0xfe00
-    ld de, 0xfe01
-    ld bc, 0xff
-    ld (hl), 0xa5
-    ldir
+{FILE_RESET}
+{CASE_SENTINELS}
     ld hl, WS
     ld bc, 0x1111
     ld de, 0x2222
     ld a, 0x33
     call ENTRY
-    ld a, l
-    ld (step_l), a
-    ld hl, 0xfe00
-case_depth:
-    ld a, (hl)
-    cp 0xa5
-    jr nz, case_log
-    inc l
-    jr nz, case_depth
-case_log:
-    xor a
-    sub l
+{CASE_TOUCHED}
     ld (touched), a
     ld a, (step_l)
     call log_a
@@ -234,34 +176,13 @@ case_log:
     ld hl, WS + NOTE_LOW
     ld b, 4
     call log_block
-    ld hl, last_seek
-    ld b, 4
-    call log_block
-    ld hl, (_esx_buf)
-    call log_hl
-    ld hl, (_esx_count)
-    call log_hl
-    ld hl, (_esx_result)
-    call log_hl
-    ld a, (_esx_handle)
-    call log_a
+{FILE_LOG}
     ld a, (deepest)
     call log_a
     ld a, (touched)
     call log_a
     jp next_op
-
-; The marker table, after the batch's cases.
-op_dump:
-    ld hl, COVER
-    ld c, COVER_SIZE / 256
-dump_loop:
-    ld b, 0
-    call log_block
-    dec c
-    jr nz, dump_loop
-    jp next_op
-
+{DUMP_COVER}
 ; Every notes index through the read path: notes = 1..0xFFFF reads record
 ; notes - 1. The seek stub compares the offset with a running sum of 15 and
 ; fails, so each call closes and ends in an I/O error.
@@ -325,37 +246,7 @@ sweep_add:
 sweep_fail:
     ld l, 0
     ret
-
-; HL = hash of the workspace.
-ws_hash:
-    ld hl, WS
-    ld bc, WS_SIZE
-    ld de, 0
-ws_hash_loop:
-    ld a, (hl)
-    push hl
-    ex de, hl
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ex de, hl
-    pop hl
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, ws_hash_loop
-    ex de, hl
-    ret
-
+{WS_HASH}
 ; A = call id: count it, keep it in ids, track the deepest callee entry and
 ; fold the id and the workspace hash into call_hash. BC, DE, HL survive.
 stub_enter:
@@ -377,104 +268,21 @@ stub_enter:
 stub_no_id:
     ld a, c
     call hash_a
-    ld hl, 0xfefe
-    ld de, (sp_probe)
-    or a
-    sbc hl, de
-    ld a, (deepest)
-    cp l
-    jr nc, stub_deep
-    ld a, l
-    ld (deepest), a
-stub_deep:
-    call ws_hash
+{ENTRY_DEPTH}
     call hash_hl
     pop bc
     pop de
     pop hl
     ret
-
-; Fold A into call_hash; BC, DE and HL survive.
-hash_a:
-    push de
-    push hl
-    ld hl, (call_hash)
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld (call_hash), hl
-    pop hl
-    pop de
-    ret
-
+{HASH_A}
 hash_hl:
     ld a, l
     call hash_a
     ld a, h
     jp hash_a
-
-; Fold the text at HL with its NUL (64 bytes at most).
-hash_str:
-    ld b, 64
-hash_str_loop:
-    ld a, (hl)
-    call hash_a
-    or a
-    ret z
-    inc hl
-    djnz hash_str_loop
-    ret
-
-; Fold esx_buf, esx_count and esx_handle: the I/O arguments.
-fold_io:
-    ld hl, (_esx_buf)
-    call hash_hl
-    ld hl, (_esx_count)
-    call hash_hl
-    ld a, (_esx_handle)
-    jp hash_a
-
-; NZ when this call is scripted to fail: B = its L, DE = its esx_result.
-fail_check:
-    ld a, (call_count)
-    ld hl, fail1_at
-    cp (hl)
-    jr z, fail_hit
-    ld hl, fail2_at
-    cp (hl)
-    jr z, fail_hit
-    xor a
-    ret
-fail_hit:
-    inc hl
-    ld b, (hl)
-    inc hl
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    or a
-    ret
-
-; A callee may change AF, BC, DE and HL: every stub returns them changed.
-scramble:
-    ld a, 0x5a
-ret_l:
-    ld l, a
-    ld h, 0xc3
-    ld bc, 0x9e37
-    ld de, 0x79b9
-    ld a, 0x96
-    scf
-    ret
-
+{HASH_STR}
+{FILE_FAULTS}
+{CHANGE_REGS}
 _esx_fopen:
     ld a, (sweep)
     or a
@@ -1080,69 +888,7 @@ REQUIRED = {
 }
 
 
-def batches(items: list[Case]) -> list[list[Case]]:
-    out, current, size = [], [], 0
-    for case in items:
-        if current and (
-            size + len(case.script) > SCRIPT_BUDGET or len(current) >= BATCH_MAX
-        ):
-            out.append(current)
-            current, size = [], 0
-        current.append(case)
-        size += len(case.script)
-    if current:
-        out.append(current)
-    return out
-
-
-def script_text(data: bytes) -> str:
-    lines = ["script:"]
-    for at in range(0, len(data), 32):
-        lines.append("    DEFB " + ", ".join(str(b) for b in data[at : at + 32]))
-    return "\n".join(lines) + "\n    DEFB 0\n"
-
-
 # --- Runs --------------------------------------------------------------------
-
-
-def run_group(
-    tmp: Path, tag: str, module: str, text: str, extra, batch: list[Case], dump: bool
-) -> bytes:
-    own = tmp / tag
-    own.mkdir()
-    data = b"".join(case.script for case in batch) + (
-        bytes((OP_DUMP,)) if dump else b""
-    )
-    log = link_and_run(
-        own,
-        tag,
-        module,
-        text + script_text(data),
-        ("_review_notes_notes_path", "_review_notes_cache_path"),
-        (ENTRY,),
-        extra,
-    )
-    assert LOG_ADDR + len(log) <= COVER, "log reaches the cover table"
-    assert len(log) == RECORD * len(batch) + (COVER_SIZE if dump else 0), (
-        tag,
-        len(log),
-    )
-    return log
-
-
-def run_all(tmp: Path, tag: str, module: str, text: str, extra, groups, dump=False):
-    def one(index: int) -> bytes:
-        return run_group(tmp, f"{tag}{index}", module, text, extra, groups[index], dump)
-
-    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        logs = list(pool.map(one, range(len(groups))))
-    records, hit = [], bytearray(COVER_SIZE)
-    for group, log in zip(groups, logs):
-        body = log[: RECORD * len(group)]
-        records += [body[i : i + RECORD] for i in range(0, len(body), RECORD)]
-        for i, value in enumerate(log[len(body) :]):
-            hit[i] |= value
-    return records, hit
 
 
 def word(record: bytes, at: int, size: int = 2) -> int:
@@ -1195,19 +941,6 @@ def check_model(where: str, p: dict, record: bytes) -> set[str]:
             raise AssertionError(key)
         assert got == value, (where, key, hex(got), hex(value), p)
     return br
-
-
-def assemble_alone(tmp: Path, name: str, module: str) -> None:
-    source = tmp / f"{name}.asm"
-    source.write_text(module, encoding="ascii")
-    run = subprocess.run(
-        [required_tool("z80asm"), f"-o={tmp / (name + '.o')}", str(source)],
-        cwd=tmp,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode == 0, (name, run.stdout + run.stderr)
 
 
 def fn_size(module: str, name: str, tmp: Path) -> int:
@@ -1513,29 +1246,16 @@ def check_target(label: str, defines: tuple[str, ...], items: list[Case]) -> str
         c_size = sum(
             fn_size(modules["c"], n, tmp) for n in (ENTRY, "_note_file", "_word")
         )
-        groups = batches(items)
+        groups = script_batches([c.script for c in items], SCRIPT_BUDGET, BATCH_MAX)
+        link = (("_review_notes_notes_path", "_review_notes_cache_path"), (ENTRY,), extra)
         records = {}
         for kind in modules:
-            records[kind], _ = run_all(tmp, kind, modules[kind], text, extra, groups)
+            records[kind], _ = run_scripts(
+                tmp, kind, modules[kind], text, link, groups, RECORD, False
+            )
         branches: set[str] = set()
-        deep = [0, 0, 0, 0]
-        for index, (case, a, c) in enumerate(zip(items, records["asm"], records["c"])):
-            assert a[:R_DEEP] == c[:R_DEEP], (
-                f"{label}: ASM and C differ in case {index}: {case.p}\n asm {a.hex()}\n   c {c.hex()}"
-            )
-            assert a[R_DEEP] <= c[R_DEEP] and a[R_DEEP + 1] <= c[R_DEEP + 1], (
-                label,
-                "ASM stack deeper",
-                index,
-                a[R_DEEP:],
-                c[R_DEEP:],
-            )
-            deep = [
-                max(deep[0], a[R_DEEP]),
-                max(deep[1], a[R_DEEP + 1]),
-                max(deep[2], c[R_DEEP]),
-                max(deep[3], c[R_DEEP + 1]),
-            ]
+        deep = same_records(label, items, records["asm"], records["c"])
+        for index, (case, c) in enumerate(zip(items, records["c"])):
             branches |= check_model(f"{label} case {index}", case.p, c)
         missing = REQUIRED - branches
         assert not missing, (label, "named branches missed", sorted(missing))
@@ -1545,7 +1265,9 @@ def check_target(label: str, defines: tuple[str, ...], items: list[Case]) -> str
         c_cover, note_live, _ = cover_module(c_cover, "_note_file", free)
         hit = bytearray(COVER_SIZE)
         for kind, cover in (("casm", asm_cover), ("cc", c_cover)):
-            got, part = run_all(tmp, kind, cover, text, extra, groups, True)
+            got, part = run_scripts(
+                tmp, kind, cover, text, link, groups, RECORD, True
+            )
             assert [r[:R_DEEP] for r in got] == [r[:R_DEEP] for r in records["c"]], (
                 label,
                 kind,
@@ -1556,12 +1278,7 @@ def check_target(label: str, defines: tuple[str, ...], items: list[Case]) -> str
             ("ASM", asm_live, asm_cover),
             ("C", c_live + note_live, c_cover),
         ):
-            missed = [i for i in live if not seen(hit, i)]
-            assert not missed, (
-                label,
-                f"{kind} markers missed",
-                missed_lines(cover, missed),
-            )
+            check_markers(label, kind, hit, cover, live)
         # The record offset of every index 0..0xFFFE on both builds.
         sweep = [
             Case(
@@ -1597,39 +1314,18 @@ def check_target(label: str, defines: tuple[str, ...], items: list[Case]) -> str
                 log.hex(),
             )
             assert word(log, 4, 4) == 0xFFFF * 15, (label, kind, log.hex())
-        # Mutants: each must assemble (outside the try) and then fail.
-        probe = sorted(range(len(groups)), key=lambda i: -len(groups[i]))
-
-        def kill(entry: tuple[int, tuple[str, str, str]]) -> str:
-            n, (mutant, pattern, replacement) = entry
-            assert modules["asm"].count(pattern) == 1, (label, mutant, "pattern")
-            broken = modules["asm"].replace(pattern, replacement, 1)
-            assemble_alone(tmp, f"mutant{n}", broken)
-            for index in probe:
-                try:
-                    log = run_group(
-                        tmp, f"m{n}_{index}", broken, text, extra, groups[index], False
-                    )
-                except AssertionError:
-                    return mutant
-                start = sum(len(groups[i]) for i in range(index))
-                for at in range(len(groups[index])):
-                    if (
-                        log[at * RECORD : at * RECORD + R_DEEP]
-                        != records["c"][start + at][:R_DEEP]
-                    ):
-                        return mutant
-            raise AssertionError(f"{label}: mutant {mutant!r} survived")
-
-        # The unchanged ASM must survive, or a broken harness would kill all.
-        try:
-            kill((len(MUTANTS), ("identity", "rno_file:", "rno_file:")))
-        except AssertionError as error:
-            assert "survived" in str(error), error
-        else:
-            raise AssertionError(f"{label}: the unchanged ASM was killed")
-        with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
-            killed = list(pool.map(kill, enumerate(MUTANTS)))
+        killed = kill_mutants(
+            tmp,
+            label,
+            modules["asm"],
+            MUTANTS,
+            "rno_file:",
+            groups,
+            records["c"],
+            lambda tag, module, scripts: run_script(
+                tmp, tag, module, text, link, scripts, RECORD, False
+            ),
+        )
     return (
         f"[OK] REVIEW notes ASM vector: {label} ({len(items)} cases, {len(groups)} batches, "
         f"{len(branches)} named branches, {len(asm_live)} ASM and {len(c_live) + len(note_live)} "

@@ -6,21 +6,22 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 try:
     from check_tap_image import (
-        basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
+        CLASSIC_PACKED_END, basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
         validate_classic_boot_tap,
     )
-    from gen_assets import parse_screen_asset_equ
+    from gen_assets import classic_checksum, compress_zx0, parse_screen_asset_equ
     import gen_ula_3d_kernel
 except ModuleNotFoundError:
     from tools.check_tap_image import (
-        basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
+        CLASSIC_PACKED_END, basic_loader, code_pair, parse_blocks, parse_map, tap_block, tape_header,
         validate_classic_boot_tap,
     )
-    from tools.gen_assets import parse_screen_asset_equ
+    from tools.gen_assets import classic_checksum, compress_zx0, parse_screen_asset_equ
     from tools import gen_ula_3d_kernel
 
 
@@ -64,6 +65,7 @@ BOOT_SYMBOLS = (
     # C1: the 48K divMMC overlay cache.
     "ovl_div_ready",
 )
+BOOT_TABLES = ("ovl_atlas_table", "ovl_div_slots")
 # Banner texts in the loaded DAT. No resident code reads them on Classic, so
 # the map lacks them: take their offsets from screen.asm.
 BOOT_ASSETS = (
@@ -80,7 +82,7 @@ def write_boot_defs(map_path: Path, output: Path) -> None:
     symbols = parse_map(map_path.read_text(encoding="utf-8", errors="replace"))
     vector_symbol = "_spectrum_frame_clock_vector_reservation"
     missing = [
-        name for name in (*BOOT_SYMBOLS, vector_symbol) if name not in symbols
+        name for name in (*BOOT_SYMBOLS, *BOOT_TABLES, vector_symbol) if name not in symbols
     ]
     if missing:
         raise ValueError("resident map missing boot imports: " + ", ".join(missing))
@@ -92,7 +94,7 @@ def write_boot_defs(map_path: Path, output: Path) -> None:
         ";; Resident symbols used only during Classic cold boot",
         "",
     ]
-    lines.extend(f"DEFC {name} = ${symbols[name]:04X}" for name in BOOT_SYMBOLS)
+    lines.extend(f"DEFC {name} = ${symbols[name]:04X}" for name in (*BOOT_SYMBOLS, *BOOT_TABLES))
     offsets = parse_screen_asset_equ(SCREEN_ASM.read_text(encoding="utf-8"))
     lines.extend(
         f"DEFC {name} = ${symbols['asset_load_addr'] + offsets[name]:04X}"
@@ -109,7 +111,7 @@ def write_boot_defs(map_path: Path, output: Path) -> None:
 
 def assemble_boot(
     assembler: str, source: Path, build_dir: Path, binary: Path,
-) -> None:
+) -> int:
     # z80asm writes the object at -O plus the source path as given and does
     # not create directories: pass the repo-relative path and create its
     # directory, so a fresh build/ (clone, worktree, make clean) assembles.
@@ -154,9 +156,10 @@ def assemble_boot(
         raise ValueError("z80asm produced an empty Classic boot capsule")
     if size > RESIDENT_ORG - BOOT_ORG:
         raise ValueError("Classic boot capsule reaches resident ORG")
+    return boot_map["classic_unpack"]
 
 
-def package_tap(tap: bytes, boot: bytes) -> bytes:
+def resident_from_tap(tap: bytes) -> bytes:
     blocks = parse_blocks(tap)
     if len(blocks) != 4:
         raise ValueError(f"expected standard four-block TAP, found {len(blocks)} blocks")
@@ -170,15 +173,41 @@ def package_tap(tap: bytes, boot: bytes) -> bytes:
     if int.from_bytes(code_header[13:15], "little") != RESIDENT_ORG:
         raise ValueError("input TAP resident CODE does not load at 0x7000")
 
-    loader = basic_loader(BOOT_ORG - 1, 2, RESIDENT_ORG)
+    code = blocks[3][1]
+    if not code or int.from_bytes(code_header[11:13], "little") != len(code):
+        raise ValueError("input TAP resident CODE length differs")
+    return code
+
+
+def unpack_defs(code: bytes, stream: bytes, delta: int) -> str:
+    source = CLASSIC_PACKED_END - len(stream)
+    gap = CLASSIC_PACKED_END - RESIDENT_ORG - len(code)
+    if source <= RESIDENT_ORG or gap < max(1, delta):
+        raise ValueError(f"Classic ZX0 overlap margin {gap} below required delta {delta}")
+    return (f"DEFC cbz_source = {source}\n"
+            f"DEFC cbz_input_end = {CLASSIC_PACKED_END}\n"
+            f"DEFC cbz_size = {len(code)}\n"
+            f"DEFC cbz_checksum = {classic_checksum(code)}\n")
+
+
+def package_tap(tap: bytes, boot: bytes, stream: bytes | None = None,
+                entry: int = RESIDENT_ORG, intro: bytes = b"") -> bytes:
+    packed_org = None
+    payload = code_pair("BOOT", boot, BOOT_ORG)
+    if stream is None:
+        payload += code_pair("SHATRANJ", resident_from_tap(tap), RESIDENT_ORG)
+        loader = basic_loader(BOOT_ORG - 1, 2, entry)
+    else:
+        # INTRO goes first so the loading screen is up before the long blocks.
+        packed_org = CLASSIC_PACKED_END - len(stream)
+        payload = code_pair("INTRO", intro, CLASSIC_PACKED_END) + payload + code_pair(
+            "ZX0", stream, packed_org
+        )
+        loader = basic_loader(BOOT_ORG - 1, 3, entry, CLASSIC_PACKED_END)
     basic_header = tape_header(0, "Loader", len(loader), 10, len(loader))
-    resident_pair = tap_block(0, code_header) + tap_block(0xFF, blocks[3][1])
-    result = (
-        tap_block(0, basic_header) + tap_block(0xFF, loader)
-        + code_pair("BOOT", boot, BOOT_ORG) + resident_pair
-    )
+    result = tap_block(0, basic_header) + tap_block(0xFF, loader) + payload
     validate_classic_boot_tap(
-        result, boot, BOOT_ORG, RESIDENT_ORG, BOOT_ORG - 1, RESIDENT_ORG,
+        result, boot, BOOT_ORG, RESIDENT_ORG, BOOT_ORG - 1, entry, packed_org, intro,
     )
     return result
 
@@ -190,16 +219,24 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--assembler", required=True)
     parser.add_argument("--tap", type=Path, required=True)
+    parser.add_argument("--zx0", default="z88dk-zx0")
     args = parser.parse_args(argv)
 
     try:
         args.build_dir.mkdir(parents=True, exist_ok=True)
         defs = args.build_dir / "classic_boot_defs.asm"
         binary = args.build_dir / "SHATRANJ_CLASSIC_BOOT.bin"
+        tap = args.tap.read_bytes()
+        code = resident_from_tap(tap)
+        with tempfile.TemporaryDirectory() as work:
+            stream, delta = compress_zx0(code, args.zx0, Path(work), "resident")
         write_boot_defs(args.map, defs)
-        assemble_boot(args.assembler, args.source.resolve(), args.build_dir.resolve(), binary)
+        with defs.open("a", encoding="ascii") as output:
+            output.write(unpack_defs(code, stream, delta))
+        entry = assemble_boot(args.assembler, args.source.resolve(), args.build_dir.resolve(), binary)
         capsule = binary.read_bytes()
-        packed = package_tap(args.tap.read_bytes(), capsule)
+        intro = binary.with_name(binary.stem + "_intro.bin").read_bytes()
+        packed = package_tap(tap, capsule, stream, entry, intro)
         args.tap.write_bytes(packed)
     except (OSError, ValueError) as exc:
         print(f"[ERR] Classic boot package: {exc}", file=sys.stderr)
@@ -207,7 +244,8 @@ def main(argv: list[str]) -> int:
 
     print(
         f"[OK] Classic boot capsule: {len(capsule)} bytes at "
-        f"0x{BOOT_ORG:04X}; TAP {len(packed)} bytes"
+        f"0x{BOOT_ORG:04X}; INTRO {len(intro)} bytes at 0x{CLASSIC_PACKED_END:04X}; "
+        f"ZX0 {len(code)} -> {len(stream)} bytes (delta {delta}); TAP {len(packed)} bytes"
     )
     return 0
 

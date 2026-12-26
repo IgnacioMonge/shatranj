@@ -8,7 +8,7 @@ INCLUDE "next_graphics_defs.asm"
     jp _spectrum_render_board_coords
     jp _spectrum_render_board_coord_mark
     jp _spectrum_render_status
-    jp _spectrum_render_status_error
+    jp next_retired_timer_char
     jp _spectrum_render_clock
     jp _spectrum_render_game_timer_clear
     jp next_retired_timer_char   ; retain retired slots; no resident stubs
@@ -41,7 +41,7 @@ INCLUDE "next_graphics_defs.asm"
     jp compute_attr_base
     jp draw_one_board_square
     jp next_marker_set_hint_current_square
-    jp next_marker_set_mark_current_square
+    jp next_retired_timer_char   ; retired: its callers are in this page
     jp draw_square_mark
     jp next_draw_legal_hints
     jp clear_right_pixel_band_abs

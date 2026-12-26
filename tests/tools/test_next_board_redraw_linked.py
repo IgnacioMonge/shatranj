@@ -5,13 +5,75 @@ import subprocess
 import sys
 import tempfile
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 
 def occupied(board, flipped):
     return sorted(
         63 - i if flipped else i for i, piece in enumerate(board) if piece != ord(".")
     )
+
+
+def check_extension(image, address):
+    import z80
+
+    cpu = z80.Z80Machine()
+    cpu.set_memory_block(0, bytes(image))
+    cpu.set_memory_block(0x2000, bytes(image[:0x2000]))
+    cpu.set_breakpoint(0x6000)
+    rows, writes = {}, []
+    cpu.set_input_callback(lambda port: rows.get(port >> 8, 255))
+    cpu.set_output_callback(lambda port, value: writes.append((port, value)))
+
+    def call(name):
+        cpu.pc, cpu.sp = address(name), 0xFF00
+        cpu.set_memory_block(cpu.sp, b"\x00\x60")
+        cpu.ticks_to_stop = 100000
+        for _ in range(8):
+            cpu.run()
+            if cpu.pc == 0x6000:
+                assert cpu.sp == 0xFF02
+                return cpu.l
+        raise AssertionError(name)
+
+    def press(*ports):
+        for row in ports:
+            rows[row] = 0xFE
+        call("next_ext_input_frame_tick")
+        rows.clear()
+        call("next_ext_input_frame_tick")
+
+    for modifier, event in ((None, ord("a")), (0x7F, 0x8A), (0xF7, 0x90)):
+        press(0xFD)  # A
+        press(0xFB)  # Q
+        if modifier:
+            press(0xFE, modifier)
+            press(0xFD)
+        assert call("_spectrum_key_poll") == event
+        assert call("_spectrum_key_poll") == (0 if modifier else ord("q"))
+        assert call("_spectrum_key_poll") == 0
+    press(0xFD)
+    call("next_ext_input_flush")
+    assert call("_spectrum_key_poll") == 0
+
+    cpu.set_memory_block(address("piece_slot_squares"), b"\xff" * 64 + bytes(32))
+    for square in range(64):
+        row, col = divmod(square, 8)
+        cpu.memory[address("board_row")] = row
+        cpu.memory[address("board_col")] = col
+        cpu.a = ord(".")
+        call("next_ext_draw_one_board_square")
+        assert writes[-1] == (0x57, 0x80 + 12 + ((row + col) & 1))
+        call("next_ext_marker_set_hint")
+        assert writes[-1] == (0x57, 0x80 + 22)
+        for selected in (0, 1):
+            cpu.memory[address("tmp_attr")] = selected
+            call("next_ext_draw_square_mark")
+            assert writes[-1] == (0x57, 0x80 + 24 + selected)
+        cpu.a = ord(".")
+        call("next_ext_draw_one_board_square")
+        assert cpu.memory[address("marker_slot_squares")] == 255
+        assert cpu.memory[address("marker_slot_flags")] == 0
 
 
 def check(build):
@@ -31,6 +93,8 @@ def check(build):
     assert len(extension) <= offset and offset + len(assets) <= 0x2000
     image[: len(extension)] = extension
     image[offset : offset + len(assets)] = assets
+
+    check_extension(image, address)
 
     # After e2e4, with a7a5 undone. The repaint starts with a5's slot occupied.
     board = bytearray(b"rnbqkbnrpppppppp" + b"." * 32 + b"PPPPPPPPRNBQKBNR")

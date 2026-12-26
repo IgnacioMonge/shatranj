@@ -7,7 +7,7 @@ note_store() (APP_FILE_KEYS_ASM=1, plus the session_fact_* entries and the
 app_submit_game_active() accessor that note_store() reads the game state
 through, linked as real code and left out of the ASM size) and with their
 C reference (APP_FILE_KEYS_ASM=0). Both run under the harness of
-test_c2asm_app_ux_res.py. Every callee is a stub that logs, in call order,
+c2asm_calls.Family. Every callee is a stub that logs, in call order,
 its index, its arguments (the text behind text arguments, the journal
 record byte for byte), the variables (review_reason_shown, confirm_action,
 the session state, spectrum_stj_info) and the first bytes of local_input,
@@ -36,15 +36,15 @@ from __future__ import annotations
 import random
 import re
 
-from c2asm_vectors import Vector
-from test_c2asm_app_ux_res import (
+from c2asm_calls import (
     FACT_STORAGE,
     LI_ADDR,
     Family,
     Layout,
-    harness,
-    stub_text,
+    pair_harness,
+    pair_stub_text,
 )
+from c2asm_vectors import Vector
 
 ENTRIES = ("setup_review_key", "fileui_process_key", "note_store")
 RETURNS = (0, 1, 0)
@@ -61,6 +61,7 @@ LAYOUT = Layout(
         ("_confirm_action", 1),
         ("_netchesszx_session_state", STATE_SIZE),
         ("_spectrum_stj_info", INFO_SIZE),
+        ("_setup_restart_requested", 1),
     ),
     args=1,
     li=LI_SIZE,
@@ -119,12 +120,23 @@ EXTRA = (
 _spectrum_app_overlay_load_error:
     DEFM "File read failed"
     DEFB 0
+; The failure exit of fileui_save_selected (test_c2asm_file_save_res.py). Its
+; return address, one word more than the C uses, is left out of the stack check.
+fss_fail:
+    pop hl
+    ld (fss_return),hl
+    call _about_restore_game
+    ld hl,_spectrum_app_overlay_load_error
+    call _notify_error
+    ld hl,(fss_return)
+    jp (hl)
+fss_return: DEFW 0
 """
 )
 
 
 def keys_harness(cover: bool, entries) -> str:
-    return harness(
+    return pair_harness(
         LAYOUT,
         cover,
         entries,
@@ -215,6 +227,7 @@ def case(
     notes=0,
     queue=b"",
     text=b"",
+    cpu=0,
     offset=9,
     mut=None,
 ) -> bytes:
@@ -238,6 +251,7 @@ def case(
             "_confirm_action": confirm,
             "_netchesszx_session_state": int.from_bytes(state, "little"),
             "_spectrum_stj_info": int.from_bytes(info, "little"),
+            "_setup_restart_requested": cpu,
         },
         li=bytes(li),
         queue=queue,
@@ -312,6 +326,7 @@ def directed(rng: random.Random) -> list[tuple[str, bytes]]:
                             1,
                             key=key,
                             confirm=rng.choice(CONFIRMS),
+                            cpu=4 if refresh == 1 else 0,
                             queue=(send, refresh),
                             mut=[],
                         ),
@@ -550,7 +565,7 @@ MUTANTS = (
     ("file menu keys", r"and\s+0xfe(\s+cp\s+0x90)", r"and 0xff\1"),
     ("file menu value", r"cp\s+0x90", "cp 0x92"),
     ("file key restored", r"(jr\s+z,afk_close\s+)ld\s+a,l(\s+push\s+af)", r"\1nop\2"),
-    ("fail restore", r"(afk_fail:\s+)call\s+_about_restore_game", r"\1nop"),
+    ("fail exit", r"(afk_fail:\s+)call\s+fss_fail", r"\1nop"),
     ("file fail test", r"jr\s+z,afk_fail", "jr nz,afk_fail"),
     ("file load value", r"sub\s+2(\s+jr\s+z,afk_load)", r"sub 1\1"),
     ("file load test", r"jr\s+z,afk_load", "jr nz,afk_load"),
@@ -575,11 +590,6 @@ MUTANTS = (
     ),
     ("file close test", r"(cp\s+0x8a\s+)jr\s+z,afk_close", r"\1jr nz,afk_close"),
     ("file menu test", r"(cp\s+0x90\s+)jr\s+z,afk_close", r"\1jr nz,afk_close"),
-    (
-        "file fail text",
-        r"(afk_fail:\s+call\s+_about_restore_game\s+ld\s+hl,)_spectrum_app_overlay_load_error",
-        r"\1srk_empty",
-    ),
     # note_store
     ("active read", r"(call\s+_app_submit_game_active\s+)ld\s+a,l", r"\1ld a,0"),
     ("over read", r"call\s+_session_fact_game_over", "xor a"),
@@ -633,7 +643,7 @@ FAMILY = FileKeysFamily(
     NATIVE,
     ENTRIES,
     keys_harness,
-    stub_text(STUBS, ARGUMENTS, RESULTS),
+    pair_stub_text(STUBS, ARGUMENTS, RESULTS),
     MUTANTS,
     BATCH,
     probe_batches=16,

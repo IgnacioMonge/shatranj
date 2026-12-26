@@ -70,6 +70,7 @@ uint8_t session_emit_decision(SessionAction *actions,
 uint8_t session_next_tx_id(SessionState *state);
 uint8_t session_next_delivery_id(SessionState *state);
 void session_clear_duplicate(SessionState *state);
+void session_clear_position_latches(SessionState *state);
 void session_drop_restore_cache(SessionState *state);
 uint8_t session_build_restore_chunk(const SessionWorkspace *workspace,
                                     uint8_t chunk,

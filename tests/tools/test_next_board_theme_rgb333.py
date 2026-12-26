@@ -338,13 +338,12 @@ class NextBoardThemeRgb333Tests(unittest.TestCase):
         # LEFT/RIGHT move between BOARD's swatches, previewing each theme.
         focus = block(self.setup, "su_focus_board:", "su_focus_paint:")
         self.assertIn("call su_cycle_choice", focus)
-        self.assertIn("set 3, (hl)", focus)
+        self.assertIn("ld a, FLAG_SUPPRESS", focus)
         self.assertNotIn("IFDEF NETCHESSZX_NEXT", focus)
 
         select = block(self.setup, "su_select_board:", "su_select_set:")
         self.assertIn("ld (_setup_game_focus), a", select)
-        self.assertIn("call su_set_defined_row", select)
-        self.assertIn("jp su_after_game_select", select)
+        self.assertIn("jp su_list_stored", select)
 
         apply_action = block(
             (ROOT / "src/spectrum/ui/setup.c").read_text(encoding="utf-8"),
@@ -420,7 +419,7 @@ PUBLIC _setup_defined_mask, _setup_cursor, _setup_config_dirty
 PUBLIC _setup_action_focus, _setup_room_editing, _setup_edit_row
 PUBLIC _netchesszx_review_flags, _setup_edit_backup
 PUBLIC _netchesszx_direct_host, _last_ip
-PUBLIC _spectrum_next_3d_start_view, _netchesszx_audio_mute
+PUBLIC _spectrum_next_3d_start_view, _netchesszx_audio_mute, _netchesszx_cpu_level
 PUBLIC _input_edit_setup_line_ovl, _spectrum_gui_edit_show
 PUBLIC _setup_port_text, _setup_timezone_text, _setup_time_focus, _netchesszx_mqtt_code
 PUBLIC _edit_max
@@ -463,6 +462,7 @@ _netchesszx_direct_host: DEFB 0
 _last_ip: DEFB 0
 _spectrum_next_3d_start_view: DEFB 0
 _netchesszx_audio_mute: DEFB 0
+_netchesszx_cpu_level: DEFB 0
 _edit_max: DEFB 0
 
 PUBLIC test_start, test_done
@@ -603,6 +603,7 @@ test_done:
             harness.write_text(
                 """SECTION code_user
     ORG 0xa000
+    INCLUDE "asm/next/board3d_contract.inc"
     jp test_start
 SECTION bss_user
     ORG 0xf100
@@ -769,7 +770,7 @@ test_start:
     ld hl, 0xc9fb
     ld (0x0038), hl
     DEFB 0xed, 0x91, 0x51, 32
-    DEFB 0xed, 0x91, 0x52, 80
+    DEFB 0xed, 0x91, 0x52, B3_KERNEL_PAGE
     ld hl, mock_kernel
     ld de, 0x4000
     ld bc, mock_kernel_end - mock_kernel
@@ -799,7 +800,7 @@ test_start:
     ld a, 1
     ld (next3d_cache_dirty), a
     call next3d_present
-    DEFB 0xed, 0x91, 0x52, 80
+    DEFB 0xed, 0x91, 0x52, B3_KERNEL_PAGE
     ld a, (0x5e00)
     ld (0xf002), a
     ld a, (0x5e01)
@@ -829,7 +830,7 @@ test_start:
     ld (next3d_mode), a
     call next3d_refresh
     call next3d_present
-    DEFB 0xed, 0x91, 0x52, 80
+    DEFB 0xed, 0x91, 0x52, B3_KERNEL_PAGE
     ld a, (0x5e02)
     ld (0xf006), a
     DEFB 0xed, 0x91, 0x52, 10

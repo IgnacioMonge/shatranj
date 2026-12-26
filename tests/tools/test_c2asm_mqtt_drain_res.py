@@ -3,17 +3,21 @@
 
 The production net.c and platform.c are compiled with zcc; the pump and the
 real UART ring wrappers are extracted from that output and driven by stubbed
-_net_uart_ready/_net_uart_read backends on Classic and Next.
+_net_uart_ready/_net_uart_read backends on Classic and Next. SpectraNext
+drains a socket instead: its ASM and its C body run with the same scripted
+spxn_poll/spxn_recv, and every register those stubs return is scrambled.
 """
 
 from __future__ import annotations
 
 import random
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
+from c2asm_calls import helpers
+from c2asm_vectors import ALL_TARGETS, TARGETS, Vector, compile_functions
 
 HW_MAX = 768
 UART_RING = 0x5B00  # NETCHESSZX_LOWRAM_UART_RING_ADDR: page-aligned
@@ -466,7 +470,189 @@ def run_background_pump() -> int:
     return len(cases)
 
 
+SOCKET_HARNESS = f"""
+SECTION code_user
+test_start:
+    ld sp,0xff00
+    ld ix,0x1234
+    ld iy,0x5c3a
+    ld hl,(arg)
+    call _mqtt_drain_uart_budget
+    ld a,l
+    ld (return_value),a
+    ld (saved_sp),sp
+    ld (saved_ix),ix
+    ld (saved_iy),iy
+    xor a
+    ld (test_result),a
+test_done:
+    jp test_done
+_spxn_poll:
+    ld a,'P'
+    call log_call
+    ld hl,(poll_result)
+scramble:
+    ld a,0xa7
+    ld bc,0xdead
+    ld de,0xbeef
+    or a
+    scf
+    ret
+; Callee: int16_t spxn_recv(void *buffer, uint16_t length).
+_spxn_recv:
+    ld a,'R'
+    call log_call
+    pop hl
+    pop de
+    pop bc
+    push hl
+    ld (recv_buffer),de
+    ld (recv_length),bc
+    ld bc,(recv_result)
+    bit 7,b
+    jr nz,recv_return
+    ld a,b
+    or c
+    jr z,recv_return
+    ld hl,recv_data
+    ldir
+recv_return:
+    ld hl,(recv_result)
+    jr scramble
+_mqtt_abort_stream_mode:
+    ld a,'A'
+    call log_call
+    xor a
+    ld (_mqtt_stream_active),a
+    ld hl,0x5a5a
+    jr scramble
+log_call:
+    ld hl,(calls_end)
+    ld (hl),a
+    inc hl
+    ld (calls_end),hl
+    ret
+test_result: DEFB 255
+arg: DEFW 0
+return_value: DEFB 0
+saved_sp: DEFW 0
+saved_ix: DEFW 0
+saved_iy: DEFW 0
+poll_result: DEFW 0
+recv_result: DEFW 0
+recv_buffer: DEFW 0
+recv_length: DEFW 0
+calls_end: DEFW calls
+calls: DEFS 8
+_mqtt_stream_active: DEFB 0
+_mqtt_stream_len: DEFB 0
+_mqtt_discard_remaining: DEFW 0
+recv_data: DEFS 256
+_mqtt_stream: DEFS {STREAM_MAX}
+stream_guard: DEFB 0
+"""
+SOCKET_STATE = (
+    "return_value", "saved_sp", "saved_ix", "saved_iy", "recv_buffer",
+    "recv_length", "calls", "_mqtt_stream_active", "_mqtt_stream_len",
+    "_mqtt_discard_remaining",
+)
+# (pattern, replacement): each must match once in the ASM and fail.
+SOCKET_MUTANTS = (
+    (r"bit\s+7,h", "bit 7,l"),
+    (r"and\s+0x86", "and 0x84"),
+    (r"and\s+0x86", "and 0x06"),
+    (r"bit\s+2,a", "bit 1,a"),
+    (r"cp\s+223", "cp 224"),
+    (r"sub\s+32", "sub 31"),
+    (r"jr\s+nc,mqtt_drain_recv", "jr c,mqtt_drain_recv"),
+    (r"(ld\s+\(_mqtt_discard_remaining\)),hl", r"\1,bc"),
+    (r"(sbc\s+hl,bc\s+ld\s+\(_mqtt_discard)", r"add hl,bc\n ld (_mqtt_discard"),
+    (r"inc\s+c", "nop"),
+    (r"add\s+a,c", "add a,b"),
+    (r"call\s+_mqtt_abort_stream_mode", "nop"),
+)
+
+
+def socket_cases() -> list[dict]:
+    """Returned lengths follow spxn_recv's contract: at most the asked room."""
+    rng = random.Random(0x5350)
+    cases = []
+    for flags in (4, 4, 4, 0x86, -1, 0, 0x79, 2, 0x80, -257):
+        for length in (0, 160, 222, 223):
+            for discard in (0, 1, 64, 0x100) if flags & 4 else (0,):
+                budget = rng.choice((1, 63, 64, 64, 64, 255))
+                room = min(budget, discard or STREAM_MAX - length)
+                cases.append({
+                    "arg": budget, "poll_result": flags & 0xFFFF,
+                    "recv_result": rng.choice(
+                        (room, room, 1, rng.randint(1, max(room, 1)), 0, -1 & 0xFFFF)
+                    ) if room else 0,
+                    "_mqtt_stream_active": 1,
+                    "_mqtt_stream_len": length,
+                    "_mqtt_discard_remaining": discard,
+                })
+    return cases + [{**cases[0], "_mqtt_stream_active": 0}]
+
+
+def run_socket(defines: tuple[str, ...]) -> str:
+    data = bytes((i * 7 + 1) & 0xFF for i in range(256))
+    cases = socket_cases()
+
+    def run(vector: Vector, case: dict) -> tuple:
+        def seed(patch) -> None:
+            for label, value in case.items():
+                size = 1 if label in ("_mqtt_stream_active", "_mqtt_stream_len") else 2
+                patch(label, value.to_bytes(size, "little"))
+            patch("recv_data", data)
+            patch("_mqtt_stream", STREAM_SEED)
+
+        ram = vector.run(seed, counter=100_000)
+        assert ram.abi() == (0xFF00, 0x1234, 0x5C3A), (case, ram.abi())
+        return tuple(ram.data(label, 8 if label == "calls" else 2)
+                     if label not in ("return_value", "_mqtt_stream_active",
+                                      "_mqtt_stream_len") else ram.byte(label)
+                     for label in SOCKET_STATE) + (ram.data("_mqtt_stream", STREAM_MAX + 1),)
+
+    with tempfile.TemporaryDirectory(prefix="c2asm_mqtt_socket_") as directory:
+        tmp = Path(directory)
+        bodies = [
+            compile_functions(
+                "src/spectrum/transport/net.c", ("mqtt_drain_uart_budget",),
+                defines + (f"-DMQTT_DRAIN_ASM={native}",), tmp,
+            ).split("\n\tSECTION ", 1)[0]
+            for native in (0, 1)
+        ]
+        assert "mqtt_drain_readable:" not in bodies[0] and "mqtt_drain_readable:" in bodies[1]
+        c_vector, asm_vector = (
+            Vector(tmp, f"socket_{i}", SOCKET_HARNESS + body + helpers(), ["__SDCC_IX"])
+            for i, body in enumerate(bodies)
+        )
+        want = [run(c_vector, case) for case in cases]
+        for case, expected in zip(cases, want):
+            got = run(asm_vector, case)
+            assert got == expected, (case, got, expected)
+        calls = {w[SOCKET_STATE.index("calls")].rstrip(b"\0") for w in want}
+        assert calls == {b"", b"P", b"PA", b"PR", b"PRA"}, calls
+        for n, (pattern, replacement) in enumerate(SOCKET_MUTANTS):
+            mutated, count = re.subn(pattern, replacement, bodies[1])
+            assert count == 1, (pattern, count)
+            mutant = Vector(
+                tmp, f"socket_mutant_{n}", SOCKET_HARNESS + mutated + helpers(), ["__SDCC_IX"]
+            )
+            for case, expected in zip(cases, want):
+                try:
+                    if run(mutant, case) != expected:
+                        break
+                except AssertionError:
+                    break
+            else:
+                raise AssertionError(f"mutant {pattern!r} -> {replacement!r} survived")
+    return f"{len(cases)} cases, {len(SOCKET_MUTANTS)} mutants caught"
+
+
 def main() -> int:
+    for _label, _next, defines in ALL_TARGETS[len(TARGETS):]:
+        print(f"SpectraNext MQTT socket drain: ASM = C ({run_socket(defines)})")
     for label, next_target, defines in TARGETS:
         count = run_target(label, next_target, defines)
         print(f"Resident MQTT UART pump ASM vector passed ({label}, {count} cases)")

@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-enum { SPECTRUM_PANEL_MOVES, SPECTRUM_PANEL_CHAT, SPECTRUM_PANEL_INFO };
+enum { SPECTRUM_PANEL_MOVES, SPECTRUM_PANEL_CHAT, SPECTRUM_PANEL_INFO,
+       SPECTRUM_PANEL_ANALYSIS };
 void spectrum_info_show_game(uint8_t panel) __z88dk_fastcall;
 #ifndef NETCHESSZX_CLASSIC_BOOT
 void spectrum_info_show_setup(void);

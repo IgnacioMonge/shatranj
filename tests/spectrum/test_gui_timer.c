@@ -217,6 +217,17 @@ static void test_notice_lifetimes(void)
         assert(strcmp(rendered_notice, "Retry") == 0);
         assert(rendered_notice_kind == (kind ? 'E' : 'N'));
     }
+    /* An error with a lifetime expires to a blank plain notice. */
+    notice_renders = 0u;
+    notify_internal("Illegal move", 1u, 0u, 2u);
+    assert(notice_renders == 1u && rendered_notice_kind == 'E');
+    spectrum_gui_present_tick(0u);
+    assert(notice_renders == 1u);
+    spectrum_gui_present_tick(0u);
+    assert(notice_renders == 2u);
+    assert(rendered_notice[0] == '\0' && rendered_notice_kind == 'N');
+    spectrum_gui_draw_status();
+    assert(notice_renders == 3u && rendered_notice_kind == 'N');
     for (kind = 0u; kind < 3u; ++kind) {
         about_visible = 0u;
         notice_renders = 0u;

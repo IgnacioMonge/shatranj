@@ -4,7 +4,6 @@ PUBLIC _spectrum_render_board
 PUBLIC _spectrum_render_board_area
 PUBLIC _spectrum_restore_game_center
 PUBLIC _spectrum_render_status
-PUBLIC _spectrum_render_status_error
 PUBLIC _spectrum_render_clock
 PUBLIC _spectrum_render_game_timer_clear
 PUBLIC _spectrum_render_turn_label
@@ -15,13 +14,8 @@ PUBLIC _spectrum_render_connection
 PUBLIC _spectrum_render_menu
 PUBLIC _spectrum_info_show_game
 PUBLIC _spectrum_render_board_coord_mark
-IFNDEF NETCHESSZX_CLASSIC_BOOT
-PUBLIC _spectrum_info_show_setup
-PUBLIC _spectrum_info_show_game_setup
-ELSE
 PUBLIC game_setup_msg
 PUBLIC session_setup_msg
-ENDIF
 PUBLIC _spectrum_info_show_preflight
 PUBLIC _spectrum_info_clear_tail
 PUBLIC _spectrum_info_line
@@ -67,7 +61,6 @@ PUBLIC _netchesszx_asm_menu_roll
 PUBLIC _netchesszx_asm_menu_key
 PUBLIC _netchesszx_config_load_overlay
 PUBLIC _netchesszx_config_save_overlay
-PUBLIC _netchesszx_config_defaults_overlay
 PUBLIC _spectrum_board_view_redraw_square
 PUBLIC _spectrum_board_view_flipped
 
@@ -117,7 +110,6 @@ SPECTRUM_OVL_TIME_CONFIG_COMMIT EQU 3
 SPECTRUM_OVL_CONFIG EQU 15
 SPECTRUM_OVL_CONFIG_LOAD EQU 0
 SPECTRUM_OVL_CONFIG_SAVE EQU 1
-SPECTRUM_OVL_CONFIG_DEFAULTS EQU 2
 DEFC _spectrum_board_view_redraw_square = _spectrum_gui_redraw_square
 DEFC _spectrum_board_view_flipped = _spectrum_gui_board_flipped
 expand_2x EQU NETCHESSZX_ASSET_BASE
@@ -178,7 +170,6 @@ NETCHESSZX_CHAT_LINES_BASE EQU 0x5d96
 SECTION bss_user
 
 board_ptr:    DEFS 2
-notice_ptr:   DEFS 2
 text_ptr:     DEFS 2
 move_ptr:     DEFS 2
 tmp_row:      DEFS 1
@@ -189,12 +180,8 @@ tmp_scan:     DEFS 1
 current_attr: DEFS 1
 board_row:    DEFS 1
 board_col:    DEFS 1
-board_iter:   DEFS 2
-piece_row:    DEFS 1
-piece_col:    DEFS 1
 piece_char:   DEFS 1
 piece_scan:   DEFS 1
-conn_attr:    DEFS 1
 sprite_ptr:   DEFS 2
 mark_mode:    DEFS 1
 INCLUDE "asm/platform/input_state.inc"

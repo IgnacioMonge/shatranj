@@ -21,7 +21,7 @@ from c2asm_vectors import (
     compile_module,
     link_and_run,
 )
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/common/savegame/journal.c"
 CODEC = ROOT / "asm/overlay/journal/stj_codec.asm"

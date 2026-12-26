@@ -13,6 +13,7 @@ INPUT = Path("asm/platform/input_scan.inc")
 INPUT_FILES = tuple(Path(f"asm/platform/input_{part}.inc")
                     for part in ("scan", "tick", "queue", "state", "state_extern"))
 BOARD_VIEW = Path("asm/spectrum/board_hints_view.inc")
+BOARD_VIEW_CORE = Path("asm/ula/board_hints_view_core.inc")
 BOARD_NEXT_VIEW = Path("asm/next/board_hints_next_view.inc")
 RULES_VIEW = Path("asm/spectrum/rules_hints_view.inc")
 SETUP_HEADER = Path("src/spectrum/ui/setup.h")
@@ -29,6 +30,7 @@ OWNED_FILES = (
     RULES,
     *INPUT_FILES,
     BOARD_VIEW,
+    BOARD_VIEW_CORE,
     BOARD_NEXT_VIEW,
     RULES_VIEW,
     SETUP_HEADER,
@@ -112,7 +114,12 @@ def check_root(root: Path) -> list[str]:
     screen = "\n".join(texts[path] for path in SCREEN_FILES)
     rules = texts[RULES]
     input_kernel = "\n".join(texts[path] for path in INPUT_FILES)
-    board_view = texts[BOARD_VIEW] + texts[Path("asm/next/board_hints_view.inc")] + texts[BOARD_NEXT_VIEW]
+    board_view = (
+        texts[BOARD_VIEW]
+        + texts[BOARD_VIEW_CORE]
+        + texts[Path("asm/next/board_hints_view.inc")]
+        + texts[BOARD_NEXT_VIEW]
+    )
     rules_view = texts[RULES_VIEW]
 
     _forbid(
@@ -129,7 +136,7 @@ def check_root(root: Path) -> list[str]:
             "next_draw_legal_hints:",
             "_spectrum_key_edit_pressed:",
             "spectrum_key_scan_raw:",
-            "skp_repeatable:",
+            "skp_delays:",
         ),
         "render source",
     )

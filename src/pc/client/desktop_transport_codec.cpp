@@ -152,12 +152,10 @@ void DesktopTransportCodec::clear()
     clearMqtt();
 }
 
-QVector<QByteArray> DesktopTransportCodec::feedMqtt(
-    const QByteArray &data,
-    bool *malformed,
-    QVector<uint16_t> *discardedQos1Ids)
+QVector<DesktopTransportCodec::MqttFeedEvent>
+DesktopTransportCodec::feedMqttOrdered(const QByteArray &data, bool *malformed)
 {
-    QVector<QByteArray> packets;
+    QVector<MqttFeedEvent> events;
     if (malformed != nullptr) {
         *malformed = false;
     }
@@ -212,9 +210,8 @@ QVector<QByteArray> DesktopTransportCodec::feedMqtt(
             }
             if (mqttDiscardRemaining_ == 0u) {
                 if (mqttDiscardStage_ == MqttDiscardStage::Body &&
-                    mqttDiscardPacketId_ != 0u &&
-                    discardedQos1Ids != nullptr) {
-                    discardedQos1Ids->append(mqttDiscardPacketId_);
+                    mqttDiscardPacketId_ != 0u) {
+                    events.append(MqttFeedEvent{QByteArray(), mqttDiscardPacketId_});
                 }
                 mqttDiscardStage_ = MqttDiscardStage::Body;
                 mqttDiscardTopicRemaining_ = 0u;
@@ -235,7 +232,7 @@ QVector<QByteArray> DesktopTransportCodec::feedMqtt(
             if (malformed != nullptr) {
                 *malformed = true;
             }
-            return packets;
+            return events;
         }
         if (packetLength > static_cast<int>(NETCHESSZX_MQTT_PACKET_MAX)) {
             const uint8_t qos =
@@ -254,8 +251,27 @@ QVector<QByteArray> DesktopTransportCodec::feedMqtt(
         mqttBuffer_.append(data.constData() + consumed, copied);
         consumed += copied;
         if (mqttBuffer_.size() == packetLength) {
-            packets.append(mqttBuffer_);
+            events.append(MqttFeedEvent{mqttBuffer_, 0u});
             mqttBuffer_.clear();
+        }
+    }
+    return events;
+}
+
+QVector<QByteArray> DesktopTransportCodec::feedMqtt(
+    const QByteArray &data,
+    bool *malformed,
+    QVector<uint16_t> *discardedQos1Ids)
+{
+    QVector<QByteArray> packets;
+    const QVector<MqttFeedEvent> events = feedMqttOrdered(data, malformed);
+    for (const MqttFeedEvent &event : events) {
+        if (event.discardedQos1PacketId != 0u) {
+            if (discardedQos1Ids != nullptr) {
+                discardedQos1Ids->append(event.discardedQos1PacketId);
+            }
+        } else {
+            packets.append(event.packet);
         }
     }
     return packets;

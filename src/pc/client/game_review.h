@@ -36,8 +36,9 @@ struct Game {
 bool load(const QString &path, Game *out, QString *error);
 
 // Shared STJ1/STJ2 integrity gate: header, exact file size, body CRC and
-// each word's form, notes included (not the moves' legality). On failure
-// header is unchanged and error (if any) is set.
+// each word's form, notes included (not the moves' legality). A legacy
+// snapshot gives version 0 and only the snapshot. On failure header is
+// unchanged and error (if any) is set.
 bool stjHeader(const QByteArray &bytes, netchesszx_review_header_t *header, QString *error);
 
 // True when stjHeader's error says the file is a newer STJ version.

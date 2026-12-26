@@ -11,6 +11,10 @@ extern uint16_t esx_count;
 extern uint16_t esx_result;
 void esx_fopen(const char *path) __z88dk_fastcall;
 void esx_fcreate(const char *path) __z88dk_fastcall;
+#ifdef NETCHESSZX_SPECTRANEXT
+void esx_mkdir(const char *path) __z88dk_fastcall;
+typedef char review_notes_dir_is_cfg[sizeof(STUDY_DIR) == 6u ? 1 : -1];
+#endif
 void study_open_update(const char *path) __z88dk_fastcall;
 uint8_t esx_fclose(void);
 void esx_fwrite(void);
@@ -66,6 +70,11 @@ static uint8_t note_file(const char *path, uint16_t index, uint8_t write)
             study_open_update(path);
         } else {
             w->cache_owned |= STUDY_NOTES_OWNED;
+#ifdef NETCHESSZX_SPECTRANEXT
+            ((char *)path)[4] = '\0';
+            esx_mkdir(path);
+            ((char *)path)[4] = '/';
+#endif
             esx_fcreate(path);
         }
     } else {

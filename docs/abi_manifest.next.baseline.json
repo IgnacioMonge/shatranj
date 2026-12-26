@@ -97,14 +97,10 @@
       "type": "const uint8_t []"
     },
     {
-      "args": [
-        "const char *text"
-      ],
-      "asm_name": "_spectrum_render_status_error",
-      "calling_convention": "fastcall",
-      "kind": "function",
-      "name": "spectrum_render_status_error",
-      "return": "void"
+      "asm_name": "_taboption_computer_menu",
+      "kind": "object",
+      "name": "taboption_computer_menu",
+      "type": "const uint8_t []"
     },
     {
       "asm_name": "_overlay_code_slot",
@@ -117,28 +113,6 @@
       "kind": "object",
       "name": "spectrum_overlay_loaded_id",
       "type": "uint8_t"
-    },
-    {
-      "args": [
-        "uint8_t ovl_id",
-        "uint8_t entry_id"
-      ],
-      "asm_name": "_spectrum_overlay_exec",
-      "calling_convention": "callee",
-      "kind": "function",
-      "name": "spectrum_overlay_exec",
-      "return": "uint8_t"
-    },
-    {
-      "args": [
-        "uint8_t ovl_id",
-        "uint8_t entry_id"
-      ],
-      "asm_name": "_spectrum_overlay_exec_cached",
-      "calling_convention": "callee",
-      "kind": "function",
-      "name": "spectrum_overlay_exec_cached",
-      "return": "uint8_t"
     },
     {
       "args": [],
@@ -666,9 +640,9 @@
     }
   ],
   "markers": {
-    "__BSS_END_tail": "0xDDB6",
-    "__CODE_END_tail": "0xDB01",
-    "__data_compiler_tail": "0xDB2C",
+    "__BSS_END_tail": "0xDD74",
+    "__CODE_END_tail": "0xDAB0",
+    "__data_compiler_tail": "0xDADB",
     "_overlay_code_slot": "0x6000"
   },
   "missing_required": [],
@@ -824,7 +798,7 @@
       "value": 5
     },
     {
-      "name": "SPECTRUM_OVL_MQTT_TX_APPLY_CLOCK",
+      "name": "SPECTRUM_OVL_MQTT_TX_RTC_CLOCK",
       "raw_value": "6u",
       "value": 6
     },
@@ -999,12 +973,12 @@
       "value": 2
     },
     {
-      "name": "SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND",
+      "name": "SPECTRUM_OVL_SAVELOAD_STAGE",
       "raw_value": "3u",
       "value": 3
     },
     {
-      "name": "SPECTRUM_OVL_SAVELOAD_STAGE",
+      "name": "SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND",
       "raw_value": "4u",
       "value": 4
     },
@@ -1089,11 +1063,6 @@
       "value": 1
     },
     {
-      "name": "SPECTRUM_OVL_CONFIG_DEFAULTS",
-      "raw_value": "2u",
-      "value": 2
-    },
-    {
       "name": "SPECTRUM_OVL_TIME_CONFIG",
       "raw_value": "16u",
       "value": 16
@@ -1120,18 +1089,23 @@
     },
     {
       "name": "SPECTRUM_OVL_JOURNAL_LOAD",
-      "raw_value": "0u",
+      "raw_value": "SPECTRUM_OVL_SAVELOAD_LOAD_NCZS",
       "value": 0
     },
     {
       "name": "SPECTRUM_OVL_JOURNAL_SAVE",
-      "raw_value": "1u",
+      "raw_value": "SPECTRUM_OVL_SAVELOAD_SAVE_NCZS",
       "value": 1
     },
     {
-      "name": "SPECTRUM_OVL_JOURNAL_STAGE",
-      "raw_value": "2u",
+      "name": "SPECTRUM_OVL_JOURNAL_ERASE",
+      "raw_value": "SPECTRUM_OVL_SAVELOAD_ERASE_NCZS",
       "value": 2
+    },
+    {
+      "name": "SPECTRUM_OVL_JOURNAL_STAGE",
+      "raw_value": "SPECTRUM_OVL_SAVELOAD_STAGE",
+      "value": 3
     },
     {
       "name": "SPECTRUM_OVL_RECOVERY",
@@ -1656,6 +1630,11 @@
       "value": 3
     },
     {
+      "name": "SPECTRUM_OVL_FILEUI_ACT_OVERWRITE",
+      "raw_value": "4u",
+      "value": 4
+    },
+    {
       "name": "SPECTRUM_OVL_FILEUI_RENDER_AFTER_REPAIR",
       "raw_value": "2u",
       "value": 2
@@ -1866,7 +1845,7 @@
       "required": true
     },
     {
-      "address": "0xDDAD",
+      "address": "0xDD6B",
       "api": {
         "asm_name": "_spectrum_overlay_loaded_id",
         "kind": "object",
@@ -1878,59 +1857,37 @@
       "required": true
     },
     {
-      "address": "0xD458",
-      "api": {
-        "args": [
-          "uint8_t ovl_id",
-          "uint8_t entry_id"
-        ],
-        "asm_name": "_spectrum_overlay_exec",
-        "calling_convention": "callee",
-        "kind": "function",
-        "name": "spectrum_overlay_exec",
-        "return": "uint8_t"
-      },
+      "address": "0xD42B",
       "name": "_spectrum_overlay_exec",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD462",
-      "api": {
-        "args": [
-          "uint8_t ovl_id",
-          "uint8_t entry_id"
-        ],
-        "asm_name": "_spectrum_overlay_exec_cached",
-        "calling_convention": "callee",
-        "kind": "function",
-        "name": "spectrum_overlay_exec_cached",
-        "return": "uint8_t"
-      },
+      "address": "0xD434",
       "name": "_spectrum_overlay_exec_cached",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD816",
+      "address": "0xD7DC",
       "name": "_NETCHESS_PROTO_GAME_START",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD5F8",
+      "address": "0xD5BE",
       "name": "ovl_close_overlay_file",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD4BD",
+      "address": "0xD485",
       "name": "ovl_dat_read",
       "present": true,
       "required": true
     },
     {
-      "address": "0xA206",
+      "address": "0xBEA7",
       "api": {
         "args": [],
         "asm_name": "_spectrum_frame_wait",
@@ -1944,7 +1901,7 @@
       "required": true
     },
     {
-      "address": "0x9AFC",
+      "address": "0xBFF6",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_tick",
@@ -1958,7 +1915,7 @@
       "required": true
     },
     {
-      "address": "0xC944",
+      "address": "0xC894",
       "api": {
         "args": [],
         "asm_name": "_spectrum_key_poll",
@@ -1972,7 +1929,7 @@
       "required": true
     },
     {
-      "address": "0xA2B8",
+      "address": "0xBF5A",
       "api": {
         "args": [
           "const char *s"
@@ -1988,7 +1945,7 @@
       "required": true
     },
     {
-      "address": "0xA2D3",
+      "address": "0xBF74",
       "api": {
         "args": [
           "const uint8_t *data",
@@ -2005,7 +1962,7 @@
       "required": true
     },
     {
-      "address": "0xA2F8",
+      "address": "0xBF99",
       "api": {
         "args": [],
         "asm_name": "_spectrum_uart_send_crlf",
@@ -2019,7 +1976,7 @@
       "required": true
     },
     {
-      "address": "0xA306",
+      "address": "0xBFA7",
       "api": {
         "args": [],
         "asm_name": "_spectrum_uart_ready",
@@ -2033,7 +1990,7 @@
       "required": true
     },
     {
-      "address": "0xA321",
+      "address": "0xBFC2",
       "api": {
         "args": [],
         "asm_name": "_spectrum_uart_read",
@@ -2047,7 +2004,7 @@
       "required": true
     },
     {
-      "address": "0xD3D9",
+      "address": "0xD3AC",
       "api": {
         "args": [
           "char *dst",
@@ -2064,7 +2021,7 @@
       "required": true
     },
     {
-      "address": "0xD3E3",
+      "address": "0xD3B6",
       "api": {
         "args": [
           "char *dst",
@@ -2081,13 +2038,13 @@
       "required": true
     },
     {
-      "address": "0xD3C6",
+      "address": "0xD399",
       "name": "_spectrum_streq",
       "present": true,
       "required": true
     },
     {
-      "address": "0xB58E",
+      "address": "0xB621",
       "api": {
         "args": [
           "const char *text"
@@ -2103,7 +2060,7 @@
       "required": true
     },
     {
-      "address": "0xBBF2",
+      "address": "0xBC78",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_draw_status",
@@ -2117,7 +2074,7 @@
       "required": true
     },
     {
-      "address": "0xB75B",
+      "address": "0xB7EE",
       "api": {
         "args": [
           "uint8_t connected"
@@ -2133,7 +2090,7 @@
       "required": true
     },
     {
-      "address": "0xB7A6",
+      "address": "0xB839",
       "api": {
         "args": [
           "const char *text",
@@ -2150,7 +2107,7 @@
       "required": true
     },
     {
-      "address": "0xB7CB",
+      "address": "0xB85E",
       "api": {
         "args": [
           "const char *text"
@@ -2166,13 +2123,13 @@
       "required": true
     },
     {
-      "address": "0xB772",
+      "address": "0xB805",
       "name": "_notify_internal",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC0E6",
+      "address": "0xBE43",
       "api": {
         "args": [
           "const char *ply",
@@ -2189,7 +2146,7 @@
       "required": true
     },
     {
-      "address": "0xBBF8",
+      "address": "0xBC7E",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_side_panels_visible",
@@ -2203,7 +2160,7 @@
       "required": true
     },
     {
-      "address": "0xC128",
+      "address": "0xBE50",
       "api": {
         "args": [
           "char who",
@@ -2220,7 +2177,7 @@
       "required": true
     },
     {
-      "address": "0xBAF4",
+      "address": "0xBB7A",
       "api": {
         "args": [
           "const char *move"
@@ -2236,7 +2193,7 @@
       "required": true
     },
     {
-      "address": "0xBB33",
+      "address": "0xBBB9",
       "api": {
         "args": [
           "const char *move"
@@ -2252,7 +2209,7 @@
       "required": true
     },
     {
-      "address": "0xB85B",
+      "address": "0xB8F1",
       "api": {
         "args": [
           "const char *text"
@@ -2268,7 +2225,7 @@
       "required": true
     },
     {
-      "address": "0xBA5C",
+      "address": "0xBAF1",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_redraw_board_squares",
@@ -2282,7 +2239,7 @@
       "required": true
     },
     {
-      "address": "0xBA06",
+      "address": "0xBA9B",
       "api": {
         "args": [
           "uint8_t row",
@@ -2299,7 +2256,7 @@
       "required": true
     },
     {
-      "address": "0xB88D",
+      "address": "0xB923",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_toggle_board_view",
@@ -2313,7 +2270,7 @@
       "required": true
     },
     {
-      "address": "0xBBDF",
+      "address": "0xBC65",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_restore_board_area",
@@ -2327,7 +2284,7 @@
       "required": true
     },
     {
-      "address": "0xCE6E",
+      "address": "0xCD8E",
       "api": {
         "args": [
           "uint8_t key"
@@ -2343,7 +2300,7 @@
       "required": true
     },
     {
-      "address": "0xCDC2",
+      "address": "0xCCDD",
       "api": {
         "args": [],
         "asm_name": "_spectrum_gui_hide_menu",
@@ -2357,7 +2314,7 @@
       "required": true
     },
     {
-      "address": "0xCDB8",
+      "address": "0xCCD3",
       "api": {
         "args": [
           "const void *menu"
@@ -2373,7 +2330,7 @@
       "required": true
     },
     {
-      "address": "0xCFED",
+      "address": "0xCF08",
       "api": {
         "asm_name": "_taboption_menu",
         "kind": "object",
@@ -2385,13 +2342,13 @@
       "required": true
     },
     {
-      "address": "0xCC8A",
+      "address": "0xCBA9",
       "name": "_netchesszx_board_theme_apply",
       "present": true,
       "required": true
     },
     {
-      "address": "0xBA06",
+      "address": "0xBA9B",
       "api": {
         "args": [
           "uint8_t row",
@@ -2408,7 +2365,7 @@
       "required": true
     },
     {
-      "address": "0x9B9E",
+      "address": "0xC098",
       "api": {
         "args": [],
         "asm_name": "_spectrum_net_runtime_clock_ready",
@@ -2422,85 +2379,43 @@
       "required": true
     },
     {
-      "address": "0xB6BD",
+      "address": "0xB750",
       "name": "_spectrum_gui_time_changed",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB9F",
+      "address": "0xDC5F",
       "name": "_spectrum_time_state",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDBAB",
+      "address": "0xDC6B",
       "name": "_spectrum_time_clock_frames",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDBAC",
+      "address": "0xDC6C",
       "name": "_spectrum_time_day_delta",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDBAE",
+      "address": "0xDC6E",
       "name": "_spectrum_time_runtime_fat_date",
       "present": true,
       "required": true
     },
     {
-      "address": "0x9BA2",
-      "api": {
-        "args": [],
-        "asm_name": "_spectrum_net_runtime_fat_date",
-        "calling_convention": "z88dk_c",
-        "kind": "function",
-        "name": "spectrum_net_runtime_fat_date",
-        "return": "uint16_t"
-      },
-      "name": "_spectrum_net_runtime_fat_date",
-      "present": true,
-      "required": true
-    },
-    {
-      "address": "0x9BA6",
-      "api": {
-        "args": [],
-        "asm_name": "_spectrum_net_runtime_fat_time",
-        "calling_convention": "z88dk_c",
-        "kind": "function",
-        "name": "spectrum_net_runtime_fat_time",
-        "return": "uint16_t"
-      },
-      "name": "_spectrum_net_runtime_fat_time",
-      "present": true,
-      "required": true
-    },
-    {
-      "address": "0x9BC2",
-      "api": {
-        "args": [],
-        "asm_name": "_spectrum_net_runtime_fat_day_delta",
-        "calling_convention": "z88dk_c",
-        "kind": "function",
-        "name": "spectrum_net_runtime_fat_day_delta",
-        "return": "int16_t"
-      },
-      "name": "_spectrum_net_runtime_fat_day_delta",
-      "present": true,
-      "required": true
-    },
-    {
-      "address": "0xA34C",
+      "address": "0xBFDD",
       "name": "_spectrum_net_last_ip",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC989",
+      "address": "0xC8D9",
       "api": {
         "args": [
           "const char *board"
@@ -2516,7 +2431,7 @@
       "required": true
     },
     {
-      "address": "0xC9A6",
+      "address": "0xC8F6",
       "api": {
         "args": [
           "const char *text"
@@ -2532,23 +2447,7 @@
       "required": true
     },
     {
-      "address": "0xC9AA",
-      "api": {
-        "args": [
-          "const char *text"
-        ],
-        "asm_name": "_spectrum_render_status_error",
-        "calling_convention": "fastcall",
-        "kind": "function",
-        "name": "spectrum_render_status_error",
-        "return": "void"
-      },
-      "name": "_spectrum_render_status_error",
-      "present": true,
-      "required": true
-    },
-    {
-      "address": "0xC9C6",
+      "address": "0xC912",
       "api": {
         "args": [
           "uint8_t connected"
@@ -2564,7 +2463,7 @@
       "required": true
     },
     {
-      "address": "0xC9EA",
+      "address": "0xC936",
       "api": {
         "args": [],
         "asm_name": "_spectrum_info_show_preflight",
@@ -2578,7 +2477,7 @@
       "required": true
     },
     {
-      "address": "0xC9F2",
+      "address": "0xC93E",
       "api": {
         "args": [
           "const char *line"
@@ -2594,7 +2493,7 @@
       "required": true
     },
     {
-      "address": "0xCCBE",
+      "address": "0xCBD9",
       "api": {
         "args": [
           "const char *moves"
@@ -2610,7 +2509,7 @@
       "required": true
     },
     {
-      "address": "0xCCC2",
+      "address": "0xCBDD",
       "api": {
         "args": [
           "const char *chat"
@@ -2626,7 +2525,7 @@
       "required": true
     },
     {
-      "address": "0xC9F6",
+      "address": "0xC942",
       "api": {
         "args": [
           "const char *spec"
@@ -2642,7 +2541,7 @@
       "required": true
     },
     {
-      "address": "0xC9FC",
+      "address": "0xC948",
       "api": {
         "args": [
           "const char *spec"
@@ -2658,7 +2557,7 @@
       "required": true
     },
     {
-      "address": "0xCAE8",
+      "address": "0xCA34",
       "api": {
         "args": [
           "const char *spec"
@@ -2674,7 +2573,7 @@
       "required": true
     },
     {
-      "address": "0xCCCA",
+      "address": "0xCBE5",
       "api": {
         "args": [
           "const char *text"
@@ -2690,7 +2589,7 @@
       "required": true
     },
     {
-      "address": "0xCCCE",
+      "address": "0xCBE9",
       "api": {
         "args": [
           "const char *spec"
@@ -2706,85 +2605,85 @@
       "required": true
     },
     {
-      "address": "0xD0CC",
+      "address": "0xD046",
       "name": "_spectrum_editor_note_counter",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD0C1",
+      "address": "0xD03B",
       "name": "_spectrum_editor_floor",
       "present": true,
       "required": true
     },
     {
-      "address": "0xD0BC",
+      "address": "0xD036",
       "name": "_spectrum_editor_max_len",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCC51",
+      "address": "0xCB70",
       "name": "compute_square_bc",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCC92",
+      "address": "0xCBB1",
       "name": "compute_attr_base",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCC6B",
+      "address": "0xCB8A",
       "name": "set_square_attr_2x2",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCC8E",
+      "address": "0xCBAD",
       "name": "compute_screen_base",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD29",
+      "address": "0xDCDC",
       "name": "board_row",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD2A",
+      "address": "0xDCDD",
       "name": "board_col",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD26",
+      "address": "0xDCD9",
       "name": "tmp_attr",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCAE3",
+      "address": "0xCA2F",
       "name": "board_theme_hint_inks",
       "present": true,
       "required": true
     },
     {
-      "address": "0xCA7D",
+      "address": "0xC9C9",
       "name": "render_square_hint_loaded",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC97",
+      "address": "0xDC37",
       "name": "_spectrum_gui_board_flipped",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC97",
+      "address": "0xDC37",
       "api": {
         "asm_name": "_spectrum_board_view_flipped",
         "kind": "object",
@@ -2796,7 +2695,7 @@
       "required": true
     },
     {
-      "address": "0xDB0A",
+      "address": "0xDABA",
       "name": "_netchesszx_board_theme_index",
       "present": true,
       "required": true
@@ -2808,7 +2707,7 @@
       "required": true
     },
     {
-      "address": "0xACD0",
+      "address": "0x704D",
       "api": {
         "args": [],
         "asm_name": "_spectrum_board_reset",
@@ -2822,7 +2721,7 @@
       "required": true
     },
     {
-      "address": "0xAD5A",
+      "address": "0x70D7",
       "api": {
         "args": [],
         "asm_name": "_spectrum_board_cells",
@@ -2836,7 +2735,7 @@
       "required": true
     },
     {
-      "address": "0xAD69",
+      "address": "0x7109",
       "api": {
         "args": [
           "uint8_t row",
@@ -2853,19 +2752,19 @@
       "required": true
     },
     {
-      "address": "0xDC89",
+      "address": "0xDAF9",
       "name": "_side_to_move",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC8A",
+      "address": "0xDAFA",
       "name": "_castle_rights",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC8B",
+      "address": "0xDAFB",
       "name": "_ep_square",
       "present": true,
       "required": true
@@ -2889,121 +2788,121 @@
       "required": true
     },
     {
-      "address": "0xDB59",
+      "address": "0xDB12",
       "name": "_setup_choice",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB60",
+      "address": "0xDB19",
       "name": "_setup_focus_choice",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB67",
+      "address": "0xDB20",
       "name": "_setup_focus_board_theme",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB68",
+      "address": "0xDB21",
       "name": "_setup_defined_mask",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB6A",
+      "address": "0xDB23",
       "name": "_setup_visible_mask",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB6C",
+      "address": "0xDB25",
       "name": "_setup_cursor",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB6D",
+      "address": "0xDB26",
       "name": "_setup_room_editing",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB6E",
+      "address": "0xDB27",
       "name": "_setup_edit_row",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB6F",
+      "address": "0xDB28",
       "name": "_setup_port_text",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB75",
+      "address": "0xDB2E",
       "name": "_setup_timezone_text",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB79",
+      "address": "0xDB32",
       "name": "_setup_timezone_value",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7A",
+      "address": "0xDB33",
       "name": "_setup_config_dirty",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7B",
+      "address": "0xDB34",
       "name": "_setup_game_focus",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7C",
+      "address": "0xDB35",
       "name": "_setup_time_focus",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7D",
+      "address": "0xDB36",
       "name": "_setup_action_focus",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7E",
+      "address": "0xDB37",
       "name": "_setup_edit_was_dirty",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB7F",
+      "address": "0xDB38",
       "name": "_setup_edit_backup",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDB59",
+      "address": "0xDB12",
       "name": "_setup_config_record",
       "present": true,
       "required": true
     },
     {
-      "address": "0x9F32",
+      "address": "0xB5D0",
       "name": "_netchesszx_session_peer_ready",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC9DA",
+      "address": "0xC926",
       "api": {
         "args": [
           "const char *spec"
@@ -3019,103 +2918,103 @@
       "required": true
     },
     {
-      "address": "0xC9DE",
+      "address": "0xC92A",
       "name": "_spectrum_render_ikkle_abs_at",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC9E6",
+      "address": "0xC932",
       "name": "_spectrum_render_fileui_frame",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC9E2",
+      "address": "0xC92E",
       "name": "_spectrum_render_fileui_select",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC90",
+      "address": "0xDB00",
       "name": "_spectrum_fileui_count",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC91",
+      "address": "0xDB01",
       "name": "_spectrum_fileui_used_mask",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDC8D",
+      "address": "0xDAFD",
       "name": "_spectrum_fileui_review",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDCBD",
+      "address": "0xDC70",
       "name": "_local_input_len",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDCBE",
+      "address": "0xDC71",
       "name": "_local_input_cursor",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDCBF",
+      "address": "0xDC72",
       "name": "_local_input_mode",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDCC0",
+      "address": "0xDC73",
       "name": "_input_history_count",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDCC1",
+      "address": "0xDC74",
       "name": "_input_history_pos",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC6F8",
+      "address": "0xC648",
       "name": "_spectrum_gui_edit_hide",
       "present": true,
       "required": true
     },
     {
-      "address": "0xC6F0",
+      "address": "0xC640",
       "name": "_spectrum_gui_edit_show",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD0A",
+      "address": "0xDCBD",
       "name": "_edit_buf",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD0C",
+      "address": "0xDCBF",
       "name": "_edit_max",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD0D",
+      "address": "0xDCC0",
       "name": "_edit_len",
       "present": true,
       "required": true
     },
     {
-      "address": "0xDD0E",
+      "address": "0xDCC1",
       "name": "_edit_pos",
       "present": true,
       "required": true
@@ -3156,7 +3055,7 @@
       "required": false
     },
     {
-      "address": "0xA25F",
+      "address": "0xBF01",
       "api": {
         "args": [
           "uint16_t frames"
@@ -3172,7 +3071,7 @@
       "required": false
     },
     {
-      "address": "0xA657",
+      "address": "0xA286",
       "api": {
         "args": [],
         "asm_name": "_spectrum_net_start_uart",
@@ -3186,73 +3085,73 @@
       "required": false
     },
     {
-      "address": "0xDBDE",
+      "address": "0xDC5D",
       "name": "_uart_ring_head",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBDF",
+      "address": "0xDC5E",
       "name": "_uart_ring_tail",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC2D9",
+      "address": "0xC24F",
       "name": "_net_uart_ready",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC2E9",
+      "address": "0xC25F",
       "name": "_net_uart_read",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA663",
+      "address": "0xA292",
       "name": "_direct_reset_rx_state",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB2C",
+      "address": "0xDADB",
       "name": "_net_uart_direct_idle_ticks",
       "present": true,
       "required": false
     },
     {
-      "address": "0xCCAA",
+      "address": "0xCBC5",
       "name": "clear_right_pixel_band_abs",
       "present": true,
       "required": false
     },
     {
-      "address": "0xCCB6",
+      "address": "0xCBD1",
       "name": "draw_text64_line_attr_fast",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDD28",
+      "address": "0xDCDB",
       "name": "current_attr",
       "present": true,
       "required": false
     },
     {
-      "address": "0xCC82",
+      "address": "0xCBA1",
       "name": "_spectrum_input_suppress_until_release",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDD9A",
+      "address": "0xDD4C",
       "name": "_spectrum_input_pending_event",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC9D2",
+      "address": "0xC91E",
       "api": {
         "args": [],
         "asm_name": "_spectrum_info_show_setup",
@@ -3266,7 +3165,7 @@
       "required": false
     },
     {
-      "address": "0xC9D6",
+      "address": "0xC922",
       "api": {
         "args": [],
         "asm_name": "_spectrum_info_show_game_setup",
@@ -3316,7 +3215,7 @@
       "required": false
     },
     {
-      "address": "0xC9EE",
+      "address": "0xC93A",
       "api": {
         "args": [
           "uint8_t row"
@@ -3368,13 +3267,13 @@
       "required": false
     },
     {
-      "address": "0xDD9D",
+      "address": "0xDD4F",
       "name": "next3d_mode",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDD9D",
+      "address": "0xDD4F",
       "name": "_next3d_mode",
       "present": true,
       "required": false
@@ -3386,7 +3285,7 @@
       "required": false
     },
     {
-      "address": "0xD2E4",
+      "address": "0xD25E",
       "api": {
         "args": [],
         "asm_name": "_spectrum_next_3d_toggle",
@@ -3424,85 +3323,85 @@
       "required": false
     },
     {
-      "address": "0xDB0C",
+      "address": "0xDABC",
       "name": "_netchesszx_board_light_attr",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB4E",
+      "address": "0xDB07",
       "name": "_spectrum_stats_undo",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB2D",
+      "address": "0xDADC",
       "name": "_spectrum_journal_fd",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB2E",
+      "address": "0xDADD",
       "name": "_spectrum_journal_pend",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB2F",
+      "address": "0xDADE",
       "name": "_spectrum_journal_warning",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB30",
+      "address": "0xDADF",
       "name": "_spectrum_journal_count",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB32",
+      "address": "0xDAE1",
       "name": "_spectrum_journal_crc",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB34",
+      "address": "0xDAE3",
       "name": "_spectrum_rcv_cache",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDCC2",
+      "address": "0xDC75",
       "name": "_spectrum_stj_info",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDCE2",
+      "address": "0xDC95",
       "name": "_spectrum_stj_info_load",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA221",
+      "address": "0xBEC3",
       "name": "_spectrum_uart_background_pump",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC997",
+      "address": "0xC8E7",
       "name": "_spectrum_render_board_coords",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC99",
+      "address": "0xDC39",
       "name": "_board_coords_dirty",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC9B",
+      "address": "0xDC3B",
       "name": "_active_coord_valid",
       "present": true,
       "required": false
@@ -3514,55 +3413,55 @@
       "required": false
     },
     {
-      "address": "0xDD21",
+      "address": "0xDCD4",
       "name": "move_ptr",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDD38",
+      "address": "0xDCEA",
       "name": "render_skip_clear",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC98",
+      "address": "0xDC38",
       "name": "_spectrum_gui_board_pieces_visible",
       "present": true,
       "required": false
     },
     {
-      "address": "0xB997",
+      "address": "0xBA2C",
       "name": "_spectrum_gui_hide_board_pieces",
       "present": true,
       "required": false
     },
     {
-      "address": "0xB89D",
+      "address": "0xB933",
       "name": "_spectrum_gui_set_board_pieces_visible",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC95",
+      "address": "0xDC35",
       "name": "_spectrum_gui_about_visible_state",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC96",
+      "address": "0xDC36",
       "name": "_spectrum_gui_side_panels_visible_state",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDCA3",
+      "address": "0xDC43",
       "name": "_spectrum_moves_header_shown",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC9CE",
+      "address": "0xC91A",
       "api": {
         "args": [
           "uint8_t panel"
@@ -3578,7 +3477,7 @@
       "required": false
     },
     {
-      "address": "0xCCD2",
+      "address": "0xCBED",
       "api": {
         "args": [],
         "asm_name": "_spectrum_render_moves_scroll",
@@ -3592,7 +3491,7 @@
       "required": false
     },
     {
-      "address": "0xCCBA",
+      "address": "0xCBD5",
       "api": {
         "args": [
           "const char *line"
@@ -3608,7 +3507,7 @@
       "required": false
     },
     {
-      "address": "0xCCC6",
+      "address": "0xCBE1",
       "api": {
         "args": [
           "const char *line"
@@ -3624,7 +3523,7 @@
       "required": false
     },
     {
-      "address": "0xCCD6",
+      "address": "0xCBF1",
       "api": {
         "args": [],
         "asm_name": "_spectrum_render_chat_scroll",
@@ -3638,19 +3537,19 @@
       "required": false
     },
     {
-      "address": "0xCCAE",
+      "address": "0xCBC9",
       "name": "compute_pixel_base",
       "present": true,
       "required": false
     },
     {
-      "address": "0xCCB2",
+      "address": "0xCBCD",
       "name": "pixel_down_hl",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDD27",
+      "address": "0xDCDA",
       "name": "tmp_scan",
       "present": true,
       "required": false
@@ -3662,145 +3561,145 @@
       "required": false
     },
     {
-      "address": "0xDD30",
+      "address": "0xDCE3",
       "name": "piece_scan",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC5A7",
+      "address": "0xC50A",
       "name": "_netchess_after_prefix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC5A3",
+      "address": "0xD399",
       "name": "_netchess_text_is",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA20",
+      "address": "0xD9F7",
       "name": "_netchess_direct_hello_guest",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA33",
+      "address": "0xDA0A",
       "name": "_netchess_direct_host_hello_prefix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA4C",
+      "address": "0xDA23",
       "name": "_netchess_direct_start_prefix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC402",
+      "address": "0xC371",
       "name": "netchesszx_load_stack_args2",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC53C",
+      "address": "0xC4A3",
       "name": "_netchess_mqtt_session_parse_u16_token",
       "present": true,
       "required": false
     },
     {
-      "address": "0x9E7D",
+      "address": "0xAF16",
       "name": "_netchess_mqtt_session_parse_host",
       "present": true,
       "required": false
     },
     {
-      "address": "0x9E56",
+      "address": "0xAEEF",
       "name": "_netchess_mqtt_session_parse_sid_end",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBDD",
+      "address": "0xDC04",
       "name": "_netchesszx_session_peer_ready_state",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9C2",
+      "address": "0xDA36",
       "name": "_NETCHESS_PROTO_ACK_PREFIX",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9C1",
+      "address": "0xDA35",
       "name": "_NETCHESS_PROTO_NACK_PREFIX",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9C7",
+      "address": "0xDA3B",
       "name": "_NETCHESS_PROTO_MOVE_PREFIX",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9CD",
+      "address": "0xDA41",
       "name": "_NETCHESS_PROTO_CHAT_PREFIX",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9DA",
+      "address": "0xDA4E",
       "name": "_NETCHESS_PROTO_DRAW",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9D3",
+      "address": "0xDA47",
       "name": "_NETCHESS_PROTO_CANCEL_DRAW",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9DF",
+      "address": "0xDA53",
       "name": "_NETCHESS_PROTO_CANCEL_RESET",
       "present": true,
       "required": false
     },
     {
-      "address": "0x9DA4",
+      "address": "0xB4BB",
       "name": "_netchess_proto_takeback_ply",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9FD",
+      "address": "0xDA71",
       "name": "_NETCHESS_PROTO_ACK_RESIGN",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA08",
+      "address": "0xDA7C",
       "name": "_NETCHESS_PROTO_NACK_RESET",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA13",
+      "address": "0xDA87",
       "name": "_NETCHESS_PROTO_BYE",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9F3",
+      "address": "0xDA67",
       "name": "_NETCHESS_PROTO_TAKEBACK_PREFIX",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBE0",
+      "address": "0xDBD3",
       "name": "_line_buf",
       "present": true,
       "required": false
@@ -3812,109 +3711,109 @@
       "required": false
     },
     {
-      "address": "0xDC12",
+      "address": "0xDB5C",
       "name": "_direct_rx_payload",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC42",
+      "address": "0xDB8C",
       "name": "_direct_rx_payload2",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC72",
+      "address": "0xDBBC",
       "name": "_direct_rx_link",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC73",
+      "address": "0xDBBD",
       "name": "_direct_rx_link2",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC74",
+      "address": "0xDBBE",
       "name": "_direct_rx_count",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC75",
+      "address": "0xDBBF",
       "name": "_direct_rx_head",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC76",
+      "address": "0xDBC0",
       "name": "_direct_rx_payload_len",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC77",
+      "address": "0xDBC1",
       "name": "_direct_ipd_remaining",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC79",
+      "address": "0xDBC3",
       "name": "_direct_ipd_accept",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC7A",
+      "address": "0xDBC4",
       "name": "_direct_ipd_link",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC7B",
+      "address": "0xDBC5",
       "name": "_direct_link_closed",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC7C",
+      "address": "0xDBC6",
       "name": "_direct_peer_valid",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB2A",
+      "address": "0xDAB7",
       "name": "_direct_intruder_link",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC11",
+      "address": "0xDB5B",
       "name": "_active_link",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC10",
+      "address": "0xDC03",
       "name": "_line_pos",
       "present": true,
       "required": false
     },
     {
-      "address": "0x9B8F",
+      "address": "0xC089",
       "name": "_net_wait_frame",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA33D",
+      "address": "0xA68B",
       "name": "_reset_line_buf",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA350",
+      "address": "0xA69A",
       "name": "_read_line",
       "present": true,
       "required": false
@@ -3926,19 +3825,19 @@
       "required": false
     },
     {
-      "address": "0xC581",
+      "address": "0xC4E8",
       "name": "_netchesszx_asm_line_has",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC5EB",
+      "address": "0xC53B",
       "name": "_netchesszx_asm_direct_pop",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA413",
+      "address": "0xA75D",
       "name": "_wait_for_ok",
       "present": true,
       "required": false
@@ -3950,13 +3849,13 @@
       "required": false
     },
     {
-      "address": "0xDC7F",
+      "address": "0xDBC9",
       "name": "_mqtt_next_id",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC81",
+      "address": "0xDBCB",
       "name": "_mqtt_stream_len",
       "present": true,
       "required": false
@@ -3980,19 +3879,19 @@
       "required": false
     },
     {
-      "address": "0xA470",
+      "address": "0xA7B9",
       "name": "_spectrum_net_at_cmd",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA498",
+      "address": "0xA7E1",
       "name": "_spectrum_net_guard_wait",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA4F4",
+      "address": "0xA83D",
       "name": "_spectrum_net_ensure_command_mode",
       "present": true,
       "required": false
@@ -4004,7 +3903,7 @@
       "required": false
     },
     {
-      "address": "0xA5F7",
+      "address": "0xA238",
       "api": {
         "args": [],
         "asm_name": "_spectrum_net_background_drain",
@@ -4018,25 +3917,25 @@
       "required": false
     },
     {
-      "address": "0xDA65",
+      "address": "0xD95C",
       "name": "_spectrum_net_at_cipclose",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA71",
+      "address": "0xD968",
       "name": "_spectrum_net_at_cipmode_0",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA7E",
+      "address": "0xD975",
       "name": "_spectrum_net_at_cipmux_0",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDA8A",
+      "address": "0xD981",
       "name": "_spectrum_net_at_cipserver_0",
       "present": true,
       "required": false
@@ -4048,13 +3947,13 @@
       "required": false
     },
     {
-      "address": "0xA702",
+      "address": "0xA325",
       "name": "_mqtt_abort_stream_mode",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA878",
+      "address": "0xA499",
       "name": "_mqtt_send_raw_packet",
       "present": true,
       "required": false
@@ -4066,49 +3965,49 @@
       "required": false
     },
     {
-      "address": "0xA832",
+      "address": "0xA453",
       "name": "_mqtt_read_stream_packet",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA75B",
+      "address": "0xA37E",
       "name": "_mqtt_consume_stream_packet",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA81B",
+      "address": "0xA43E",
       "name": "_mqtt_payload_slot",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA8A2",
+      "address": "0xA4C3",
       "name": "_mqtt_puback_id",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC82",
+      "address": "0xDBCC",
       "name": "_mqtt_stream_active",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC83",
+      "address": "0xDBCD",
       "name": "_mqtt_payload_count",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDC84",
+      "address": "0xDBCE",
       "name": "_mqtt_payload_head",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC5CA",
+      "address": "0xC51A",
       "name": "_netchesszx_asm_net_copy",
       "present": true,
       "required": false
@@ -4144,80 +4043,92 @@
       "required": false
     },
     {
-      "address": "0x9C6A",
+      "address": "0xB548",
       "name": "_netchesszx_session_configure",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB23",
+      "address": "0xDAD3",
       "name": "_netchesszx_session_role",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB24",
+      "address": "0xDAD4",
       "name": "_netchesszx_transport",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB25",
+      "address": "0xDAD5",
       "name": "_netchesszx_local_color",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB26",
+      "address": "0xDAD6",
       "name": "_netchesszx_host_color",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB27",
+      "address": "0xDAD7",
       "name": "_netchesszx_host_color_ready",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB08",
+      "address": "0xDAB8",
       "name": "_netchesszx_notation",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB09",
+      "address": "0xDAB9",
       "name": "_netchesszx_movement_hints",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB0B",
+      "address": "0xDABB",
       "name": "_netchesszx_piece_set_index",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBB0",
+      "address": "0xDC05",
       "name": "_netchesszx_review_flags",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBB1",
+      "address": "0xDC06",
       "name": "_netchesszx_review_every_x",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC636",
+      "address": "0xC586",
       "name": "_spectrum_audio_cue",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBB2",
+      "address": "0xDC07",
       "name": "_netchesszx_audio_mute",
+      "present": true,
+      "required": false
+    },
+    {
+      "address": "0xDC08",
+      "name": "_netchesszx_cpu_level",
+      "present": true,
+      "required": false
+    },
+    {
+      "address": "0xDB04",
+      "name": "_setup_restart_requested",
       "present": true,
       "required": false
     },
@@ -4228,121 +4139,121 @@
       "required": false
     },
     {
-      "address": "0xD9A8",
+      "address": "0xDA94",
       "name": "_netchesszx_mqtt_host",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDBB3",
+      "address": "0xDC09",
       "name": "_netchesszx_mqtt_code",
       "present": true,
       "required": false
     },
     {
-      "address": "0xD9BA",
+      "address": "0xDAA6",
       "name": "_netchesszx_mqtt_port",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB28",
+      "address": "0xDAD8",
       "name": "_netchesszx_mqtt_session_id",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB0E",
+      "address": "0xDABE",
       "name": "_netchesszx_direct_host",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB1E",
+      "address": "0xDACE",
       "name": "_netchesszx_direct_port",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB20",
+      "address": "0xDAD0",
       "name": "_netchesszx_timezone",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB21",
+      "address": "0xDAD1",
       "name": "_netchesszx_timezone_last",
       "present": true,
       "required": false
     },
     {
-      "address": "0xDB22",
+      "address": "0xDAD2",
       "name": "_netchesszx_rtc_available",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAA9A",
+      "address": "0xAF68",
       "name": "_spectrum_net_mqtt_side_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAAB4",
+      "address": "0xAF82",
       "name": "_spectrum_net_mqtt_out_ack_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAAB1",
+      "address": "0xAF7F",
       "name": "_spectrum_net_mqtt_in_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAAB7",
+      "address": "0xAF85",
       "name": "_spectrum_net_mqtt_in_ack_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAABD",
+      "address": "0xAF8B",
       "name": "_spectrum_net_mqtt_peer_presence_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAABA",
+      "address": "0xAF88",
       "name": "_spectrum_net_mqtt_presence_suffix",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAACF",
+      "address": "0xAF9D",
       "name": "_spectrum_net_mqtt_presence_payload",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAAC2",
+      "address": "0xAF90",
       "name": "_spectrum_net_mqtt_setup_payload",
       "present": true,
       "required": false
     },
     {
-      "address": "0xA576",
+      "address": "0xA8BF",
       "name": "_spectrum_net_sync_time",
       "present": true,
       "required": false
     },
     {
-      "address": "0xC597",
+      "address": "0xC4FE",
       "name": "_netchesszx_asm_mqtt_strlen8",
       "present": true,
       "required": false
     },
     {
-      "address": "0xAB52",
+      "address": "0xAB21",
       "name": "_spectrum_mqtt_publish",
       "present": true,
       "required": false
@@ -4354,7 +4265,7 @@
       "required": false
     },
     {
-      "address": "0xABDB",
+      "address": "0xABAA",
       "name": "_spectrum_mqtt_parse_publish",
       "present": true,
       "required": false
@@ -4594,7 +4505,7 @@
       "required": false
     }
   ],
-  "root": "C:\\dev\\NetChessZX",
+  "root": "C:\\dev\\NetChessZX\\.claude\\worktrees\\fat-lote1",
   "session_route_constants": [
     {
       "name": "SESSION_ROUTE_DEFAULT",

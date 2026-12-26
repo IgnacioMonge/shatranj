@@ -7,12 +7,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import required_tool, z88dk_sources
+from asm_harness import required_tool, z88dk_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from gen_overlay_atlas import (FINGERPRINT_OFFSET, HEADER_LEN, PAGE_SIZE, build_paged_header,
-                               pack_pages, with_tail, write_spxn_table)
+from gen_overlay_atlas import (COMPUTER_IDLE, COMPUTER_PAGES, FINGERPRINT_OFFSET, HEADER_LEN, ORDER, PAGE_SIZE,
+                               build_paged_header, pack_pages, place_overlays, select_relac_page, with_tail, write_spxn_table)
 from gen_overlay_defs import parse_map
 from gen_size_report import spectranext_pages
 
@@ -38,19 +38,42 @@ def check_page_budget():
             }
 
         # The VIEW 3D kernel's two tail pages: same fingerprint in the
-        # bootstrap table and in the packed header, found at the last pages.
-        sizes = [3000] * 15
+        # bootstrap table and in the packed header.
+        sizes = [2900] * 15
         placement = pack_pages(sizes)
-        lengths = with_tail([3000] * 15, 2)
-        write_spxn_table(table, placement, lengths, tail_pages=2)
+        lengths = with_tail([2900] * 15, 2)
+        lengths[14] = 1530
+        relac_page = select_relac_page(lengths, 2, 2388)
+        assert relac_page == 14, relac_page
+        write_spxn_table(table, placement, lengths, tail_pages=2, relac_page=relac_page)
         subprocess.run([assembler, "-b", "-m", table.name], cwd=work, check=True)
         equ = dict(re.findall(r"(?m)^(ovl_atlas_\w+) EQU (\d+)$", table.read_text()))
         assert (equ["ovl_atlas_page_count"], equ["ovl_atlas_tail_page"],
-                equ["ovl_atlas_tail_pages"]) == ("17", "15", "2")
+                equ["ovl_atlas_tail_pages"], equ["ovl_atlas_relac_page"]) == ("17", "15", "2", "14")
         header = build_paged_header(placement, lengths)
-        assert header[9 + 2 * 15:9 + 2 * 17] == b"\x00\x10" * 2
+        assert header[9 + 2 * 14:9 + 2 * 17] == (1530).to_bytes(2, "little") + b"\x00\x10" * 2
         assert bytes(int(equ[f"ovl_atlas_fingerprint_{i}"]) for i in range(4)) == \
             header[FINGERPRINT_OFFSET:HEADER_LEN]
+        try:
+            select_relac_page(with_tail([2900] * 15, 2), 2, 2388)
+        except SystemExit as exc:
+            assert "2388 free tail bytes" in str(exc)
+        else:
+            raise AssertionError("Relac reserve accepted full non-borrowed page")
+
+        # GAME: CPU borrows the first pages, so nothing it runs lives there.
+        names = ORDER + sorted(COMPUTER_IDLE.difference(ORDER))
+        placement = place_overlays(names, [1500 + 60 * i for i in range(len(names))])
+        assert {page for name, (page, _offset) in zip(names, placement)
+                if name in COMPUTER_IDLE}.issuperset(range(COMPUTER_PAGES))
+        assert all(name in COMPUTER_IDLE for name, (page, _offset) in zip(names, placement)
+                   if page < COMPUTER_PAGES)
+        try:
+            place_overlays(["RULES", "DIRECT"], [100, 100])
+        except SystemExit as exc:
+            assert "GAME: CPU needs 5 pages" in str(exc)
+        else:
+            raise AssertionError("Borrowed pages without idle overlays")
 
         for count, extra in ((19, 0), (15, 4)):
             lengths = [PAGE_SIZE] * count
@@ -72,6 +95,11 @@ def build_and_run(real_seam):
     end = source.index("SECTION code_user", start)
     backend = source[start:end]
     source = source[:start] + source[end:] + "\nIFDEF NETCHESSZX_SPECTRANEXT\n" + backend + "\nENDIF\n"
+    # The load ends by having STUDY install the CX5 bridge, which the atlas here
+    # lacks: the vector checks that request.
+    install = "    jp _spectrum_overlay_exec_cached\nassets_fail_close:\n"
+    assert source.count(install) == 1
+    source = source.replace(install, "    jp mock_computer_install\nassets_fail_close:\n")
     # Keep production instructions and physical BSS addresses. Only link
     # sections change for ticks' flat image; ROM vectors use real addresses.
     source = source.replace("SECTION bss_user", "PHASE 0x5B00", 1)
@@ -84,7 +112,7 @@ def build_and_run(real_seam):
     # Page 0 holds overlay 0 and, at a nonzero offset, the last overlay;
     # overlays 1..16 each fill an 8-byte page.
     page_of = [0] + list(range(1, 17)) + [0]
-    lengths = [4096] + [8] * 16
+    lengths = [4096] + [8] * 16 + [4096]
     bases = [0x2000] * 17 + [COLOCATED_BASE]
     header = bytearray(HEADER_LEN)
     header[0:9] = b"NZOA" + bytes((2, len(page_of))) + HEADER_LEN.to_bytes(2, "little") + bytes((len(lengths),))
@@ -122,7 +150,7 @@ def build_and_run(real_seam):
         [assembler, "-b", "-m", "-r0x8000", *defines, "-I.", f"-I={ROOT}", "-O=.",
          "-o=vector.bin", "vector.asm", *(str(path) for path in helpers)],
         [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc", "8000",
-         "-end", "0", "-int", "10000", "-counter", "6000000",
+         "-end", "0", "-int", "10000", "-counter", "10000000",
          "-output", "vector.ram", "vector.bin"],
     ):
         run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
@@ -130,7 +158,7 @@ def build_and_run(real_seam):
     ram = (work / "vector.ram").read_bytes()
     assert len(ram) >= 65536, "SpectraNext paging vector did not finish"
     if real_seam:
-        failed = [i for i, v in enumerate(ram[0x7300:0x7300 + 11]) if v]
+        failed = [i for i, v in enumerate(ram[0x7300:0x7300 + 14]) if v]
         assert not failed and ram[0x7000] == 0, (
             "SpectraNext DAT retention scenarios failed: "
             + ", ".join(f"{i}: log {bytes(ram[0x7400 + 16 * i:0x7410 + 16 * i])!r}" for i in failed))
@@ -138,14 +166,117 @@ def build_and_run(real_seam):
         assert ram[0x7000] == 0, "SpectraNext paging vector failed"
 
 
+def check_boot_space_retry():
+    import z80
+
+    work = ROOT / "build" / "spectranext-dat-retain-vector"
+    image = (work / "vector.bin").read_bytes()
+    sym = parse_map(work / "vector.map")
+
+    def run_case(fault_read: int, hold_space: bool):
+        cpu = z80.Z80Machine()
+        cpu.set_memory_block(0, bytes(65536))
+        cpu.set_memory_block(0x8000, image)
+        cpu.pc = 0x8000
+        cpu.set_breakpoint(sym["real_scenarios"])
+        cpu.ticks_to_stop = 1_000_000
+        cpu.run()
+        assert cpu.pc == sym["real_scenarios"], hex(cpu.pc)
+        cpu.clear_breakpoint(sym["real_scenarios"])
+
+        # Prepare fresh mount state matching sc_startup(0, LAUNCH_MOUNT).
+        cpu.set_memory_block(sym["log_ptr"], (0x7200).to_bytes(2, "little"))
+        cpu.set_memory_block(sym["fds_open"], b"\x01")
+        cpu.set_memory_block(sym["rom_mount"], b"\x02")
+        cpu.set_memory_block(sym["files_mount"], b"\x02")
+        cpu.set_memory_block(0xFF00, b"\x00\x00")
+        cpu.sp = 0xFF00
+        cpu.pc = sym["_spectrum_assets_load"]
+        cpu.set_breakpoint(0x0000)
+        cpu.set_breakpoint(sym["test_fail"])
+        cpu.set_breakpoint(sym["rom_read"])
+        cpu.set_breakpoint(sym["ovl_spxn_wait_space_up"])
+
+        reads = 0
+        injected = False
+        space_reads_left = 0
+        waits = 0
+
+        def on_in(port):
+            nonlocal space_reads_left
+            if port == 0x7FFE and space_reads_left > 0:
+                space_reads_left -= 1
+                return 0xFE
+            return 0xFF
+
+        def step_past(addr: int) -> None:
+            cpu.clear_breakpoint(addr)
+            cpu.ticks = 0
+            cpu.ticks_to_stop = 1
+            cpu.run()
+            cpu.set_breakpoint(addr)
+            cpu.ticks = 0
+            cpu.ticks_to_stop = 10_000_000
+
+        cpu.set_input_callback(on_in)
+        cpu.ticks = 0
+        cpu.ticks_to_stop = 10_000_000
+        for _ in range(2000):
+            cpu.run()
+            if cpu.pc == 0x0000:
+                break
+            if cpu.pc == sym["test_fail"]:
+                raise AssertionError(f"hit test_fail in boot SPACE retry case (fault_read={fault_read}, hold_space={hold_space}, reads={reads})")
+            if cpu.pc == sym["rom_read"]:
+                reads += 1
+                if reads == fault_read and not injected:
+                    injected = True
+                    if hold_space:
+                        space_reads_left = 1
+                    ret = int.from_bytes(cpu.memory[cpu.sp : cpu.sp + 2], "little")
+                    cpu.sp = (cpu.sp + 2) & 0xFFFF
+                    cpu.l = 1
+                    cpu.set_memory_block(sym["_esx_result"], b"\x00\x00")
+                    cpu.pc = ret
+                else:
+                    step_past(sym["rom_read"])
+                continue
+            if cpu.pc == sym["ovl_spxn_wait_space_up"]:
+                waits += 1
+                step_past(sym["ovl_spxn_wait_space_up"])
+                continue
+        else:
+            raise AssertionError("boot SPACE retry case did not return")
+        assert fault_read == 0 or injected, (fault_read, reads)
+        reserves = cpu.memory[sym["test_reserves"]]
+        dat_id = cpu.memory[sym["_spxn_dat_id"]]
+        return cpu.hl, reserves, dat_id, waits
+
+    base = run_case(0, False)
+    assert base[0] == 1 and base[1] == 18 and base[2] == 2, base
+    # (a) Initial DAT read aborted by SPACE recovers and completes startup.
+    dat_ok = run_case(1, True)
+    assert dat_ok[0] == 1 and dat_ok[1] == 18 and dat_ok[2] == 2 and dat_ok[3] >= base[3] + 2, (base, dat_ok)
+    # (b) Preload page copy aborted by SPACE frees, waits, retries, and succeeds.
+    pre_ok = run_case(3, True)
+    assert pre_ok[0] == 1 and pre_ok[1] == 18 and pre_ok[2] == 2 and pre_ok[3] > base[3], (base, pre_ok)
+    # (c) Real (non-SPACE) errors on either read still fail closed with nothing retained.
+    dat_fail = run_case(1, False)
+    assert dat_fail[0] == 0 and dat_fail[1] == 0 and dat_fail[2] == 0, dat_fail
+    pre_fail = run_case(3, False)
+    assert pre_fail[0] == 0 and pre_fail[2] == 0, pre_fail
+
+
 def main():
     check_page_budget()
-    print("[OK] SpectraNext atlas page budget: 14/18, 18/18, 14+4 extra, 15+2 tail; "
+    print("[OK] SpectraNext atlas page budget: 14/18, 18/18, 14+4 extra, 15+2 tail, CPU pages; "
           "19 and 15+4 rejected; EQUs add no bytes")
     build_and_run(False)
     print("[OK] SpectraNext page preload/rollback, bad page length, co-located Page B dispatch, entry bounds, nested/frame, VIEW 3D present, IY/IFF, close retry")
     build_and_run(True)
     print("[OK] SpectraNext retained DAT: firmware 1.0 probe, launch mount, slot-0 fallback, borrow/detach, release, fd $FF")
+    check_boot_space_retry()
+    print("[OK] SpectraNext boot SPACE retry: initial DAT read and preload recover; non-SPACE errors fail closed")
 
 
 if __name__ == "__main__":

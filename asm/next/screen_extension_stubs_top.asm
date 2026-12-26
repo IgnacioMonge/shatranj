@@ -19,8 +19,6 @@ _spectrum_render_board_coord_mark:   ld a, (next3d_mode)
                                      DEFB next_ext_render_board_coord_mark - next_extension_org
 _spectrum_render_status:             call next_ext_call
                                      DEFB next_ext_render_status - next_extension_org
-_spectrum_render_status_error:       call next_ext_call
-                                     DEFB next_ext_render_status_error - next_extension_org
 _spectrum_render_clock:              call next_ext_call
                                      DEFB next_ext_render_clock - next_extension_org
 _spectrum_render_game_timer_clear:   call next_ext_call

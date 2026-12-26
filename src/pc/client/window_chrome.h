@@ -9,6 +9,6 @@ class QWidget;
 // macOS uses NSWindow; Windows 11 sets DWM caption/text/border colors;
 // Linux relies on the application color scheme plus this hook.
 void applyWindowChrome(QWidget *window, const QColor &background,
-                       const QColor &foreground = QColor());
+                       const QColor &foreground);
 void installWindowChrome(QObject *app, const QColor &background,
                          const QColor &foreground);

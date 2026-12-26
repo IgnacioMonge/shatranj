@@ -60,7 +60,7 @@ ELSE
 ; directory lives above the largest output and the compressor-proven overlap
 ; margin.
 INCLUDE "asm/esxdos/classic_bank_layout.inc"
-about_payload_offset EQU 2425
+about_payload_offset EQU 2512
 ASSERT about_payload_offset = classic_menu_cold_dat + classic_menu_cold_slot
 about_directory_bytes EQU 26
 about_zx0_delta EQU 3
@@ -91,8 +91,6 @@ IFDEF NETCHESSZX_SPECTRANEXT
     ; about_close then only detaches it. A failed bind closes harmlessly.
     ld hl, about_payload_offset
     call _spxn_dat_bind
-    ld a, (_esx_handle)
-    ld (about_handle), a
     ld a, l
     or a
     jp z, about_fail_close
@@ -115,7 +113,7 @@ ELSE
     rst 8
     defb 0x9f
     pop iy
-    jp c, about_fail_close
+    jr c, about_fail_close
 ENDIF
 
 IFNDEF NETCHESSZX_SPECTRANEXT
@@ -123,7 +121,7 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ld bc, about_directory_bytes
     ld a, (about_handle)
     call ovl_read_chunked
-    jp c, about_fail_close
+    jr c, about_fail_close
     ld hl, about_directory
     ld (about_directory_cursor), hl
 ENDIF
@@ -207,7 +205,7 @@ about_copy_pixels_loop:
 about_read_input:
 IFDEF NETCHESSZX_SPECTRANEXT
     ld ix, about_input
-    ld a, (about_handle)
+    ld a, (_esx_handle)
     call ovl_read_chunked
 ELSE
     ; Place the packed stream so its last byte remains about_zx0_delta
@@ -335,20 +333,19 @@ about_dzx0_elias_backtrack:
     jr about_dzx0_elias_loop
 ENDIF
 
+IFDEF NETCHESSZX_SPECTRANEXT
+defc about_close = _esx_fclose
+ELSE
 about_close:
     ld a, (about_handle)
-IFDEF NETCHESSZX_SPECTRANEXT
-    ld (_esx_handle), a
-    call _esx_fclose
-ELSE
     push iy
     rst 8
     defb 0x9b
     pop iy
-ENDIF
     ret
 
 about_handle: DEFB 0
+ENDIF
 about_dst: DEFW 0
 about_chunks_left: DEFB 0
 IFNDEF NETCHESSZX_SPECTRANEXT
@@ -363,7 +360,5 @@ ENDIF
 
 ENDIF
 
-_game_stats_render_ovl_entry:
-    jp gs_render_page
-
+_game_stats_render_ovl_entry:                  ; falls into gs_render_page
 INCLUDE "asm/overlay/about/game_stats_render.asm"

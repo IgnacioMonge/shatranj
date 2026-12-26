@@ -98,6 +98,9 @@ int main()
             }
             std::puts("readyok");
         } else if (line.compare(0, 2, "go") == 0) {
+            if (const char *goLog = envOrNull("SHATRANJ_FAKE_UCI_GO_LOG")) {
+                appendLine(goLog, "go");
+            }
             if (crashAlways || (crashFile != nullptr && !fileExists(crashFile))) {
                 if (crashFile != nullptr) {
                     appendLine(crashFile, "crashed");

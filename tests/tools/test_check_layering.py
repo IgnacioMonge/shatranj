@@ -87,17 +87,6 @@ class TimeOwnerGuardTests(unittest.TestCase):
                                for rule, path, *_ in violations)
                 self.assertEqual(rejected, include != "stdint.h")
 
-    def test_cursor_only_depends_on_ids_and_navigation_port(self):
-        for include in ("spectrum/app/ux_ports.h", "spectrum/ui/gui.h",
-                        "common/chess/position.h", "spectrum/session/state.h"):
-            violations = self.violations_for({
-                "src/spectrum/ui/cell_cursor.c": f'#include "{include}"\n'
-            })
-            self.assertTrue(any(rule == "cell-cursor-ports-only" for rule, *_ in violations))
-        allowed = self.violations_for({"src/spectrum/ui/cell_cursor.c":
-            '#include "spectrum/ui/space_navigation.h"\n#include "common/space/space.h"\n'})
-        self.assertFalse(any(rule == "cell-cursor-ports-only" for rule, *_ in allowed))
-
     def test_rejects_direct_time_state_write(self):
         for source in (
             "spectrum_time_state.clock_hour = 1u;",
@@ -158,7 +147,6 @@ class TimeOwnerGuardTests(unittest.TestCase):
         for owner, include, rule in (
             ("src/spectrum/transport/net.c", "spectrum/session/identity.h", "transport-no-session"),
             ("src/spectrum/transport/net.c", "spectrum/session/timing.h", "transport-no-session"),
-            ("src/spectrum/transport/keepalive_protocol.c", "common/protocol/game_protocol.h", "transport-no-game-protocol"),
             ("src/spectrum/overlay/overlay.c", "spectrum/app/input_cmd.h", "overlay-no-app"),
         ):
             with self.subTest(include=include):

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 
 LOG = 0x0800

@@ -9,6 +9,7 @@
 #define SESSION_APP_CONFIRM(kind) (confirm_action = (kind))
 #define SESSION_APP_CLEAR_CONFIRMATION() (confirm_action = CONFIRM_NONE)
 #define SESSION_APP_HAS_LOCAL_TURN() ((uint8_t)local_turn)
+#define SESSION_APP_COMPUTER_ACTIVE() COMPUTER_ACTIVE()
 #define SESSION_APP_TAKEBACK_IS_LOCAL() ((uint8_t)takeback_snapshot_local)
 #define SESSION_APP_TAKEBACK_PLY() ((uint16_t)takeback_snapshot_ply)
 #define SESSION_APP_RESTORE_CHUNK(frame) \
@@ -46,7 +47,7 @@
     saveload_apply_snapshot((meta), (meta)->view_flags)
 #define SESSION_APP_BUILD_LOADED(meta) \
     spectrum_restore_build_b64(&restore_snapshot, (meta), restore_b64_pending)
-#define SESSION_APP_BEGIN_SETUP_EXIT() (setup_restart_requested = 1u)
+#define SESSION_APP_BEGIN_SETUP_EXIT() (setup_restart_requested |= 1u)
 #ifdef NETCHESSZX_SPECTRANEXT
 #define SESSION_APP_CLOSE_DIRECT(wait_frames) spectrum_net_close_direct(wait_frames)
 #endif
@@ -57,7 +58,6 @@
 } while (0)
 
 #define SESSION_APP_DISCONNECT() handle_opponent_disconnected()
-#define SESSION_APP_DISCONNECT_WITH(message) handle_opponent_disconnected_with(message)
 #define SESSION_APP_MQTT_PEER_LOST() mqtt_peer_disconnected_wait()
 #define SESSION_APP_PEER_LEFT() spectrum_recovery_retire()
 #define SESSION_APP_SHOW_READY(message) do { \
@@ -82,7 +82,7 @@
 #define SESSION_APP_DIRECT_READY(host) do { \
     status_show_endpoint(); \
     if (!(host)) { \
-        spectrum_gui_set_board_view((uint8_t)!netchesszx_local_is_white()); \
+        board_view_local(); \
         spectrum_gui_moves_header(); \
         notify_wait_msg(SPECTRUM_GUI_MSG_OPPONENT_READY_WAIT); \
     } else { \
@@ -98,7 +98,7 @@
     notify_error_msg(SPECTRUM_GUI_MSG_ROOM_CONFLICT); \
 } while (0)
 #define SESSION_APP_REFRESH_SIDE() do { \
-    spectrum_gui_set_board_view((uint8_t)!netchesszx_local_is_white()); \
+    board_view_local(); \
     spectrum_gui_redraw_board_view(); \
     spectrum_gui_moves_header(); \
 } while (0)
@@ -122,10 +122,8 @@
 #define SESSION_APP_NOTICE_CONTROL_TIMEOUT(kind) notify_control_timeout(kind)
 #define SESSION_APP_REFRESH_STATUS() status_refresh_game()
 #define SESSION_APP_SHOW_ENDPOINT() status_show_endpoint()
-#define SESSION_APP_SHOW_PERSISTENT(text) spectrum_gui_notify_persistent(text)
 #define SESSION_APP_HIDE_MENU() spectrum_gui_hide_menu()
 #define SESSION_APP_SHOW_CURSOR() cursor_show()
-#define SESSION_APP_HIDE_CURSOR() cursor_hide()
 #define SESSION_APP_SUPPRESS_KEY() suppress_current_key()
 #define SESSION_APP_SUPPRESS_KEY_UNTIL_RELEASE(key) suppress_key_until_release(key)
 #define SESSION_APP_DISCONNECT_SETUP() disconnect_to_setup()
@@ -134,7 +132,6 @@
 
 #define SESSION_APP_START_GAME() game_start_state()
 #define SESSION_APP_RESET_START() reset_auto_start()
-#define SESSION_APP_END_GAME(message) end_game_over(message)
 #define SESSION_APP_END_DRAW() end_game_over(msg_draw_agreed)
 #define SESSION_APP_END_OPPONENT_RESIGN() end_game_over(msg_opponent_resign)
 #define SESSION_APP_END_LOCAL_RESIGN() end_game_over(msg_resignation_lost)
@@ -154,7 +151,6 @@
 #define SESSION_APP_SHOW_WAITING_RESIGN_ACK() \
     notify_wait_msg(SPECTRUM_GUI_MSG_WAITING_RESIGN_ACK)
 #define SESSION_APP_NOTICE_LOAD_CANCELLED() notify_info(msg_load_cancelled)
-#define SESSION_APP_STOP_INPUT_SHOW_CURSOR() input_stop_and_show_cursor()
 #define SESSION_APP_STOP_EDIT_CLEAR() edit_stop_clear()
 #define SESSION_APP_ADD_INPUT_HISTORY(text) \
     netchesszx_input_edit_history_add_overlay(text)
@@ -166,7 +162,7 @@
     GAME_MOVE_TEXT_PREPARE((move), (notation)); \
     spectrum_gui_prepare_move(move); \
     if (spectrum_board_apply_trusted_move_with_undo((move), &spectrum_stats_undo)) { \
-        takeback_snapshot_save((incoming_ply), 0u); \
+        takeback_snapshot_save(incoming_ply); \
         spectrum_gui_set_board_snapshot(spectrum_board_cells()); \
         netchesszx_session_move_committed(incoming_ply); \
         HOST_SESSION_OBSERVE_REMOTE_MOVE(move); \

@@ -7,6 +7,7 @@ ORG 0x6800
 INCLUDE "classic_boot_defs.asm"
 INCLUDE "ui_layout.inc"
 INCLUDE "asm/ula3d/board3d_ula_contract.inc"
+INCLUDE "asm/esxdos/classic_dat.inc"
 
 ; IM2 table at page*256 filled with page-1: any bus byte reads pointer
 ; (page-1)*0x0101, where a JP to the resident ISR lives (same rule as
@@ -68,6 +69,9 @@ _spectrum_assets_fatal:
     out (254), a
     ld hl, assets_fatal_bitmap
 assets_fatal_draw:
+    push hl
+    call loading_hide
+    pop hl
     ld de, 0x4000
     ld b, 8
 assets_fatal_row:
@@ -342,20 +346,25 @@ cbp_piece_set:
     ld a, (hl)
     ld bc, 0x7ffd
     out (c), a
-    ld a, (cbp_handle)                  ; resident BSS is hidden by the bank
+    cp classic_menu_cold_bank
     ld ix, classic_piece_tail_addr
     ld bc, piece_sprite_set_size
+    jr nz, cbp_size_ready
+    ld c, classic_menu_cold_slot & 0xff
+cbp_size_ready:
+    ld a, (cbp_handle)                  ; resident BSS is hidden by the bank
+    push bc                             ; keep the request on this bank's stack
     push iy
     rst 8
     defb 0x9d
     pop iy
-    ld (cbp_got), bc
+    pop de
+    ld h, b                             ; keep count and carry across paging
+    ld l, c
     ld bc, 0x7ffd
     ld a, classic_cache_home
     out (c), a
     jr c, cbp_piece_close
-    ld hl, (cbp_got)
-    ld de, piece_sprite_set_size
     or a
     sbc hl, de
     jr nz, cbp_piece_close
@@ -368,7 +377,9 @@ cbp_piece_set:
     ld (ovl_piece_cache_ready), a
 cbp_piece_close:
     jp ovl_close
+ASSERT classic_menu_cold_slot / 256 = piece_sprite_set_size / 256
 ASSERT classic_piece_tail_addr + piece_sprite_set_size <= classic_boot_im2_jump
+ASSERT classic_menu_cold_addr + classic_menu_cold_slot <= classic_boot_im2_jump
 cbp_fail_close:
     call ovl_close
 cbp_fail:
@@ -396,6 +407,15 @@ cbp_fingerprint:
     DEFB ovl_atlas_fingerprint_2, ovl_atlas_fingerprint_3
 ASSERT _overlay_scratch_base + 128 <= 0x6800
 
+loading_hide:
+    ld bc, 768 - 1
+classic_boot_mask:
+    ld hl, 0x5800
+    ld de, 0x5801
+    ld (hl), 0
+    ldir
+    ret
+
 ; VIEW 3D (asm/spectrum/board3d_ula.inc): copy the ULA 3D kernel from the
 ; DAT into its divMMC bank through the screen bitmap, masked until the banner
 ; and screen initialise it. c3d_ready is set only after the whole image is in the
@@ -419,42 +439,36 @@ classic_boot_load_3d:
     pop iy
     jr c, cb3_close
 
-    ; Hide the 4K staging area (top two bitmap thirds) before F_READ.
+    ; A single read touches all rows of the top two bitmap thirds.
     ; The banner and clear_screen restore colours after clearing the pixels.
-    xor a
-    ld hl, 0x5800
-    ld de, 0x5801
-    ld bc, (C3D_SIZE / 2) / 8 - 1
-    ld (hl), a
-    ldir
+    ld bc, 512 - 1
+    call classic_boot_mask
 
-    ld de, C3D_CLASSIC_ORG
-cb3_chunk:
-    push de
     ld a, (cbp_handle)
     ld ix, 0x4000
-    ld bc, C3D_SIZE / 2
+    ld bc, C3D_CLASSIC_STORED
     push iy
     rst 8
-    defb 0x9d                           ; F_READ half the image
+    defb 0x9d                           ; F_READ the whole compressed slot
     pop iy
-    pop de
     jr c, cb3_close
-    ld hl, C3D_SIZE / 2
+    ld hl, C3D_CLASSIC_STORED
     or a
     sbc hl, bc
     jr nz, cb3_close
+    ; Align the end of the stream to a page for the shared decoder.
+    ld bc, (0x4000)
+    ld hl, C3D_CLASSIC_STORED - 4
+    sbc hl, bc
+    jr c, cb3_close
+    ld bc, 0x4004
+    add hl, bc
+    ld bc, (0x4002)
+    ld ix, cb3_limits
     ld a, C3D_CLASSIC_MAP
     out (C3D_DIVMMC_PORT), a
-    ld hl, 0x4000
-    ld bc, C3D_SIZE / 2
-    ldir
-    xor a                               ; esxDOS must find its own bank
-    out (C3D_DIVMMC_PORT), a
-    bit 6, d
-    jr z, cb3_chunk                     ; DE = 0x4000 after the second half
-    ld a, C3D_CLASSIC_MAP
-    out (C3D_DIVMMC_PORT), a
+    call cbz_decode
+    jr nz, cb3_unmap_close
     ld hl, (C3D_CLASSIC_ORG)
     ld de, C3D_MAGIC
     or a
@@ -471,6 +485,12 @@ cb3_unmap_close:
     out (C3D_DIVMMC_PORT), a
 cb3_close:
     jp ovl_close
+
+ASSERT C3D_CLASSIC_STORED <= 4096
+ASSERT (C3D_CLASSIC_STORED & 255) = 0
+cb3_limits:
+    DEFB (0x4000 + C3D_CLASSIC_STORED) / 256, C3D_CLASSIC_ORG / 256
+    DEFW C3D_CLASSIC_ORG + C3D_SIZE
 
 ; C1, 48K only: copy the hot overlays (ovl_div_slots) into banks 11-14 for ovl_div_load.
 ; Each bank first gets its signature and the esxDOS 0.8.9 NMI bank shadow.
@@ -498,11 +518,8 @@ cdp_seed:
     jr nz, cdp_seed
     xor a
     out (ovl_div_port), a
-    ld hl, 0x5800                       ; hide the staging third
-    ld de, 0x5801
     ld bc, 255
-    ld (hl), a
-    ldir
+    call classic_boot_mask              ; hide the staging third
     ld hl, ovl_filename
     call ovl_esx_open_readonly
     ret c
@@ -657,4 +674,8 @@ cbp_size: DEFW 0
 cbp_got: DEFW 0
 cdp_code: DEFB 0
 cdp_slot: DEFW 0
+INCLUDE "asm/spectrum/classic_unpack.inc"
 ASSERT $ - _spectrum_assets_load <= 2048
+IFDEF cbz_source
+INCLUDE "asm/spectrum/classic_loading.inc"
+ENDIF

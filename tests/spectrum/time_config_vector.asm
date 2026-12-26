@@ -44,6 +44,7 @@ PUBLIC _spectrum_append_u16
 PUBLIC _spectrum_info_line
 PUBLIC _spectrum_next_3d_start_view
 PUBLIC _netchesszx_audio_mute
+PUBLIC _setup_restart_requested
 IFDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _spxn_xfs_firmware_probe
 ENDIF
@@ -70,6 +71,159 @@ test_start:
     ld sp, 0xff00
     ld a, 0xff
     ld (test_result), a
+IFNDEF NETCHESSZX_NEXT
+    ; Offline COLOR belongs to the human, independently of saved JOIN and
+    ; host COLOR. Commit and an in-Setup SAVE preserve network identity.
+    ld a, 1
+    ld (_netchesszx_session_role), a
+    ld (_setup_choice), a
+    ld (_netchesszx_transport), a
+    ld (_setup_choice + 1), a
+    xor a
+    ld (_netchesszx_host_color), a
+    ld (_netchesszx_host_color_ready), a
+    ld b, 2
+test_computer_color:
+    push bc
+    ld a, b
+    dec a
+    ld (_setup_choice + 2), a
+    ld hl, 0xc001
+    ld (_setup_defined_mask), hl
+    call _time_config_commit_ovl_entry
+    pop bc
+    ld a, (_netchesszx_local_color)
+    inc a
+    cp b
+    jp nz, test_bad_save_success
+    ld a, (_netchesszx_review_flags)
+    and 8                        ; SAVE keeps GAME: CPU.
+    jp z, test_bad_save_success
+    ld hl, 0xc001
+    ld (CTX_FORCE), hl
+    ld a, 7
+    ld (CTX_KEY), a
+    push bc
+    call _time_config_init_ovl_entry
+    pop bc
+    ld a, (_setup_choice + 2)
+    inc a
+    cp b
+    jp nz, test_bad_save_success
+    ld a, (_setup_focus_choice + 2)
+    inc a
+    cp b
+    jp nz, test_bad_save_success
+    ld a, (_netchesszx_session_role)
+    dec a
+    jp nz, test_bad_save_success
+    ld a, (_netchesszx_transport)
+    dec a
+    jp nz, test_bad_save_success
+    ld a, (_netchesszx_host_color)
+    or a
+    jp nz, test_bad_save_success
+    ld a, (_netchesszx_host_color_ready)
+    or a
+    jp nz, test_bad_save_success
+    ld a, 13
+    ld (CTX_KEY), a
+    ld a, 2
+    ld (_setup_action_focus), a
+    push bc
+    call _time_config_step_ovl_entry
+    pop bc
+    ld a, (CTX_ACTION)
+    cp 3
+    jp nz, test_bad_save_action
+    djnz test_computer_color
+ENDIF
+
+    ; Missing (0), invalid (4) and I/O-error (5) boot records open the full
+    ; menu with CREATE+DIRECT defaults, dirty SAVE/START, and cursor on GAME.
+    xor a
+    ld (_netchesszx_session_role), a
+    ld (_netchesszx_host_color), a
+    inc a
+    ld (_netchesszx_local_color), a
+    ld hl, 0x3003
+    ld (CTX_FORCE), hl
+    ld (_setup_defined_mask), hl
+    ld a, 4                        ; Invalid boot record.
+    ld (CTX_KEY), a
+    call _time_config_init_ovl_entry
+    ld hl, (_setup_defined_mask)
+    ld de, 0x0fff
+    or a
+    sbc hl, de
+    jp nz, test_bad_identity
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_identity
+    ld a, (_setup_config_dirty)
+    dec a
+    jp nz, test_bad_identity
+    ld a, (_setup_action_focus)
+    dec a
+    jp nz, test_bad_identity
+    ; Boot error 5 (I/O) has bit 0 set without bit 1: still dirty on GAME.
+    ld a, 5
+    ld (CTX_KEY), a
+    call _time_config_init_ovl_entry
+    ld a, (_setup_cursor)
+    or a
+    jp nz, test_bad_identity
+    ld a, (_setup_config_dirty)
+    dec a
+    jp nz, test_bad_identity
+    ld a, (_setup_action_focus)
+    dec a
+    jp nz, test_bad_identity
+    ; No link: the same record opens as GAME: CPU, answered and focused.
+    ld a, 2
+    ld (_setup_restart_requested), a
+    ld a, 4
+    ld (CTX_KEY), a
+    call _time_config_init_ovl_entry
+    xor a
+    ld (_setup_restart_requested), a
+    ld hl, (_setup_defined_mask)
+    ld de, 0xcfff
+    or a
+    sbc hl, de
+    jp nz, test_bad_identity
+    ; A saved GAME: REVIEW stays REVIEW without a link.
+    ld a, 2
+    ld (_setup_restart_requested), a
+    ld (CTX_KEY), a
+    ld hl, _netchesszx_review_flags
+    set 6, (hl)
+    call _time_config_init_ovl_entry
+    xor a
+    ld (_setup_restart_requested), a
+    ld hl, _netchesszx_review_flags
+    res 6, (hl)
+    ld a, (_setup_defined_mask + 1)
+    and 0xf0
+    cp 0x30
+    jp nz, test_bad_identity
+    ld a, 10
+    ld (CTX_KEY), a
+    call _time_config_init_ovl_entry
+    ld hl, (_setup_defined_mask)
+    ld de, 0xcfff
+    or a
+    sbc hl, de
+    jp nz, test_bad_identity
+    ld a, (_setup_choice + 2)
+    dec a
+    jp nz, test_bad_identity
+    ld a, (_setup_focus_choice + 2)
+    dec a
+    jp nz, test_bad_identity
+    ld a, (_setup_config_dirty)
+    dec a
+    jp nz, test_bad_identity
 
     ; SAVE success reinitialises a complete menu as clean EDIT/START with
     ; START focused. The app restores visible_mask before invoking this UI.
@@ -84,6 +238,9 @@ ENDIF
     ld a, 3
     ld (CTX_KEY), a
     call _time_config_init_ovl_entry
+    ld a, (_setup_choice + 2)
+    or a
+    jp nz, test_bad_identity
 IFDEF NETCHESSZX_SPECTRANEXT
     ld a, (LINK_MATCH_SAVED_NAME)
     cp 0xfe
@@ -227,6 +384,35 @@ test_check_name_prefix:
     ld a, (CTX_ACTION)
     cp 3
     jp nz, test_bad_save_action
+
+    ; START and SAVE go to a missing endpoint; only CREATE+DIRECT's fixed IP
+    ; (and REVIEW and CPU, which use no network) may stay undefined.
+    ld hl, 0x0ff3
+    ld bc, 0x0001                ; JOIN, DIRECT: the IP
+    ld de, 0x0302
+    call test_missing_endpoint
+    ld hl, 0x0ff7
+    ld bc, 0x0001                ; JOIN, DIRECT: the port
+    ld de, 0x0503
+    call test_missing_endpoint
+    ld hl, 0x0ff3
+    ld bc, 0x0101                ; JOIN, MQTT: the room
+    ld de, 0x0402
+    call test_missing_endpoint
+    ld hl, 0x0ff3
+    ld bc, 0x0000                ; CREATE, DIRECT: the port
+    ld de, 0x0503
+    call test_missing_endpoint
+    ld hl, 0x0ffb
+    ld bc, 0x0000
+    ld de, 0x000a
+    call test_missing_endpoint
+    ld hl, 0xcff3
+    ld bc, 0x0001
+    call test_missing_endpoint
+    ld a, 3
+    ld (CTX_KEY), a
+    call _time_config_init_ovl_entry
 
     ; HELP (0), SAVE/EDIT (1), START/LOAD (2): LEFT reaches SAVE then HELP and
     ; stops; ENTER on HELP returns ACTION_HELP (7); RIGHT steps back to START.
@@ -803,11 +989,12 @@ IFDEF NETCHESSZX_SPECTRANEXT
     cp 0x10
     jp c, test_bad_fw_buffer
 
-    ; 1.1 firmware: a saved MATCH record opens as an incomplete, unsaved
-    ; DIRECT menu with the LINK focus on DIRECT.
+    ; 1.1 firmware: a saved MATCH record opens as an unsaved DIRECT menu on
+    ; GAME with the LINK focus on DIRECT (and endpoint rows cleared for JOIN).
     ld hl, test_fw_1_1
     ld (test_fw_reply), hl
     ld a, 1
+    ld (_netchesszx_session_role), a
     ld (LINK_MATCH), a
     call test_init_saved
     ld a, (LINK_MATCH)
@@ -817,8 +1004,9 @@ IFDEF NETCHESSZX_SPECTRANEXT
     cp LINK_FOCUS_DIRECT
     jp nz, test_bad_match_fallback
     ld hl, (_setup_defined_mask)
-    ld a, h
-    or l
+    ld de, 0x0ff3
+    or a
+    sbc hl, de
     jp nz, test_bad_match_fallback
     ld a, (_setup_cursor)
     or a
@@ -826,6 +1014,8 @@ IFDEF NETCHESSZX_SPECTRANEXT
     ld a, (_setup_config_dirty)
     dec a
     jp nz, test_bad_match_fallback
+    xor a
+    ld (_netchesszx_session_role), a
     ; The same firmware leaves a saved DIRECT record complete and clean.
     call test_init_saved
     call test_check_saved_complete
@@ -843,39 +1033,58 @@ IFDEF NETCHESSZX_SPECTRANEXT
     jp nz, test_bad_match_fallback
     call test_check_saved_complete
 ENDIF
-    ; RTC probe (CTX_KEY = 0xff). Spectranext has no RTC and answers 0 before
-    ; any ROM call; esxDOS answers M_GETDATE with BC = FAT date, DE = FAT time
-    ; and the context carries second/minute/hour plus the date for save names.
-    ; Next reads its RTC in MQTT_TX, so its TIME_CONFIG has no probe.
-    ld a, 0xff
-    ld (CTX_KEY), a
-IFDEF NETCHESSZX_SPECTRANEXT
-    call _time_config_init_ovl_entry
-    ld a, l
-    or a
-    jp nz, test_bad_rtc_probe
-ELIFNDEF NETCHESSZX_NEXT_BANKING
-    ld a, 0xc3
-    ld (8), a
-    ld hl, test_rtc_rom
-    ld (9), hl
-    call _time_config_init_ovl_entry
-    ld a, l
-    dec a
-    jp nz, test_bad_rtc_probe
-    ld hl, CTX_KEY
-    ld de, test_rtc_expected
-    ld b, 5
-test_rtc_probe_check:
-    ld a, (de)
-    cp (hl)
-    jp nz, test_bad_rtc_probe
-    inc hl
-    inc de
-    djnz test_rtc_probe_check
-ENDIF
+
     xor a
-    jr test_store_result
+    jp test_store_result
+
+; ENTER on START, then on SAVE. HL = defined mask, C = role, B = transport,
+; E = expected cursor, D = expected notice (0: the action goes through).
+test_missing_endpoint:
+    ld (_setup_defined_mask), hl
+    ld (_setup_choice), bc
+    ld a, 1
+    ld (_setup_config_dirty), a
+    ld bc, 0x0203                ; START's focus and action
+    call test_missing_action
+    ld bc, 0x0104                ; SAVE's
+test_missing_action:
+    push de
+    push bc
+    ld a, 10
+    ld (_setup_cursor), a
+    ld a, b
+    ld (_setup_action_focus), a
+    ld a, 13
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    pop bc
+    pop de
+    ld a, (_setup_cursor)
+    cp e
+    jp nz, test_bad_save_action
+    ld a, (CTX_NOTICE)
+    cp d
+    jp nz, test_bad_save_action
+    ld a, d
+    or a
+    ld a, (CTX_ACTION)
+    jr z, test_missing_none
+    or a
+    jp nz, test_bad_save_action
+    ld a, (CTX_FORCE)            ; The row to repaint: 4 or 8.
+    rrca
+    rrca
+    inc a
+    cp e
+    jp nz, test_bad_save_action
+    ld a, (CTX_FLAGS)
+    cp 0x2a
+    ret z
+    jp test_bad_save_action
+test_missing_none:
+    cp c
+    ret z
+    jp test_bad_save_action
 
 IFDEF NETCHESSZX_SPECTRANEXT
 ; C = expected LINK focus after a plain init.
@@ -920,8 +1129,7 @@ test_bad_name_prefix: ld a, 11
     jr test_store_result
 test_bad_rtc_accept: ld a, 12
     jr test_store_result
-test_bad_rtc_probe: ld a, 22
-    jr test_store_result
+
 test_bad_review_options: ld a, 23
     jr test_store_result
 test_bad_review_every: ld a, 24
@@ -1080,24 +1288,6 @@ info_line_done:
     pop hl
     ret
 
-IFNDEF NETCHESSZX_SPECTRANEXT
-; RST 8 stand-in: no driver API; M_GETDATE = 2026-10-25 11:45:30.
-test_rtc_rom:
-    ex (sp), hl
-    ld a, (hl)
-    inc hl
-    ex (sp), hl
-    cp 0x8e
-    jr z, test_rtc_getdate
-    scf
-    ret
-test_rtc_getdate:
-    ld bc, 0x5d59
-    ld de, 0x5daf
-    or a
-    ret
-test_rtc_expected: DEFB 30, 45, 11, 0x59, 0x5d
-ENDIF
 
 test_name_prefix:      DEFB "MNAME "
 test_action_save:      DEFB 19, "      HELP    SAVE    START",0
@@ -1145,5 +1335,6 @@ _netchesszx_rtc_available: DEFB 0
 _netchesszx_direct_port: DEFW 5000
 _spectrum_next_3d_start_view: DEFB 0    ; VIEW 2D/3D (Spectranext has the ULA 3D board)
 _netchesszx_audio_mute: DEFB 0          ; SOUND ON/OFF
+_setup_restart_requested: DEFB 0
 _edit_buf: DEFW 0
 _edit_max: DEFB 0

@@ -16,7 +16,8 @@ IFDEF NETCHESSZX_SPECTRANEXT
 help_dat_offset EQU 7513
 help_buf EQU 0x662B
 ELSE
-help_dat_offset EQU 16384
+INCLUDE "asm/esxdos/classic_dat.inc"
+help_dat_offset EQU classic_help_dat
 help_buf EQU 0x6616
 ENDIF
 ENDIF

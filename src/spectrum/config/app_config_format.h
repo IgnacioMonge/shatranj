@@ -39,6 +39,13 @@
 /* SOUND OFF is 1 in the padding byte before REVIEW. Older firmware ignores
    it and writes 0, so its files read as SOUND ON. */
 #define NETCHESSZX_APP_CONFIG_AUDIO_OFF (NETCHESSZX_APP_CONFIG_REVIEW_OFF - 1u)
+/* netchesszx_cpu_level, in the last padding byte; older firmware writes 0,
+   the default level (LEVEL 5, THINK ON; +10 turns THINK OFF). Bit 7 restores
+   GAME: CPU, with bit 6 as the player's COLOR; the rest keeps the network game. */
+#define NETCHESSZX_APP_CONFIG_LEVEL_OFF (NETCHESSZX_APP_CONFIG_AUDIO_OFF - 1u)
+#define NETCHESSZX_APP_CONFIG_LEVEL_CPU 0x80u
+#define NETCHESSZX_APP_CONFIG_LEVEL_BLACK 0x40u
+#define NETCHESSZX_APP_CONFIG_LEVEL_MASK 0x3fu
 #ifdef NETCHESSZX_BOARD_3D
 /* The fixed-size room field has padding after every valid room code. */
 #define NETCHESSZX_APP_CONFIG_VIEW_OFF (NETCHESSZX_APP_CONFIG_HOST_OFF - 1u)
@@ -80,9 +87,51 @@
 
 #if CONFIG_ASM_KERNELS
 typedef char config_asm_contract[
+    NETCHESSZX_APP_CONFIG_SIZE == 46u &&
+    NETCHESSZX_APP_CONFIG_VERSION == 1u &&
+    NETCHESSZX_APP_CONFIG_FLAGS_OFF == 6u &&
+    NETCHESSZX_APP_CONFIG_GAME_OFF == 7u &&
+    NETCHESSZX_APP_CONFIG_TZ_OFF == 8u &&
+    NETCHESSZX_APP_CONFIG_TZ_LAST_OFF == 9u &&
+    NETCHESSZX_APP_CONFIG_PORT_LO_OFF == 10u &&
+    NETCHESSZX_APP_CONFIG_PORT_HI_OFF == 11u &&
+    NETCHESSZX_APP_CONFIG_ROOM_OFF == 12u &&
+    NETCHESSZX_APP_CONFIG_REVIEW_OFF == 26u &&
+    NETCHESSZX_APP_CONFIG_EVERY_OFF == 27u &&
+    NETCHESSZX_APP_CONFIG_HOST_OFF == 29u &&
     NETCHESSZX_APP_CONFIG_CRC_OFF == 45u ? 1 : -1];
+typedef char config_validate_asm_contract[
+    NETCHESSZX_APP_CONFIG_FLAG_ROLE == 1u &&
+    NETCHESSZX_APP_CONFIG_FLAG_TRANSPORT == 2u &&
+    NETCHESSZX_APP_CONFIG_GAME_THEME_MASK == 0x38u &&
+    NETCHESSZX_APP_CONFIG_GAME_SET_MASK == 0xc0u &&
+    NETCHESSZX_APP_CONFIG_THEME_COUNT == 5u &&
+    NETCHESSZX_APP_CONFIG_SET_COUNT == 3u &&
+    NETCHESSZX_TIMEZONE_MIN == -11 && NETCHESSZX_TIMEZONE_MAX == 13 &&
+    NETCHESSZX_TIME_RTC == 127 &&
+    NETCHESSZX_APP_CONFIG_REVIEW_MARKER == 0x80u &&
+    NETCHESSZX_REVIEW_LIST_MASK == 3u &&
+    NETCHESSZX_REVIEW_EVERY_BIAS == 3u &&
+    NETCHESSZX_REVIEW_EVERY_MAX == 99u ? 1 : -1];
+#ifdef NETCHESSZX_SPECTRANEXT
+#define CONFIG_ASM_MATCH 1
+#define CONFIG_ASM_FLAGS_RESERVED 0xf0
+typedef char config_match_asm_contract[
+    NETCHESSZX_APP_CONFIG_FLAG_MATCH == 4u &&
+    NETCHESSZX_APP_CONFIG_FLAG_MATCH_CODE == 8u &&
+    NETCHESSZX_APP_CONFIG_FLAG_RESERVED_MASK == 0xf0u ? 1 : -1];
+#else
+#define CONFIG_ASM_MATCH 0
+#define CONFIG_ASM_FLAGS_RESERVED 0xfc
+typedef char config_flags_asm_contract[
+    NETCHESSZX_APP_CONFIG_FLAG_RESERVED_MASK == 0xfcu ? 1 : -1];
+#endif
 
-static uint8_t netchesszx_app_config_crc8(const uint8_t *record) __z88dk_fastcall __naked
+uint8_t netchesszx_app_config_ipv4_valid(const uint8_t *text) __z88dk_fastcall;
+
+/* HL = record. Returns A = CRC and HL at the CRC byte: for ASM callers only,
+   C has no way to read it. Keeps E. */
+static void netchesszx_app_config_crc8(const uint8_t *record) __z88dk_fastcall __naked
 {
     (void)record;
 #asm
@@ -101,67 +150,145 @@ crc_next:
     jr nz, crc_bit
     ld c, a
     djnz crc_byte
-    ld l, c
     ret
 #endasm
 }
 
-static uint8_t netchesszx_app_config_has_nul(const uint8_t *text,
-                                              uint16_t size) __z88dk_callee __naked
+/* One pass over the record in file order. D holds FLAGS after the CRC. */
+static uint8_t netchesszx_app_config_validate(const uint8_t *record) __z88dk_fastcall __naked
 {
-    (void)text;
-    (void)size;
+    (void)record;
 #asm
-    pop hl
-    pop de
-    pop bc
     push hl
-    ex de, hl
-    ld a, b
-    or c
-    ld l, 0
-    ret z
+    ld de, cv_head
+    ld b, 6
+cv_magic:
+    ld a, (de)
+    cp (hl)
+    jr nz, cv_bad
+    inc de
+    inc hl
+    djnz cv_magic
+    ex (sp), hl
+    call _netchesszx_app_config_crc8
+    cp (hl)
+    pop hl
+    jr nz, cv_no
+    ld a, (hl)              ; FLAGS
+    ld d, a
+    and CONFIG_ASM_FLAGS_RESERVED
+    jr nz, cv_no
+    inc hl
+    ld a, (hl)              ; GAME: piece set 0..2, theme 0..4
+    cp 0xc0
+    jr nc, cv_no
+    and 0x38
+    cp 0x28
+    jr nc, cv_no
+    inc hl
+    ld a, (hl)              ; TIME: RTC or -11..13
+    cp 127
+    jr z, cv_rtc
+    add a, 11
+    cp 25
+    jr nc, cv_no
+cv_rtc:
+    inc hl
+    ld a, (hl)
+    add a, 11
+    cp 25
+    jr nc, cv_no
+    inc hl
+    ld a, (hl)              ; PORT
+    inc hl
+    or (hl)
+    jr z, cv_no
+    inc hl                  ; ROOM
+    push hl
+    ld bc, 17
     xor a
     cpir
-    ret nz
-    inc l
+    jr nz, cv_bad
+    pop hl
+    push hl
+    ld c, 14                ; B = 0
+    add hl, bc
+    ld a, (hl)              ; REVIEW
+    inc hl
+    ld e, (hl)              ; EVERY
+    inc hl
+    inc hl                  ; HOST
+    add a, a
+    jr nc, cv_host          ; no marker
+    bit 4, a
+    jr nz, cv_bad
+    and 6
+    cp 6
+    jr z, cv_bad
+    ld a, e
+    xor 3
+    dec a
+    cp 99
+    jr c, cv_host
+cv_bad:
+    pop hl
+cv_no:
+    ld l, 0
     ret
-#endasm
-}
-
-static uint8_t netchesszx_app_config_room_valid(const uint8_t *text) __z88dk_fastcall __naked
-{
-    (void)text;
-#asm
+cv_host:
+    push hl
+    ld c, 16
+    xor a
+    cpir
+    pop hl
+    pop bc                  ; ROOM
+    jr nz, cv_no
+IF CONFIG_ASM_MATCH
+    bit 2, d                ; MATCH needs no address, but excludes MQTT
+    jr z, cv_link
+    bit 1, d
+    jr nz, cv_no
+    jr cv_yes
+cv_link:
+ENDIF
+    bit 1, d
+    jr nz, cv_room
+    bit 0, d
+    jp nz, _netchesszx_app_config_ipv4_valid
+cv_yes:
+    ld l, 1
+    ret
+cv_room:
+    ld h, b
+    ld l, c
     ld a, (hl)
     cp 0x4e
-    jr nz, rv_no
+    jr nz, cv_no
     inc hl
     ld a, (hl)
     sub 0x43                ; broker letter: C, D or E
     cp 3
-    jr nc, rv_no
+    jr nc, cv_no
     ld b, 4
-rv_hex:
+cv_hex:
     inc hl
     ld a, (hl)
     sub 0x30
     cp 10
-    jr c, rv_next
+    jr c, cv_next
     sub 0x11
     cp 6
-    jr nc, rv_no
-rv_next:
-    djnz rv_hex
+    jr nc, cv_no
+cv_next:
+    djnz cv_hex
     inc hl
     ld a, (hl)
     or a
-    jr nz, rv_no
-    ld l, 1
-    ret
-rv_no:
-    ld l, 0
-    ret
+    jr nz, cv_no
+    jr cv_yes
+cv_head:
+    defm "SHCF"
+    defb 1, 46
 #endasm
 }
 #else
@@ -210,11 +337,7 @@ static uint8_t netchesszx_app_config_room_valid(const uint8_t *text) NETCHESSZX_
     }
     return (uint8_t)(text[6] == 0u);
 }
-#endif
 
-#if CONFIG_ASM_KERNELS
-uint8_t netchesszx_app_config_ipv4_valid(const uint8_t *text) __z88dk_fastcall;
-#else
 static uint8_t netchesszx_app_config_ipv4_valid(const uint8_t *text)
 {
     uint8_t groups = 0u;
@@ -241,7 +364,6 @@ static uint8_t netchesszx_app_config_ipv4_valid(const uint8_t *text)
     }
     return (uint8_t)(groups == 4u);
 }
-#endif
 
 static uint8_t netchesszx_app_config_timezone_valid(int8_t timezone) NETCHESSZX_FASTCALL
 {
@@ -329,5 +451,6 @@ static uint8_t netchesszx_app_config_validate(const uint8_t *record) NETCHESSZX_
     }
     return 1u;
 }
+#endif
 
 #endif

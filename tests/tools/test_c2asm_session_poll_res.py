@@ -22,15 +22,34 @@ in T-states for both versions.
 from __future__ import annotations
 
 import random
-import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from c2asm_calls import (
+    COMPARE_LOGS,
+    COVER_SIZE,
+    LOG_BYTES,
+    PAIR_ASM_RUN,
+    PAIR_START,
+    PAIR_VERDICT,
+    SCRAMBLE,
+    STACK_WORD,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    deepest,
+    helpers,
+    instrument,
+    log_vars,
+    measure_ticks,
+    mutate_flip,
+    names_for,
+    offsets,
+    run_cases,
+    step_case,
+)
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import helpers, instrument, marker_lines, seen
-from test_spectrum_asm_vectors import required_tool
 
 SOURCE = "src/spectrum/session/poll.c"
 ENTRY = "netchesszx_session_poll"
@@ -67,12 +86,8 @@ SCRIPT = (
     ("arg_cap", 1),
     ("pattern", 1),
 )
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES + SCRIPT:
-    OFFSET[_name] = _at
-    _at += _size
-IMAGE_SIZE = _at
+OFFSET = offsets(VARIABLES + SCRIPT)
+IMAGE_SIZE = sum(size for _, size in VARIABLES + SCRIPT)
 VARS_SIZE = OFFSET["read_result"]
 MUTABLE = OFFSET["out_buf"]
 CONTROL_PENDING = OFFSET["_netchesszx_session_state"] + 14
@@ -80,7 +95,6 @@ MISSES = OFFSET["ping_buf"] + 1
 HOT = (0, 1, 2, CONTROL_PENDING, MISSES)
 BATCH_SIZE = 96
 LOG_SIZE = 1024
-COVER_SIZE = 1024
 
 # Stubs: (label, arguments, result). Arguments: "" none, "L", "HL", or "S<n>":
 # n stack bytes, logged and then complemented (the callee owns its argument
@@ -141,15 +155,7 @@ IMAGE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES + SC
 
 def harness(cover: bool) -> str:
     return f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
+{PAIR_START}
     xor a
     ld (running_asm),a
     ld hl,log_ref
@@ -163,60 +169,11 @@ next_case:
     ld hl,log_asm
     ld (log_ptr),hl
     ld hl,_{ENTRY}
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{IMAGE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_ASM_RUN}
+{COMPARE_LOGS}
+{step_case(IMAGE_SIZE)}
     jr nz,next_case
-    jr finish
-case_abi:
-    ld a,2
-    ld (mismatch),a
-    jr finish
-case_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT}
 ; HL = entry. Seed the image and the payload, push (ping, payload, cap,
 ; out), call, log the result, the variables and the payload.
 run_case:
@@ -263,27 +220,7 @@ entry_call:
     ld (end_sp),sp
     ld (end_ix),ix
     ld (end_iy),iy
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld a,(result)
     call log_a
     call log_vars
@@ -317,49 +254,9 @@ stub_depth:
     ret nc
     ld (hl),c
     ret
-
-stack_word:
-    ld hl,4
-    add hl,sp
-    ld a,(hl)
-    inc hl
-    ld h,(hl)
-    ld l,a
-    ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-; Log B bytes from HL (B = 0 logs 256).
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
+{STACK_WORD}
+{LOG_BYTES}
+{log_vars(VARS_SIZE)}
 ; Complement B bytes from HL.
 clobber:
     ld a,(hl)
@@ -368,29 +265,7 @@ clobber:
     inc hl
     djnz clobber
     ret
-
-; Flip bit 0 of the scripted variable after this call, if any.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {MUTABLE}
-    jr nc,mutate_done
-    ld e,a
-    ld d,0
-    ld hl,vars
-    add hl,de
-    ld a,(hl)
-    xor 1
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
+{mutate_flip(MUTABLE)}
 offline_pop:
     ld hl,(offline_ptr)
     ld a,(hl)
@@ -410,21 +285,7 @@ keep_hl:
     call scramble
     pop hl
     ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{SCRAMBLE}
 test_result: DEFB 255
 mismatch: DEFB 0
 abi_bad: DEFB 0
@@ -525,44 +386,14 @@ def idle_ticks(
         ("out_buf", 0xA5),
     ):
         image[vector.address(label) - 0x8000] = value
-    binary = vector.binary.with_name("ticks.bin")
-    binary.write_bytes(image)
-    ram = binary.with_suffix(".ram")
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address(entry):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "1000000",
-            "-output",
-            str(ram),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
-    memory = ram.read_bytes()
+    ticks, memory = measure_ticks(vector, image, entry)
 
     def byte(label: str) -> int:
         return memory[vector.address(label)]
 
     path = (byte("read_hits"), byte("timeout_hits"), byte("trapped"), byte("out_buf"))
     assert path == (1, calls, 0, 0), (entry, transport, role, ready, path)
-    return int(match.group(1))
+    return ticks
 
 
 LINKS = (
@@ -672,44 +503,10 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     return body.replace(f"_{ENTRY}:", f"_{REFERENCE}:")
 
 
-def run_cases(label: str, vector: Vector, inputs, cover: bool = False):
-    covers, depth = [], {"depth_ref": bytearray(16), "depth_asm": bytearray(16)}
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        ram = vector.run(seed, counter=400_000_000)
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            case_name = batch[index][0]
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    case_name,
-                    "abi" if ram.byte("mismatch") == 2 else "log",
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        for table, deepest in depth.items():
-            for i, value in enumerate(ram.data(table, 16)):
-                deepest[i] = max(deepest[i], value)
-        if cover:
-            covers.append(ram.data("cover", COVER_SIZE))
-    return covers, depth
-
-
 def run_target(
     label: str, defines: tuple[str, ...], native: str, reference: str, inputs
 ) -> None:
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     bodies = native + "native_end:\n" + reference + "reference_end:\n"
     with tempfile.TemporaryDirectory(prefix="c2asm_poll_") as name:
         tmp = Path(name)
@@ -717,7 +514,10 @@ def run_target(
             tmp, "poll", harness(False) + stubs() + bodies + helpers(), names
         )
         assert len(vector.original) < 0x7000, "vector overlaps the stack"
-        _, depth = run_cases(label, vector, inputs)
+        rams = run_cases(label, vector, inputs, BATCH_SIZE)
+        depth = {
+            table: deepest(rams, table, 16) for table in ("depth_ref", "depth_asm")
+        }
         asm_size = vector.address("native_end") - vector.address(f"_{ENTRY}")
         c_size = vector.address("reference_end") - vector.address(f"_{REFERENCE}")
         native_cover, native_live, free = instrument(native, 0)
@@ -728,24 +528,9 @@ def run_target(
             harness(True) + stubs() + native_cover + reference_cover + helpers(),
             names,
         )
-        hit = bytearray(COVER_SIZE)
-        for cover in run_cases(label + " cover", cover_vector, inputs, True)[0]:
-            for i, value in enumerate(cover):
-                hit[i] |= value
-        missed_native = [i for i in native_live if not seen(hit, i)]
-        missed_reference = [i for i in reference_live if not seen(hit, i)]
-        assert not missed_native, (
-            label,
-            "ASM markers missed",
-            missed_native,
-            marker_lines(native_cover, missed_native),
-        )
-        assert not missed_reference, (
-            label,
-            "C markers missed",
-            missed_reference,
-            marker_lines(reference_cover, missed_reference),
-        )
+        hit = cover_hits(run_cases(label + " cover", cover_vector, inputs, BATCH_SIZE))
+        check_covered(label, "ASM", hit, native_cover, native_live)
+        check_covered(label, "C", hit, reference_cover, reference_live)
         timer = Vector(tmp, "poll_ticks", TICKS + bodies + helpers(), names)
         idle = [
             (
@@ -786,16 +571,7 @@ def main() -> int:
     targets.append(SPECTRANEXT)
     inputs = cases(random.Random(0x9011))
     with tempfile.TemporaryDirectory(prefix="c2asm_poll_cc_") as name:
-        root = Path(name)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, Path(name), 3)
     for label, defines in targets:
         run_target(label, defines, bodies[label, 1], bodies[label, 0], inputs)
     return 0

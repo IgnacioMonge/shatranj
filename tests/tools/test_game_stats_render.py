@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 
@@ -78,6 +78,20 @@ test_start:
  ld (test_result),a
 test_done: jp test_done
 _spectrum_frame_wait:
+ ; The real wait is EI/HALT: the Next's ROM interrupt writes through IY.
+ push hl
+ push de
+ push iy
+ pop hl
+ ld de,0x5c3a
+ or a
+ sbc hl,de
+ pop de
+ pop hl
+ jr z,wait_iy_kept
+ ld a,1
+ ld (wait_iy_lost),a
+wait_iy_kept:
  ld a,(waits)
  or a
  jr nz,wait_recorded
@@ -163,6 +177,10 @@ attr_cell_for_tmpcol:
 font_scanline:
  xor a
  ret
+font_lut:
+ defb 0
+font_packed:
+ defb 0,0,0
 ; Same as asm/ula/panel_primitives.inc: 6-pixel rows cross char rows.
 pixel_down_hl:
  inc h
@@ -214,6 +232,7 @@ saved_ix: defw 0
 saved_iy: defw 0
 saved_sp: defw 0
 waits: defb 0
+wait_iy_lost: defb 0
 test_result: defb 255
 names_seed: NAMES_SEED
 result_text: defb RESULT_TEXT,0
@@ -310,13 +329,14 @@ def run_case(tmp, defines, kings=False, pending=0, warning=0, missing=False, sat
                                                 symbol_address(symbols, name)+width], "little")
     assert (get("returned"), get("saved_ix"), get("saved_iy"), get("waits", 1)) == (1, 0x1234, 0x5c3a, 16)
     assert get("saved_sp") == 0xff00, "renderer did not balance the stack"
+    assert not get("wait_iy_lost", 1), "the page waited a frame with IY borrowed"
     assert get("frame_calls", 1) == 1, "refresh redrew the page frame"
     assert get("_spectrum_gui_about_visible_state", 1) == (3 if refresh else 0)
     start = symbol_address(symbols, "first_reveal_attrs")
     reveal = ram[start:start + 768]
     assert all(reveal[row*32+1:row*32+17] == bytes(16) for row in range(6, 21)), \
         "initial data appeared ahead of the reveal"
-    end = symbol_address(symbols, "gs_material") + 2
+    end = symbol_address(symbols, "gs_capture_list") + 37
     assert scratch <= end <= scratch + 160
     assert ram[end:scratch + 160] == b"\xa5" * (scratch + 160 - end)
     assert ram[0x5fe0:0x5ff3] == stats[:19]

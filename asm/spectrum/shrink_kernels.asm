@@ -1,27 +1,21 @@
 SECTION code_user
 
-IFDEF NETCHESSZX_SPECTRANEXT
-PUBLIC _netchesszx_asm_direct_parse_role_owner
-ENDIF
 PUBLIC _netchesszx_asm_proto_copy_token
 PUBLIC _netchesszx_asm_move_parse_coords
 PUBLIC _netchesszx_asm_move_syntax_ok
 PUBLIC _netchess_proto_copy_digits
 PUBLIC _netchess_proto_copy_rest
-IFDEF NETCHESSZX_SPECTRANEXT
-PUBLIC _netchesszx_asm_put_timer_digit
-ENDIF
+
 PUBLIC netchesszx_put_timer_digit_de_b
-PUBLIC _netchesszx_asm_timer_tick_one_second
 PUBLIC netchesszx_timer_tick_regs
 PUBLIC _netchess_mqtt_session_parse_u16_token
+IFNDEF NETCHESSZX_SPECTRANEXT
 PUBLIC _netchesszx_asm_line_has
-PUBLIC _netchesszx_asm_mqtt_strlen8
-IFDEF NETCHESSZX_SPECTRANEXT
-PUBLIC _netchesszx_asm_mqtt_copy
+EXTERN _line_buf
 ENDIF
+PUBLIC _netchesszx_asm_mqtt_strlen8
+
 PUBLIC _netchess_after_prefix
-PUBLIC _netchess_text_is
 PUBLIC _netchesszx_asm_net_copy
 PUBLIC _netchesszx_asm_net_move
 IFDEF NETCHESSZX_SDCC_IY
@@ -37,7 +31,6 @@ PUBLIC _netchesszx_asm_ld_hl_ix4
 PUBLIC _netchesszx_asm_ld_hl_ix6
 PUBLIC _netchesszx_asm_ld_hl_ixm2
 PUBLIC _netchesszx_asm_ld_hl_ixm4
-PUBLIC _netchesszx_asm_ld_hl_ixm8
 PUBLIC _netchesszx_asm_ld_bc_ix4
 PUBLIC _netchesszx_asm_ld_de_ix6
 PUBLIC _netchesszx_asm_ld_de_sp2
@@ -46,7 +39,6 @@ PUBLIC _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 PUBLIC netchesszx_load_stack_args2
 
-EXTERN _line_buf
 PUBLIC _NETCHESS_PROTO_ACK_PREFIX
 PUBLIC _NETCHESS_PROTO_DRAW
 PUBLIC _NETCHESS_PROTO_TAKEBACK_PREFIX
@@ -95,10 +87,6 @@ _netchesszx_asm_ld_hl_ixm2:
 _netchesszx_asm_ld_hl_ixm4:
     ld l, (ix - 4)
     ld h, (ix - 3)
-    ret
-_netchesszx_asm_ld_hl_ixm8:
-    ld l, (ix - 8)
-    ld h, (ix - 7)
     ret
 _netchesszx_asm_ld_bc_ix4:
     ld c, (ix + 4)
@@ -236,6 +224,10 @@ restore_step_reject:
     ld l, 0
     ret
 
+; Reuse 44 bytes freed by the shorter Setup handler below the CPU loan.
+IFNDEF NETCHESSZX_NEXT
+SECTION code_home
+ENDIF
 ; Compact ACK/NACK builder. Golden wire vectors, including 0 and 65535, live in
 ; tests/spectrum/test_session_outgoing.c::test_ack_nack. The normal SDCC/IY ABI
 ; leaves the text pointer at SP+2. Build into the inactive transport scratch,
@@ -277,6 +269,7 @@ session_reply_copyz:
     jr nz, session_reply_copyz
     ret
 
+SECTION code_user
 ; Load the first two normal C stack arguments. CALL adds its own return
 ; address, so the first argument is at SP+4 here.
 netchesszx_load_stack_args2:
@@ -290,11 +283,6 @@ netchesszx_load_stack_args2:
     inc hl
     ld b, (hl)
     ret
-
-; DIRECT assembles the role-owner parser on Classic and Next.
-IFDEF NETCHESSZX_SPECTRANEXT
-INCLUDE "asm/spectrum/direct_role_owner.inc"
-ENDIF
 
 _netchesszx_asm_proto_copy_token:
     scf
@@ -496,16 +484,6 @@ mso_coord:
     cp 8
     ret
 
-IFDEF NETCHESSZX_SPECTRANEXT
-_netchesszx_asm_put_timer_digit:
-    ld hl, 2
-    add hl, sp
-    ld e, (hl)
-    inc hl
-    ld d, (hl)
-    inc hl
-    ld b, (hl)
-ENDIF
 netchesszx_put_timer_digit_de_b:
     ld c, 0
 ptd_loop:
@@ -526,13 +504,6 @@ ptd_store:
     ld (de), a
     ret
 
-_netchesszx_asm_timer_tick_one_second:
-    call netchesszx_load_stack_args2
-    inc hl
-    ld a, (hl)
-    inc hl
-    ld h, (hl)
-    ld l, a
 ; DE = hours, BC = minutes, HL = seconds.
 netchesszx_timer_tick_regs:
     ld a, (de)
@@ -619,7 +590,9 @@ mqtt_u16_fail:
     ld hl, 0
     ret
 
+; The label stays on SpectraNext, where nothing parses AT lines: not PUBLIC.
 _netchesszx_asm_line_has:
+IFNDEF NETCHESSZX_SPECTRANEXT
     ld de, _line_buf
 line_has_loop:
     ld a, (hl)
@@ -638,6 +611,8 @@ line_has_ret1:
 line_has_ret0:
     ld l, 0
     ret
+ENDIF
+
 _netchesszx_asm_mqtt_strlen8:
     ld b, 0
 mqtt_strlen8_loop:
@@ -651,59 +626,21 @@ mqtt_strlen8_done:
     ld l, b
     ret
 
-; Only SpectraNext's C PUBLISH and SUBSCRIBE builders copy through here.
-IFDEF NETCHESSZX_SPECTRANEXT
-_netchesszx_asm_mqtt_copy:
-    call netchesszx_load_stack_args2
-    inc hl
-    ld a, (hl)
-    or a
-    ret z
-    push bc
-    ld c, a
-    ld b, 0
-    pop hl
-    ldir
-    ret
-ENDIF
 
-; uint8_t netchess_text_is(text, token): nonzero only when text == token.
-_netchess_text_is:
-    ld a, 1
-    jr after_prefix_mode
-; const char *netchess_after_prefix(text, prefix): tail or NULL.
+; const char *netchess_after_prefix(text, prefix) __z88dk_callee: tail or NULL.
 _netchess_after_prefix:
-    xor a
-after_prefix_mode:
-    ; __z88dk_callee: take both arguments off the stack, A kept.
-    pop hl
-    pop de                              ; DE = text
-    pop bc                              ; BC = prefix
-    push hl
-    ld h, a
+    pop af
+    pop hl                              ; HL = text
+    pop de                              ; DE = prefix
+    push af
 after_prefix_loop:
-    ld a, (bc)
-    or a
-    jr z, after_prefix_match
-    ld l, a
     ld a, (de)
-    cp l
-    jr nz, after_prefix_fail
-    inc de
-    inc bc
-    jr after_prefix_loop
-after_prefix_match:
-    ld a, h
-    ex de, hl
     or a
     ret z
-    ld a, (hl)                          ; whole text: the tail must be empty
-    sub 1
-    sbc a, a
-    and 1
-    ld l, a
-    ret
-after_prefix_fail:
+    cp (hl)
+    inc hl
+    inc de
+    jr z, after_prefix_loop
     ld hl, 0
     ret
 

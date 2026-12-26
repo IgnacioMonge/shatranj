@@ -14,8 +14,14 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from c2asm_vectors import (
+    INTERPRETER,
+    LOG_ADDR,
+    SPXN_TARGETS,
+    compile_module,
+    link_and_run,
+)
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/gui_log_ovl.c"
 ENTRY = ROOT / "asm/overlay/gui_log/entry_gui_log.asm"
@@ -328,6 +334,8 @@ def run_target(label: str, defines: tuple[str, ...]) -> None:
 def main() -> None:
     run_target("Classic", ("-DNETCHESSZX_HIGH_SCRATCH",))
     run_target("Next", ("-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING"))
+    for label, _, defines in SPXN_TARGETS:
+        run_target(label, defines)
 
 
 if __name__ == "__main__":

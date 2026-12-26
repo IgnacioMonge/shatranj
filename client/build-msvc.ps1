@@ -8,7 +8,6 @@
 [CmdletBinding()]
 param(
     [string]$QtDir = "C:\Qt\6.11.0\msvc2022_64",
-    [string]$BuildDir = "",
     [ValidateSet("Debug", "Release", "RelWithDebInfo", "MinSizeRel")]
     [string]$Config = "Release",
     [string]$Generator = "Visual Studio 17 2022",
@@ -22,11 +21,9 @@ $ErrorActionPreference = "Stop"
 $ClientDir = $PSScriptRoot
 . (Join-Path $ClientDir "build-lib.ps1")
 $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $ClientDir "..")).Path
-if ([string]::IsNullOrWhiteSpace($BuildDir)) {
-    # In-tree, gitignored, and separate from the pc-build tree used by
-    # make client-test, so packaging and the development loop never contend.
-    $BuildDir = Join-Path $ProjectRoot "build\pc-dist"
-}
+# In-tree, gitignored, and separate from the pc-build tree used by
+# make client-test, so packaging and the development loop never contend.
+$BuildDir = Join-Path $ProjectRoot "build\pc-dist"
 $DistDir = Join-Path $ProjectRoot "release\shatranj-client"
 $PackagedExe = Join-Path $DistDir "shatranj-client.exe"
 $WinDeployQtExe = Join-Path $QtDir "bin\windeployqt.exe"
@@ -176,11 +173,6 @@ if ($CleanBuild) {
 }
 Assert-PackagedClientNotRunning -Path $DistDir
 Remove-GeneratedTree -Path $DistDir -Root $ProjectRoot
-Remove-GeneratedTree -Path (Join-Path $ProjectRoot "release\netchesszx-client") -Root $ProjectRoot
-Remove-GeneratedTree -Path (Join-Path $ProjectRoot "release\shatranj") -Root $ProjectRoot
-Remove-GeneratedTree -Path (Join-Path $ClientDir "dist\shatranj") -Root $ClientDir
-Remove-GeneratedTree -Path (Join-Path $ClientDir "dist\netchesszx-client") -Root $ClientDir
-Remove-GeneratedTree -Path (Join-Path $ClientDir "dist\zxchess-client") -Root $ClientDir
 
 $configureArgs = @(
     "-S", $ClientDir,
@@ -195,11 +187,8 @@ if (-not [string]::IsNullOrWhiteSpace($Architecture)) {
 Invoke-ProcessChecked -FilePath $cmake -Arguments $configureArgs -Name "cmake configure"
 Invoke-ProcessChecked -FilePath $cmake -Arguments @("--build", $BuildDir, "--config", $Config, "--parallel") -Name "cmake build"
 
-$exe = @(
-    (Join-Path $BuildDir "$Config\shatranj-client.exe"),
-    (Join-Path $BuildDir "shatranj-client.exe")
-) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $exe) { throw "Built executable not found under $BuildDir" }
+$exe = Join-Path $BuildDir "$Config\shatranj-client.exe"
+if (-not (Test-Path -LiteralPath $exe)) { throw "Built executable not found under $BuildDir" }
 
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 Copy-Item -LiteralPath $exe -Destination $PackagedExe -Force
@@ -231,7 +220,7 @@ Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $crtDir -Filter "*.dll").Full
 Copy-SelectedChildren `
     -Source (Join-Path $ProjectRoot "assets\pc-client\piece_sets") `
     -Destination (Join-Path $DistDir "assets\pc-client\piece_sets") `
-    -Names @("california", "gioco", "kiwen-suwi", "merida", "mpchess")
+    -Names @("california", "gioco", "kiwen-suwi", "merida", "mpchess", "totoy")
 Copy-SelectedChildren `
     -Source (Join-Path $ProjectRoot "assets\pc-client\boards") `
     -Destination (Join-Path $DistDir "assets\pc-client\boards") `

@@ -54,8 +54,8 @@ void netchesszx_setup_render_overlay(uint16_t force_dirty,
 uint8_t netchesszx_setup_step_overlay(uint8_t key) __z88dk_fastcall;
 uint8_t netchesszx_setup_dispatch_overlay(uint8_t key) __z88dk_fastcall;
 void netchesszx_setup_time_ui(void);
-/* Bit 0 clean, bit 1 complete; bit 2 restores a REVIEW save's defined mask
-   from FORCE_LO/HI. 0xff probes RTC without changing Setup. */
+/* Bit 0 clean, bit 1 complete; bit 2 restores an offline save's defined mask
+   from FORCE_LO/HI. */
 uint8_t netchesszx_setup_time_init(uint8_t flags) __z88dk_fastcall;
 uint8_t netchesszx_setup_time_commit(void);
 

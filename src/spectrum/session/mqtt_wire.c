@@ -98,7 +98,7 @@ const char *spectrum_net_mqtt_peer_presence_suffix(void)
 
 #ifndef MQTT_WIRE_BUILD_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
 #define MQTT_WIRE_BUILD_ASM 1
 #else
 #define MQTT_WIRE_BUILD_ASM 0

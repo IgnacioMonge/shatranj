@@ -3,110 +3,85 @@
 </p>
 
 <p align="center">
-  <strong>ZX Spectrum シリーズと現代のパソコンで楽しむオンラインチェス。</strong><br>
-  Direct TCP または MQTT · ZX Spectrum Classic、Next、Spectranext · Windows、macOS、Linux
+  <strong>ZX Spectrum シリーズと現代のパソコンで楽しむオンライン＆オフラインチェス。</strong><br>
+  Direct TCP・MQTT・MATCH · 内蔵エンジン（CX1.0 / CX+1.0） · ZX Spectrum Classic、Next（2 MB）、Spectranext · Windows、macOS、Linux
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E3%83%90%E3%83%BC%E3%82%B8%E3%83%A7%E3%83%B3-1.5-blue" alt="バージョン 1.5">
-  <img src="https://img.shields.io/badge/%E9%80%9A%E4%BF%A1%E6%96%B9%E5%BC%8F-Direct%20TCP%20%7C%20MQTT-2ea44f" alt="通信方式：Direct TCP、MQTT">
+  <img src="https://img.shields.io/badge/%E3%83%90%E3%83%BC%E3%82%B8%E3%83%A7%E3%83%B3-1.6-blue" alt="バージョン 1.6">
+  <img src="https://img.shields.io/badge/%E9%80%9A%E4%BF%A1%E6%96%B9%E5%BC%8F-Direct%20TCP%20%7C%20MQTT%20%7C%20MATCH-2ea44f" alt="通信方式：Direct TCP、MQTT、MATCH">
   <img src="https://img.shields.io/badge/%E3%83%87%E3%82%B9%E3%82%AF%E3%83%88%E3%83%83%E3%83%97-Windows%20%7C%20macOS%20%7C%20Linux-41cd52" alt="デスクトップ：Windows、macOS、Linux">
   <img src="https://img.shields.io/badge/Spectrum-Classic%20%7C%20Next%20%7C%20Spectranext-d52b1e" alt="Spectrum：Classic、Next、Spectranext">
-  <img src="https://img.shields.io/badge/%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9-GPL--2.0-555" alt="ライセンス：GPL 2.0">
+  <img src="https://img.shields.io/badge/%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9-GPL--3.0--or--later-555" alt="ライセンス：GPL 3.0 以降">
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a><br>
-  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest">ダウンロード</a> ·
-  <a href="docs/README.md">開発者向けドキュメント</a> ·
-  <a href="client/README.md">Qt クライアントガイド</a>
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-Shatranj%201.6-238636?style=for-the-badge" alt="Shatranj 1.6 をダウンロード"></a>
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/%E3%82%A8%E3%83%B3%E3%82%B8%E3%83%B3-Shatranj%20CX1.0-8957e5?style=for-the-badge" alt="Shatranj CX1.0 エンジン"></a>
 </p>
 
 ---
 
-Shatranj では、初代の 48K Spectrum、Spectrum Next、Spectranext カートリッジを装着した Spectrum、または Windows・macOS・Linux 用 Qt クライアントで通信対局ができます。
-すべてのクライアントが同じ通信プロトコルとチェスのルールを使うため、異なる対応機種同士でも対局できます。
+初代の 48K Spectrum、2 MB の Spectrum Next、Spectranext カートリッジを装着した Spectrum、または Windows・macOS・Linux 用 Qt クライアント間で、Direct TCP・MQTT・Spectranext MATCH を使った通信対局がアカウントや中央サーバーなしで楽しめます。対局相手がいないときは、内蔵の Z80 エンジン（[CX1.0 / CX+1.0](https://ignaciomonge.github.io/shatranj/engine/)）によって、Shatranj が Spectrum 本体だけでオフラインの相手を務めます。
 
-Spectrum 同士、Spectrum とパソコン、パソコン同士のどの組み合わせでも遊べます。
-ゲスト側からホストに到達できる場合は直接接続し、直接つなぎにくい場合は MQTT のルームを利用します。
-アカウント登録や中央の対局サーバーは不要です。
-
-## Shatranj の特徴
-
-|  |  |
-| --- | --- |
-| **対戦の組み合わせ** | Spectrum ↔ Spectrum、Spectrum ↔ パソコン、パソコン ↔ パソコン |
-| **接続方法** | Direct TCP、共通のブローカーとルームを使う MQTT、または Spectranext の MATCH |
-| **対応機種** | ZX Spectrum Classic、Spectrum Next、Spectranext、Windows、macOS、Linux |
-| **対局機能** | 合法手のヒント、時計、着手履歴、チャット、ドロー、投了、待った、セーブ、対局統計 |
-| **棋譜の再現** | PGN や完全な Spectrum の棋譜をオフラインで再現できます。Qt のセーブを開くと保存時の局面が表示されます。 |
-| **Stockfish** | デスクトップ版ではどの相手と対戦するときも Stockfish に自分の側を任せられます |
-| **中断からの復帰** | Spectrum 版ではフリーズ、リセット、停電で中断した対局を再開できます |
-| **共通の対局進行** | どの機種もルール、プロトコル、セッションの進み方が同じです |
-| **実機向けの形式** | Classic と Spectranext は TAP + OVL + DAT、Next は単体で動く NEX |
-
-## バージョン 1.5 の新機能 — Move by Move
+## バージョン 1.6 の新機能
 
 <p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/shatranj-1.5-hero.png">
-    <img src="docs/screenshots/shatranj-1.5-hero.webp" alt="モーフィーの「オペラ座の一局」を ZX Spectrum Classic、Spectrum Next、デスクトップ版で 3D 表示してネット対局している様子" width="880">
-  </picture>
+  <img src="docs/screenshots/shatranj-1.6-hero.png" alt="3D 盤の上で GAME を CPU、LEVEL 9、THINK オンにした Spectranext の Setup と、読んでいる手順を ANALYSIS に表示する ZX Spectrum 128K 上の CX1.0 との 3D 対局" width="880">
 </p>
-
-- **すべての画面で 3D。** Classicと Spectranext は CLASSIC、ISOMET、SCULPT の駒を描きます。Next では CALIF、MPCHESS、TOTOY にそれぞれ専用の 3D モデルがあります。デスクトップ版ではカメラを回転・ズームできます。VIEW は Setup でも対局中でも切り替えられます。
-- **オフラインで振り返る。** PGN や Spectrum の保存対局を、Spectrum でもデスクトップ版でも 1 手ずつ確認できます。Spectrum では **GOTO** で指定の手へ移動、**AUTO** で自動再生、**F** でお気に入りに登録できます。
-- **自分だけのメモ。** Spectrum では **OFFER → NOTE** で局面にメモを付けられます。メモは対局と一緒に保存され、Spectrum やデスクトップ版で振り返るときに再び表示されます。
-- **Spectrum で好きな駒に昇格。** クイーン、ルーク、ビショップ、ナイトをマス上でプレビューしてから確定します。
-- **サウンドとリアルタイム統計。** AY の効果音（または 48K のスピーカー）が相手の手、チェック、提案、チャットを知らせます。Classic と Next では対局中も **STATS** を開いたままにできます。
-- **対戦相手と出会いやすく。** MQTT ブローカーが停止しても、ホストは 2 つの予備から 1 つを選び、新しいルームコードを共有します。Spectranext の MATCH 対局は 4 文字のコードで非公開にできます。
-- **6 か国語。** デスクトップ版のマニュアル（**F1**）とこのガイドは、英語、スペイン語、フランス語、ドイツ語、中国語、日本語で読めます。
 
 <p align="center">
-  <a href="docs/releases/1.5.ja.md"><strong>1.5 リリースノート</strong></a> ·
-  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><strong>Shatranj 1.5 をダウンロード</strong></a>
+  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj（CX1.0 / CX+1.0）Classic 各 300 局（Next 2 MB は 200 局）。Classic 持ち時間：Colossus 4.2 に 91.7%、Quirkafleeg 2.9 に 77.2%、Quirkafleeg NNUE 128K に 71.2%、Stockfish 19（2100）に 55.0%。Next 2 MB 28 MHz 1-wait：Quirkafleeg Next Beta 2 に 79.3%。Classic 双方 10 秒制限：Colossus 4.2 に 96.7%、Quirkafleeg 2.9 に 77.7%" width="880">
+  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj（CX1.0 / CX+1.0）Classic 各 300 局（Next 2 MB は 200 局）。Classic 持ち時間：Colossus 4.2 に 91.7%、Quirkafleeg 2.9 に 77.2%、Quirkafleeg NNUE 128K に 71.2%、Stockfish 19（2100）に 55.0%。Next 2 MB 28 MHz 1-wait：Quirkafleeg Next Beta 2 に 79.3%。Classic 双方 10 秒制限：Colossus 4.2 に 96.7%、Quirkafleeg 2.9 に 77.7%" width="880">
 </p>
 
-## 目次
+<p align="center">
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>CX1.0 インタラクティブレポート</strong></a> ·
+  <a href="docs/engine.md"><strong>エンジンガイド</strong></a> ·
+  <a href="docs/releases/1.6.ja.md"><strong>1.6 リリースノート</strong></a> ·
+  <a href="#画面ギャラリーと駒セット"><strong>画面ギャラリー</strong></a> ·
+  <a href="#クイックスタート"><strong>クイックスタート</strong></a>
+</p>
 
-- [バージョン 1.5 の新機能 — Move by Move](#バージョン-15-の新機能--move-by-move)
-- [対応機種と通信方式](#対応機種と通信方式)
-- [ダウンロード](#ダウンロード)
-- [インストール](#インストール)
-- [クイックスタート](#クイックスタート)
-- [画面ギャラリー](#画面ギャラリー)
-- [駒のセットと盤のテーマ](#駒のセットと盤のテーマ)
-- [Shatranj の使い方](#shatranj-の使い方)
-- [ソースからビルドする](#ソースからビルドする)
-- [開発](#開発)
-- [クレジットとライセンス](#クレジットとライセンス)
+<table>
+  <tbody>
+    <tr>
+      <td><strong>Shatranj とオフライン対局</strong><br><code>GAME → CPU</code> で divMMC 搭載 Classic と Spectranext は CX1.0、2 MB Next は CX+1.0（512 KiB 置換表・3 駒 KPK ビットベース・H=32 8 ビット NNUE）を実行します。ネットワークも PC も不要です。</td>
+      <td><strong>10 段階のレベルと THINK</strong><br>初心者向けの LEVEL 0 から 1 手約 10 秒の LEVEL 9 まで（Next は 28 MHz で最大 13 半手探索）。<strong>THINK</strong> は初期設定でオン、<strong>ANALYSIS</strong> に読み筋を表示します。</td>
+    </tr>
+    <tr>
+      <td><strong>定跡ブックと終盤知識</strong><br>294 局面の定跡ブックに加え、ビショップ＋ナイトのメイトや典型的な引き分けの終盤を正しく指します。</td>
+      <td><strong>CPU 対局の保存・再開・再現</strong><br>自分用のメモ（<code>OFFER → NOTE</code>）を残せる 10 個の専用スロットに保存し、<code>FILE → SAVE</code> / <code>FILE → LOAD</code> でいつでも保存・再開、<strong>REVIEW</strong> で振り返れます。</td>
+    </tr>
+    <tr>
+      <td><strong>ネットワークなしで起動</strong><br>起動時にネットワークが見つからない Spectrum は自動で Setup を開き、そのまま <strong>CPU</strong> や <strong>REVIEW</strong> を選べます。</td>
+      <td><strong>3D 駒の描き直しと手書き Z80 化</strong><br>Classic と Spectranext で CLASSIC と SCULPT の輪郭がすっきりし、着手ヒントの描画と空きメモリが改善しました。</td>
+    </tr>
+  </tbody>
+</table>
 
-## 対応機種と通信方式
+## 対応機種と特徴
 
-| クライアント | 対応機種 | 通信方式 | 配布形式 |
+| クライアント | 対応機種 | 通信方式とオフライン機能 | 配布形式 |
 | --- | --- | --- | --- |
-| Qt デスクトップ版 | Windows、macOS、Linux | Direct TCP、MQTT | OS 別パッケージまたは実行ファイル |
-| ZX Spectrum Classic | 48K または 128K の ZX Spectrum | Direct TCP、MQTT | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
-| Spectrum Next | ZX Spectrum Next | Direct TCP、MQTT | `SHATRANJ.nex` |
-| Spectranext | Spectranext カートリッジを装着した ZX Spectrum | Direct TCP、MQTT、MATCH（ファームウェア 1.2 以降） | ウェブから直接起動、またはガイド付きインストール |
+| **Qt デスクトップ版** | Windows、macOS、Linux | Direct TCP、MQTT、Stockfish 代打ち、棋譜再現 | OS 別パッケージまたは実行ファイル |
+| **ZX Spectrum Classic** | 48K または 128K の ZX Spectrum | Direct TCP、MQTT、CPU オフライン（最大 9 半手） | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
+| **Spectrum Next** | ZX Spectrum Next（2 MB、28 MHz） | Direct TCP、MQTT、CPU オフライン（最大 13 半手） | `SHATRANJ.nex`（単体動作） |
+| **Spectranext** | Spectranext カートリッジを装着した ZX Spectrum | Direct TCP、MQTT、MATCH（FW 1.2 以降）、CPU オフライン | ウェブから直接起動またはガイド付きインストール |
 
-Direct TCP はピアツーピア方式です。ゲストからホストのアドレスとポートに接続できる必要があります。MQTT では直接の着信接続は不要で、双方が同じブローカーとルームに接続します。
+- **全機種で互いに対局可能：** 同じルールと通信プロトコル、合法手ヒント、時計、着手履歴、チャット、ドロー／投了／待った、セーブ／再開、リアルタイム統計を備えています。
+- **中断復帰とオフライン再現：** Spectrum 版はフリーズ・リセット・停電から対局を再開でき、**REVIEW** は PGN・完全棋譜・CPU セーブをオフラインで再現します（デスクトップ版は Stockfish 代打ちやセーブ閲覧にも対応）。
 
-### Spectrum 側で必要な機器
+> [!NOTE]
+> **Spectrum 側の必要機器：** Classic と Next の通信対局には ESP-AT ファームウェア搭載 ESP との UART 接続が必要です（ZX-Uno 互換 UART では [NetManZX](https://github.com/IgnacioMonge/NetManZX) で ESP 送信側の CTS フロー制御を有効にします）。MQTT/ROOM には `AT+CIPRECVMODE` 対応の ESP-AT ファームウェアが必要です（AT 1.7 / 2.x で動作確認）。Next 版は NEX ファイル 1 つだけで、1.6 以降は **2 MB RAM が必須**です。Spectranext 版はカートリッジ自身の通信機能（FW 1.0 以降、MATCH は 1.2 以降）を使います。`GAME → CPU` にネットワークは不要ですが、Classic では OVL と DAT の読み込みに divMMC/esxDOS が必要です。
 
-Classic と Next での通信対局には、ESP-AT ファームウェアを搭載した ESP と対応する UART 接続が必要です。
-Classic では OVL と DAT を読み込むために divMMC/esxDOS も使います。
-ZX-Uno 互換 UART を使う場合は ESP の送信側で CTS フロー制御を有効にしてください。
-[NetManZX](https://github.com/IgnacioMonge/NetManZX)で設定できます。
-Next 版は NEX ファイル一つをコピーするだけです。
-Spectranext 版はカートリッジ自身の通信機能を使い、ファームウェア 1.0 以降（MATCH は 1.2 以降）が必要です。
-ウェブアドレスから直接起動するか、インストーラーを使えます。
+## ダウンロードとインストール
 
-## ダウンロード
-
-すぐに遊べる各機種のパッケージは[最新リリース](https://github.com/IgnacioMonge/shatranj/releases/latest)から入手できます。パソコンは OS に合うもの、Classic は三つのファイル一式、Next は単体の NEX を選びます。Spectranext 版はウェブアドレスから起動します。[Spectranext カートリッジ](#spectranext-カートリッジ)の項を参照してください。
-
-## インストール
+[最新リリース](https://github.com/IgnacioMonge/shatranj/releases/latest)から各機種用のパッケージを入手できます。パソコンは OS に合うパッケージ、Classic は 3 ファイル一式、Next は単体の NEX を選び、Spectranext 版はウェブアドレスから起動します。
 
 ### デスクトップ
 
@@ -114,75 +89,59 @@ Windows、macOS、Linux 用のパッケージをダウンロードし、必要�
 
 ### ZX Spectrum Classic
 
-`SHATRANJ.tap`、`SHATRANJ.OVL`、`SHATRANJ.DAT` を名前を変えずに divMMC カードの同じディレクトリに置き、`SHATRANJ.tap` をロードします。
+`SHATRANJ.tap`、`SHATRANJ.OVL`、`SHATRANJ.DAT` を divMMC カードの同じディレクトリに置き、`SHATRANJ.tap` をロードします。ゲームの展開中は `loading` の上で 2 つのポーンが回り、バナーが表示されるまで画面に残ります。
+
+> [!IMPORTANT]
+> **同じビルド**の `SHATRANJ.tap`、`SHATRANJ.OVL`、`SHATRANJ.DAT` を名前を変えずに一緒に置いてください。
 
 ### Spectrum Next
 
 `SHATRANJ.nex` を Next の SD カードにコピーし、NextZXOS のファイルブラウザーから起動します。
 
+> [!IMPORTANT]
+> **2 MB の Spectrum Next が必須です。** Shatranj 1.6 から `SHATRANJ.nex` は CX+1.0 のニューラルネットをバンク 48–55 に格納し、2 MB RAM を必須とします。1 MB の Next では 1.6（通信対局を含む）を起動できないため、**Shatranj 1.5** をそのままお使いください。
+
 ### Spectranext カートリッジ
 
-1. カートリッジを **Spectranext ファームウェア 1.0 以降**に更新してください。
-   古いファームウェアでは `FIRMWARE OUTDATED: SEE README` と表示されて停止します。
-   [Spectranext 公式の手順](https://docs.spectranext.net/tutorials/setting-up-mounts)に従い、カートリッジと Wi-Fi を設定します。
+1. カートリッジを **Spectranext ファームウェア 1.0 以降**に更新し（古いファームウェアでは `FIRMWARE OUTDATED: SEE README` で停止）、[Spectranext 公式の手順](https://docs.spectranext.net/tutorials/setting-up-mounts)に従いカートリッジと Wi-Fi を設定します。
 2. Spectranext のメニューで **Load Resource URL** を選び、次のいずれかを入力します。
-   - <code>https://ignaciomonge.github.io/shatranj/</code> はインストールせずに直接遊ぶためのアドレスです。
-     起動のたびにウェブから読み込むので、常に最新版が動きます。
-   - <code>https://ignaciomonge.github.io/shatranj/install/</code> はガイド付きインストーラーを起動します。
-     Shatranj をカートリッジ内に保存して起動します。
-     以後はローカル XFS の `SHATRANJ.ZX` から起動でき、更新時は再びこのアドレスを読み込みます。
-3. どちらの方法でも設定とセーブはカートリッジ内に保存されます。二つの起動方法で共有され、更新後も残ります。
-4. **MATCH** には **1.2 以降**のファームウェアを使います。
-   それより古い対応ファームウェアでは LINK の選択肢が DIRECT と MQTT になり、項目を選ぶと `MATCH NEEDS FIRMWARE 1.2+` と表示されます。
-   保存済みの MATCH 設定は DIRECT として開きます。
+   - `https://ignaciomonge.github.io/shatranj/` — インストールせずに直接起動。毎回ウェブから読み込むため常に最新版が動きます。
+   - `https://ignaciomonge.github.io/shatranj/install/` — カートリッジ内のローカル XFS にインストールして起動。以後は `SHATRANJ.ZX` から起動し、更新時は再び読み込みます。
+3. どちらの方法でも設定とセーブはカートリッジ内に共有保存され、更新後も残ります。
+4. **MATCH** にはファームウェア **1.2 以降**が必要です（それより古い対応版では LINK で選ぶと `MATCH NEEDS FIRMWARE 1.2+` と表示され、保存済みの MATCH 設定は DIRECT で開きます）。
 
-GitHub Releases の ZIP は Spectranext にマウントできるリソースではありません。上記の HTTPS アドレスを入力してください。
+> [!NOTE]
+> GitHub Releases の ZIP は Spectranext にマウントできるリソースでは**ありません**。上記の HTTPS アドレスを入力してください。
 
 ## クイックスタート
 
+### コンピューターと対局する
+
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.6-cpu-setup.png" alt="GAME を CPU、CORE を CX1.0、THINK をオン、LEVEL を 9 にした Spectrum の Setup" width="480">
+</p>
+
+1. Setup で **GAME** を **CPU** にします。
+2. **COLOR** と 0～9 の **LEVEL** を選びます。**THINK** は初期設定でオンです（必要に応じてオフにしてください）。
+3. **START** を押します。
+
+**BREAK** を押すとコンピューターがそれまでの最善手を指します。**EDIT** で対局メニューが開き、**FILE** で CPU 対局の保存・再開、**GAME** でリセットや終了ができます。操作方法、各レベル、全対局結果は[CX1.0 のページ](docs/engine.md)を参照してください。
+
+### 通信対局（Direct TCP・MQTT・MATCH）
+
 1. 双方の機器で Shatranj を起動します。
-2. 一方で **Host**、もう一方で **Guest** を選びます。
-3. 両方で **Direct** または **MQTT** を選びます。
-4. Direct の場合はゲスト側にホストのアドレスとポートを入力します。MQTT の場合は双方で同じブローカー、ポート、ルームを指定します。
-5. ホストが駒の色を選んで対局を始めます。ゲストは接続を待ち、手番表示が自分になったら指します。
-6. 対局中はチャット欄や Spectrum の文字入力欄で相手と会話できます。
+2. 一方で **Host**、もう一方で **Guest** を選び、両方で **Direct** または **MQTT** を選択します（Spectranext 同士なら **LINK MATCH** も可）。
+3. **Direct TCP** はゲスト側にホストのアドレスとポートを入力し、ファイアウォール／ルーティングを確認します（MQTT ブローカー不要）。macOS 12 以降では AirPlay レシーバーが既定で TCP 5000 番を使用するため、Mac で Direct ホストを行う場合は双方で別ポートを選ぶか AirPlay レシーバーをオフにしてください。
+4. **MQTT** は双方で同じブローカー・ポート・ルームを指定します。ルームコードの 2 文字目がブローカー（`C` HiveMQ 初期値、`D` Mosquitto、`E` EMQX）で、障害時はホストが別のブローカーを選び新コードを共有します。
+5. **MATCH (Spectranext)** は双方にファームウェア 1.2 以降（1.4 推奨）と異なるグローバル IP が必要です。ホストが **CREATE**・名前・色を選んで開始するとロビーに `NAME (W)`/`NAME (B)` と表示され、相手は **JOIN** から上下キーで選んで ENTER/SPACE を押します（BREAK で取消）。非公開対局ではホストが **CODE ON** の 4 文字コードを伝え（ステータス行にも表示）、ゲストが開始前に **CODE** へ入力します（不一致時は `WRONG CODE` のまま一覧に残り、開始済みのホストには `*` が付きます）。マッチング後は DIRECT プロトコルで進行し、Classic・Next・Qt と対戦するときは DIRECT または MQTT を選びます。
+6. ホストが駒の色を選んで対局を始め、手番表示が自分になったらチャットや座標入力で進めます。
 
-### MATCH (Spectranext)
-
-双方にファームウェア 1.2 以降（1.4 推奨）の Spectranext カートリッジと、それぞれ異なるグローバル IP アドレスが必要です。
-Setup で **LINK MATCH** を選びます。
-ホストが **CREATE**、名前、色を選んで開始すると、ロビーに `NAME (W)` または `NAME (B)` と表示されます。
-相手は **JOIN** で開始し、上下キーでホストを選んで ENTER または SPACE を押します。
-BREAK で取り消せます。
-
-非公開対局ではホストが Setup で **CODE ON** を選び、表示された 4 文字のコードを相手に伝えます。
-コードはステータス行にも残ります。
-ゲストは開始前に **CODE** に入力します。
-START を押すと、ホストが `*` 印付きで一覧に表示されます。
-コードが違う場合は `WRONG CODE` と表示され、一覧は開いたままです。
-
-MATCH はファームウェアのサービスでカートリッジ同士を引き合わせ、その後は Shatranj の DIRECT 対局プロトコルを使います。
-Classic、Next、Qt が相手の場合は、両方のクライアントで DIRECT または MQTT を選んでください。
-
-### Direct TCP
-
-ホストは設定した TCP ポートで待ち受けます。
-アドレスとポートをゲストに伝え、ファイアウォールとルーティングが接続を許可しているか確認します。
-Direct では MQTT ブローカーを使いません。
-
-### MQTT
-
-両方のクライアントが同じブローカーとルームに接続します。
-直接のピアツーピア接続が難しくても、双方がブローカーに到達できれば MQTT が使えます。
-ルームコードの 2 文字目がブローカーを表し、`C` は HiveMQ（初期値）、`D` は Mosquitto、`E` は EMQX です。
-障害時はホストが別のブローカーを選び、新しいコードを相手に伝えます。
-
-## 画面ギャラリー
+## 画面ギャラリーと駒セット
 
 ### ZX Spectrum の 3D
 
 <p align="center">
-  <img src="docs/screenshots/shatranj-1.5-classic-3d.png" alt="ZX Spectrum Classic で 3D 表示した CLASSIC、ISOMET、SCULPT の駒。それぞれ盤の配色が異なる" width="880"><br>
+  <img src="docs/screenshots/shatranj-1.6-classic-3d.png" alt="Spectranext で 3D 表示した CLASSIC、ISOMET、SCULPT の駒。それぞれ盤の配色が異なる" width="880"><br>
   <sub>Classic と Spectranext：5 種類の盤の配色のうち 3 つで CLASSIC、ISOMET、SCULPT を表示。</sub>
 </p>
 
@@ -207,19 +166,24 @@ Direct では MQTT ブローカーを使いません。
   <sub>Setup で GAME: REVIEW を選び、オペラ座の一局を 3D で振り返ると、PGN コメントが INFO に表示されます。</sub>
 </p>
 
-## 駒のセットと盤のテーマ
+### 駒のセットと盤のテーマ
 
 Spectrum では Setup か、対局中の **THEME** で選びます。デスクトップ版では **Preferences → Board** を開きます。
 
-### ZX Spectrum Classic と Spectranext
+#### ZX Spectrum Classic と Spectranext
 
 Classic と Spectranext には 16×16 の駒が 3 セット（**BERRY**、**SPICY**、**PIXEL**）、配色が 5 種類（**Classic**、**Blue**、**Green**、**Cyan**、**Magenta**）あります。
 
-**VIEW** を **3D** にすると、Setup と対局メニューの **SET** で **CLASSIC**（Shatranj 2）、**ISOMET**（正方形の台座を持つ等角投影の駒）、**SCULPT**（彫刻風の駒）を選べます。
+**VIEW** を **3D** にすると、Setup の **SET** と対局中の **THEME → ASSET** で 3 種類の 3D 駒（**CLASSIC**（Shatranj 2）、**ISOMET**（正方形の台座を持つ等角投影の駒）、**SCULPT**（彫刻風の駒））を選べます。
+
+<p align="center">
+  <img src="docs/assets/piece-sets-3d.png#gh-light-mode-only" alt="ZX Spectrum 盤上の 3D 駒セット CLASSIC、ISOMET、SCULPT" width="760">
+  <img src="docs/assets/piece-sets-3d-dark.png#gh-dark-mode-only" alt="ZX Spectrum 盤上の 3D 駒セット CLASSIC、ISOMET、SCULPT" width="760">
+</p>
 
 <table>
   <tr>
-    <th>駒のセット</th>
+    <th>2D の駒セット</th>
     <th>盤のテーマ</th>
   </tr>
   <tr>
@@ -228,11 +192,9 @@ Classic と Spectranext には 16×16 の駒が 3 セット（**BERRY**、**SPIC
   </tr>
 </table>
 
-### ZX Spectrum Next
+#### ZX Spectrum Next
 
-Next 版は 16×16 のハードウェアスプライトを使います。
-Lichess 由来の駒は **California**、**MPChess**、**TotoY** の 3 種類、RGB333 の盤テーマは **Black & White**、**Blue 3**、**Green**、**Brown**、**Wood** の 5 種類です。
-**VIEW** を **3D** にすると、各セットに専用の 3D 駒が付き、盤は 640×256 になります。
+Next 版は 16×16 のハードウェアスプライトを使います。Lichess 由来の駒は **California**、**MPChess**、**TotoY** の 3 種類、RGB333 の盤テーマは **Black & White**、**Blue 3**、**Green**、**Brown**、**Wood** の 5 種類です。**VIEW** を **3D** にすると、各セットに専用の 3D 駒が付き、盤は 640×256 になります。
 
 <table>
   <tr>
@@ -241,48 +203,24 @@ Lichess 由来の駒は **California**、**MPChess**、**TotoY** の 3 種類、
   </tr>
   <tr>
     <td align="center" width="36%"><img src="docs/assets/next-piece-sets.png" alt="Spectrum Next の California、MPChess、TotoY の駒" width="300"></td>
-    <td align="center" width="64%"><img src="docs/assets/next-board-themes.png" alt="Spectrum Next の Black & White、Blue 3、Green、Brown、Wood の盤テーマ" width="620"></td>
+    <td align="center" width="64%"><img src="docs/assets/next-board-themes.png" alt="Spectrum Next の Black &amp; White、Blue 3、Green、Brown、Wood の盤テーマ" width="620"></td>
   </tr>
 </table>
 
-### デスクトップ
+#### デスクトップ
 
 Qt クライアントには 6 つの駒セット（**california**、**gioco**、**kiwen-suwi**、**merida**、**mpchess**、**totoy**）と 5 種類の盤テクスチャがあります。どのセットにも **View: 3D board** 用の 3D 駒があります。
 
-## Shatranj の使い方
+## Shatranj の使い方とリファレンス
 
-対局はホストが開始します。どちらのプレイヤーもドロー、待った、互換性のあるセーブからの再開を申し出ることができます。手番として表示されている側だけが指せます。
+対局はホストが開始し、双方ともドロー、待った、互換性のあるセーブからの再開を申し出ることができます。手番側だけが指せます。
 
-終局後に自動で再戦することはなく、新しい対局を提案できるのはホストです。
-Spectrum は結果を表示し、次のキー入力でホストには `S:STATS  RESTART? Y/N`、ゲストには `S:STATS  WAITING OPPONENT` を表示します。
-S で統計を開き、任意のキーで戻ります。
-ホストが Y を押すと再戦を提案します。
-断るか BREAK を押すと双方のセッションが終了します。
-Qt の **Game stats** はどちらも使え、ホストには **Restart Game** もあります。
-統計には完了した手番ごとの消費時間と取った駒が含まれます。
-セーブを読み込んだ場合はその局面からの集計になります。
+終局後に自動再戦はなく、ホストだけが再戦を提案できます（Spectrum では結果後に `S:STATS  RESTART? Y/N`／`S:STATS  WAITING OPPONENT` を表示し、断るか BREAK で終了、Qt は双方に **Game stats**、ホストに **Restart Game** を提供）。統計には完了した手番ごとの時間と取った駒が記録されます（途中読込はその局面から集計）。
 
-### 棋譜を再現する
+オフラインの棋譜再現では Spectrum の Setup で **REVIEW** と **LOAD** を選び、セーブや `/SYS/CONFIG`（Spectranext は `/CFG`）の `.PGN` を開きます（FAT SD カード上の長い PGN 名にも対応し、`TORNEO~2` のような短い別名を表示、拡張子の大文字小文字は不問）。TYPE は PGN/STJ を区別し、**F** で星付きのお気に入り登録、**O/P** か矢印で 1 手移動、**Q/A** で最初／最後、**PLAY → GOTO** で指定手数へ移動、**AUTO** と **EVERY**（1～99 秒）で自動再生、**NOTES** で PGN コメントや STJ2 メモ、**INFO** で情報、**THEME** で盤反転・2D/3D・表記切替、**SAVE** で設定保存ができます。パソコンでは切断して **Review** を押します。
 
-棋譜の再現はオフラインで行え、元ファイルは変わりません。
-Spectrum では Setup の GAME を **REVIEW** にして **LOAD** を押します。
-一覧にはセーブと、`/SYS/CONFIG` にコピーした各 `.PGN` ファイル（Spectranext は `/CFG`）が並びます。
-Classic・Next の FAT 形式の SD カードでは PGN の長いファイル名を保持できます。
-一覧には `TORNEO~2` のような短い別名が表示され、拡張子の大文字と小文字は区別されません。
-TYPE 欄は PGN か STJ かを示します。
-**F** でお気に入りを登録・解除でき、登録した名前の前に星が付きます。
-**SAVE** で次回起動時の REVIEW 設定を保存します。
-O/P または矢印キーで一手ずつ移動し、Q/A で最初・最後の局面に飛びます。
-**PLAY → GOTO** は指定した手数へ移動します。
-**AUTO** は開いた時点で再生を開始し、**EVERY** は間隔を 1～99 秒で設定します。
-**NOTES** は PGN のコメントや STJ2 のメモ、**INFO** は対局情報を表示します。
-**THEME** で盤の反転、2D・3D の切り替え、棋譜表記の変更ができます。
-
-パソコンでは切断して **Review** を押します。
-初期配置から始まる 1 局分の PGN、または Spectrum の完全な棋譜を一手ずつ再現できます。
-Qt のセーブは保存時の局面で開きます。
-
-### デスクトップ版の操作
+<details>
+<summary><strong>デスクトップ版の操作</strong>（Qt クライアント・Stockfish・3D カメラ・操作ガイド）</summary>
 
 | 目的 | 操作 |
 | --- | --- |
@@ -299,31 +237,31 @@ Qt のセーブは保存時の局面で開きます。
 
 クライアントは設定と最近使った有効な Direct アドレスを記憶します。対局、手番、着手の各時計も表示します。
 
-### Spectrum 版の操作
+</details>
+
+<details>
+<summary><strong>Spectrum 版の操作</strong>（Setup・盤カーソル・FILE メニュー・タブ）</summary>
 
 | 場面 | 操作 |
 | --- | --- |
 | Setup：項目間を移動 | 上下または `Q`/`A` で項目を順に移動。左右または `O`/`P` で同じ行の 2 項目を移動（GAME/LINK、IP/PORT、NOTAT/COLOR、VIEW/SOUND、SET/HINT） |
-| Setup：設定値を変える | スペースまたは Enter で次の値に切り替えてその場で確定。未確定の行では表示中の値を確定して先に進みます。 |
+| Setup：設定値を変える | スペースまたは Enter で次の値に切り替えます（操作行を実行） |
 | Setup：文字入力 | CODE、IP、ROOM、TIME、NAME でスペースまたは Enter。空の NAME（JOIN では空の ROOM、IP、CODE も対象）には直接入力できます。Caps Shift + `5`～`8` または BREAK で入力せずに戻ります。 |
 | 盤：カーソルを移動 | カーソルキー（`5`/`6`/`7`/`8`）または `Q`/`A`/`O`/`P` |
 | 盤：移動元・移動先を選択 | スペース |
 | 入力欄を開く・送信する | Enter |
 | 対局メニューを開く | **EDIT**（従来のキーボードでは `Caps Shift` + `1`） |
 | FILE メニュー | `Q`/`A` でスロットを選びます。Enter/スペースで使用中のスロットを読み込むか、空きスロットに保存します。`S` は選択中のスロットに保存し、上書きは `Y` で確定、`N` または BREAK で取り消します。`E` で削除。 |
-| 対局中の統計（Classic・Next） | **STATS** を選び、任意のキーで盤に戻る |
+| 対局中の統計 | **STATS** を選び、任意のキーで盤に戻る |
 | 終局後 | `S` で統計を開き、ホストが `RESTART? Y/N` に回答 |
 | 製品情報画面 | `C` で新機能を表示（Classic・Spectranext） |
 
-対局メニューのタブは **FILE · NTWRK · OFFER · THEME · STATS · INFO** です。
-左右でタブ、上下で操作を選び、Enter/スペースで確定します。
-**OFFER → NOTE** は局面に自分用のメモを付けます。
-**THEME** には盤、駒（ASSET）、ヒント、反転、表示、音の設定があります。
-**INFO** からヘルプや ABOUT 画面を開けます。
-STATS は相手が指しても開いたままで、着手が確定すると枠や見出しを描き直さずに数値を更新します。
-見ている間も時計は進み、接続は維持されます。
+対局メニューのタブは **FILE · NTWRK · OFFER · THEME · STATS · INFO** です。左右でタブ、上下で操作を選び、Enter/スペースで確定します。CPU 対局のタブは **FILE**（SAVE、LOAD）、**GAME**（RESET、LEAVE）、**OFFER**、**THEME**、**STATS**、**INFO** です（THINK は Setup で設定します）。**OFFER → NOTE** は局面に自分用のメモを付けます。**THEME** には盤、駒（ASSET）、ヒント、反転、表示、音の設定があります。**INFO** からヘルプや ABOUT 画面を開けます。STATS は相手が指しても開いたままで、着手が確定すると枠や見出しを描き直さずに数値を更新し、時計や接続は維持されます。
 
-### テキストコマンド
+</details>
+
+<details>
+<summary><strong>テキストコマンドと昇格</strong>（<code>/draw</code>・<code>/resign</code>・<code>/takeback</code>・<code>/comment</code>）</summary>
 
 | 入力 | 動作 | 対応機種 |
 | --- | --- | --- |
@@ -335,15 +273,12 @@ STATS は相手が指しても開いたままで、着手が確定すると枠�
 | `/save [名前]` | 局面を自分の機器に保存 | Qt。Spectrum は FILE を使用 |
 | `/load [名前]` | 保存局面からの再開を提案 | Qt。Spectrum は FILE を使用 |
 
-その他の文字列はチャットとして送信されます。
-ポーンが最終段に届くと、Qt とすべての Spectrum 版で移動先のマスにクイーンと点滅カーソルが表示されます。
-矢印キー（Spectrum は通常の移動キーも可）で Q/R/B/N を切り替え、**ENTER** で確定、**Esc**（Qt）または **BREAK**（Spectrum）で取り消します。
-通知行に矢印と ENTER の説明が出て、入力行は空のままです。
-直接入力では `e7e8n` のように昇格する駒も指定できます。
-Spectrum の OFFER グループは同じ `/takeback`、`/draw`、`/resign` コマンドを送ります。
-Stockfish が指しているときは引き受けた側の判断もエンジンに任せるため、Qt はこの三つの入力を受け付けません。
+その他の文字列はチャットとして送信されます。ポーンが最終段に届くと、Qt では移動先の横に 4 種類の駒が表示されます。駒をクリックするか、Q/R/B/N または矢印キーで選んで **Enter** で確定し、**Esc** で取り消します。すべての Spectrum 版では移動先のマスにクイーンと点滅カーソルが表示され、矢印キーまたは通常の移動キーで Q/R/B/N を切り替え、**ENTER** で確定、**BREAK** で取り消します。Spectrum 版では通知行に矢印と ENTER の説明が出て、入力行は空のままです。直接入力では `e7e8n` のように昇格する駒も指定できます。Spectrum の OFFER グループは同じ `/takeback`、`/draw`、`/resign` コマンドを送ります。Stockfish が指しているときは引き受けた側の判断もエンジンに任せるため、Qt はこの三つの入力を受け付けません。
 
-## ソースからビルドする
+</details>
+
+<details>
+<summary><strong>ソースからビルド・開発資料</strong>（<code>make tap</code>・<code>make nex</code>・<code>make test</code>・<code>make client-test</code>）</summary>
 
 クローン、プル、ブランチ切り替えの後に、固定版の UartZX 依存関係を初期化します。
 
@@ -351,9 +286,9 @@ Stockfish が指しているときは引き受けた側の判断もエンジン�
 git submodule update --init --recursive
 ```
 
-新しくクローンする場合は `git clone --recurse-submodules` を使います。
-GitHub のソースアーカイブにはサブモジュールの中身が含まれません。
-`make uartzx-updates` は固定版を変えずに UartZX の新しい変更を一覧表示します。
+新しくクローンする場合は `git clone --recurse-submodules` を使います。GitHub のソースアーカイブにはサブモジュールの中身が含まれません。`make uartzx-updates` は固定版を変えずに UartZX の新しい変更を一覧表示します。
+
+`make nex` はホストの C++17 コンパイラ（`CXX`）を使って、付属の圧縮ツール TramaZX をビルドします。Qt クライアントのビルドには Qt 6.10 以降が必要です。
 
 ビルドにはリポジトリの Makefile を使います。
 
@@ -364,14 +299,11 @@ make client-test      # Qt のビルドとテスト
 make test             # 共通部分と Spectrum 部分をホスト上でテスト
 ```
 
-`make tap` は Classic 用ファイルを `release/` に出力します。
-TAP、OVL、DAT は一緒に保管してください。
-`make nex` は Next 用の単体イメージを `release/Next/SHATRANJ.nex` に出力します。
+`make tap` は Classic 用ファイルを `release/` に出力します。TAP、OVL、DAT は一緒に保管してください。`make nex` は Next 用の単体イメージを `release/Next/SHATRANJ.nex` に出力します。
 
-## 開発
+ビルド要件、設計、プロトコル仕様、検証方法は[開発者向けドキュメント](docs/README.md)にまとまっています。デスクトップ版に固有の手順は[Qt ガイド](client/README.md)を参照してください。
 
-ビルド要件、設計、プロトコル仕様、検証方法は[開発者向けドキュメント](docs/README.md)にまとまっています。
-デスクトップ版に固有の手順は[Qt ガイド](client/README.md)を参照してください。
+</details>
 
 ## クレジットとライセンス
 
@@ -381,8 +313,7 @@ TAP、OVL、DAT は一緒に保管してください。
 - **Ikkle フォント**：Spectrum の小型文字は Brixdee の[Ikkle 4](https://www.dafont.com/es/ikkle-4.font)を基にしています。
 - 第三者のコードと画像には各作者の元のライセンスと表記が適用されます。
 
-Shatranj は[GNU General Public License v2.0](LICENSE)で公開されている自由ソフトウェアです。
-第三者の利用条件は[権利表記のファイル](THIRD_PARTY_NOTICES.md)で確認できます。
+Shatranj は[GNU General Public License v3.0](LICENSE)以降で公開されている自由ソフトウェアです。第三者の利用条件は[権利表記のファイル](THIRD_PARTY_NOTICES.md)で確認できます。
 
 ## 作者
 

@@ -6,11 +6,13 @@ from collections import deque
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import unittest
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "build" / "pychess"))
 import z80
 
-from test_spectrum_asm_vectors import ROOT, assemble_vector, required_tool, symbol_address
+from asm_harness import ROOT, assemble_vector, required_tool, symbol_address
 
 
 class Ports:
@@ -274,17 +276,19 @@ INCLUDE "asm/vendor/uartzx/src/next_vars.inc"
 
     def test_submodule_sources_are_pinned(self):
         vendor = ROOT / "asm/vendor/uartzx"
-        entry = subprocess.check_output(
-            ["git", "ls-files", "--stage", "--", "asm/vendor/uartzx"],
-            cwd=ROOT, text=True).split()
-        self.assertEqual(entry[0], "160000")
-        revision = subprocess.check_output(
-            ["git", "-C", str(vendor), "rev-parse", "HEAD"], text=True).strip()
-        self.assertEqual(revision, entry[1])
-        self.assertEqual(subprocess.check_output(
-            ["git", "-C", str(vendor), "status", "--porcelain"], text=True), "")
-        self.assertEqual((vendor / "LICENSE").read_bytes(), subprocess.check_output(
-            ["git", "-C", str(vendor), "show", "HEAD:LICENSE"]))
+        self.assertTrue((vendor / "LICENSE").is_file())
+        if (ROOT / ".git").exists() and (vendor / ".git").exists():
+            entry = subprocess.check_output(
+                ["git", "ls-files", "--stage", "--", "asm/vendor/uartzx"],
+                cwd=ROOT, text=True).split()
+            self.assertEqual(entry[0], "160000")
+            revision = subprocess.check_output(
+                ["git", "-C", str(vendor), "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(revision, entry[1])
+            self.assertEqual(subprocess.check_output(
+                ["git", "-C", str(vendor), "status", "--porcelain"], text=True), "")
+            self.assertEqual((vendor / "LICENSE").read_bytes(), subprocess.check_output(
+                ["git", "-C", str(vendor), "show", "HEAD:LICENSE"]))
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("$(ZX_TAP): $(UART_INCLUDE_DEPS)", makefile)
         self.assertRegex(makefile, r"asm/uart/next_uart\.asm[^\n]*\$\(UART_INCLUDE_DEPS\)")
@@ -667,10 +671,27 @@ INCLUDE "asm/vendor/uartzx/src/next_vars.inc"
                     driver.ports.selected = 1
                     driver.ports.divisors[1] = 0x123
                     driver.ports.select_writes.clear()
+                    driver.ports.control_accesses.clear()
+                    driver.ports.timing = (timing + 1) & 7
                     driver.call("_net_uart_set_baud_230400")
+                    self.assertEqual(driver.ports.control_accesses, [(0x153B, True)])
                     self.assertEqual(driver.ports.selected, 0)
                     self.assertEqual(driver.ports.select_writes, [0x30])
                     self.assertEqual(driver.ports.divisors, [(divisor + 1) // 2, 0x123])
+                    driver.call("_net_uart_init")
+                    self.assertEqual(driver.ports.divisor, divisors[driver.ports.timing])
+                    self.assertTrue(driver.cpu.iff1 and driver.cpu.iff2)
+
+    def test_next_hard_reset_uses_atomic_nextreg_writes(self):
+        driver = self.adapter("next")
+        start = symbol_address(driver.symbols, "_net_uart_hard_reset")
+        # This Z80 model has no NEXTREG. Check the actual Z80N sequence, including
+        # IM 1 and both EI/HALT loops (25 frames asserted, 180 after release).
+        expected = bytes.fromhex(
+            "f3 ed56 ed91 02 80 fb 0619 76 10fd "
+            "f3 ed91 02 00 fb 06b4 76 10fd c9"
+        )
+        self.assertEqual(bytes(driver.cpu.memory[start:start + len(expected)]), expected)
 
     def test_classic_try_write_fast_flags_and_busy_pump(self):
         driver = self.adapter("divmmc")

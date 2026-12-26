@@ -93,6 +93,7 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
 {
     uint8_t i;
     uint8_t kings = 0u;
+    uint8_t pieces = 0u;
     uint8_t check;
     int nibble;
     char piece;
@@ -126,6 +127,9 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
             return NETCHESSZX_SAVE_ERR_BOARD;
         }
         board[i] = (int8_t)(nibble < 7 ? nibble : -(nibble - 7));
+        if (nibble != 0) {
+            ++pieces;
+        }
         if (piece == 'K') {
             if ((kings & 1u) != 0u) {
                 return NETCHESSZX_SAVE_ERR_BOARD;
@@ -138,7 +142,8 @@ int netchesszx_save_state_validate(const netchesszx_save_state_t *state)
             kings |= 2u;
         }
     }
-    if (kings != 3u) {
+    /* The Spectrum Next draws the pieces from 32 sprites. */
+    if (kings != 3u || pieces > 32u) {
         return NETCHESSZX_SAVE_ERR_BOARD;
     }
     /* The side not to move must not be in check; stalemate there is legal. */

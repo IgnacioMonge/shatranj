@@ -21,7 +21,7 @@ def block(source, start, end):
 
 def check_dispatch(work):
     source = (ROOT / "asm/next/overlay_loader_next.asm").read_text()
-    production = block(source, "SECTION bss_user", "_spectrum_assets_load:")
+    production = block(source, "SECTION bss_user", "SECTION next_boot")
     production += block(source, "ovl_ensure_loaded:", "next_graphics_bank_call:")
     for name in ("nextreg_write", "next_map_slot0", "next_map_slot1", "next_map_slot2", "next_map_slot3"):
         production += re.search(rf"(?ms)^{name}:.*?(?=^\w+:)", source)[0]
@@ -49,20 +49,17 @@ start:
     ld bc, 11
     ldir
     ld hl, 0
-    push hl
     call _spectrum_overlay_exec
     ld de, 0x1234
     or a
     sbc hl, de
     jp nz, fail
     ld hl, 0x0200
-    push hl
     call _spectrum_overlay_exec_cached
     ld a, h
     or l
     jp nz, fail
     ld hl, 2
-    push hl
     call _spectrum_overlay_exec
     ld a, h
     or l
@@ -101,13 +98,11 @@ outer_entry:
     sbc hl, bc
     jp nz, fail
     ld hl, 0x0101
-    push hl
     call _spectrum_overlay_exec_cached
     ld a, h
     or l
     jp nz, fail
     ld hl, 0x0101
-    push hl
     call _spectrum_overlay_exec
     ld a, h
     or l
@@ -194,11 +189,16 @@ def check_stack_floor(work):
     symbols = {"__crt_org_code": 0x7000, "__register_sp": 0xFF58, "__DATA_END_tail": 0x9000}
     for section in ("data_compiler", "data_user", "bss_compiler", "bss_user"):
         symbols[f"__{section}_head"] = symbols[f"__{section}_tail"] = 0x9000
-    symbols.update({name: 0x8000 for name in nex.MIRROR_INSTALL_SYMBOLS})
+    symbols.update({name: 0x8000 for name in nex.RESIDENT_LOADER_SYMBOLS})
+    boot = b"boot"
+    symbols.update({name: 0x6800 for name in nex.BOOT_SYMBOLS})
+    symbols.update(__next_boot_head=0x6800, __next_boot_tail=0x6800 + len(boot))
+    (work / "boot.bin").write_bytes(boot)
     (work / "code.bin").write_bytes(bytes(8192))
     (work / "atlas.ovl").write_bytes(bytes(nex.OVERLAY_PAGE_COUNT * nex.PAGE_SIZE))
     (work / "assets.dat").write_bytes(b"")
     args = ["--map", str(work / "input.map"), "--code-bin", str(work / "code.bin"),
+            "--boot-bin", str(work / "boot.bin"),
             "--ovl", str(work / "atlas.ovl"), "--dat", str(work / "assets.dat"),
             "--out", str(work / "output.nex"), "--org", "0x7000"]
     for gap in (3071, 3072):
@@ -211,6 +211,72 @@ def check_stack_floor(work):
                 assert gap == 3071 and "SP_GAP" in str(exc), str(exc)
             else:
                 assert gap == 3072, "NEX generator accepted an unsafe stack gap"
+
+
+    # The small test image uses two main banks. Pack a kernel with a zero
+    # tail, the first 3D resource bank and three direct banks.
+    kernel = b"kernel"
+    art = b"A" * (4 * nex.BANK_SIZE - 3) + b"end"
+    (work / "kernel.bin").write_bytes(kernel)
+    (work / "art.bin").write_bytes(art)
+    args += ["--board3d-kernel", str(work / "kernel.bin"),
+             "--board3d-assets", str(work / "art.bin")]
+    symbols.update(next3d_regs=0xA000, next3d_call=0xA010, next3d_mmu=0xA020,
+                   next3d_cache=0x3F00, next_bundle_page_count=40)
+    for page in (44, 37):
+        symbols["B3_KERNEL_PAGE"] = page
+        (work / "input.map").write_text("\n".join(
+            f"{name} = ${value:04X} ; const" for name, value in symbols.items()))
+        try:
+            nex.main(args)
+        except SystemExit as exc:
+            assert page == 44 and "kernel page overlaps" in str(exc), exc
+        else:
+            assert page == 37, "kernel overwritten by an overlay"
+    data = (work / "output.nex").read_bytes()
+    banks = {i for i in range(112) if data[18 + i]}
+    assert {5, 36, 37, 38} <= banks and not {35, 39, 40} & banks
+    at = nex.NEX_HEADER_SIZE + 0x6800 - nex.MAIN_BASE
+    assert data[at:at + len(boot)] == boot
+    assert len(data) == nex.NEX_HEADER_SIZE + data[9] * nex.BANK_SIZE
+    raw, base = nex.unpack_pages(data[nex.NEX_HEADER_SIZE + 2 * nex.BANK_SIZE:-3 * nex.BANK_SIZE])
+    assert base == 16 and len(raw) == 40 * nex.PAGE_SIZE
+    assert raw[5 * nex.PAGE_SIZE:6 * nex.PAGE_SIZE] == kernel.ljust(nex.PAGE_SIZE, b"\0")
+    assert raw[-nex.BANK_SIZE:] + data[-3 * nex.BANK_SIZE:] == art
+    # Verify optional KPK bitbase occupies banks 46-47 (< 48, so ram_req stays 0).
+    kpk = bytes(range(256)) * (3 * nex.PAGE_SIZE // 256)
+    (work / "kpk.bin").write_bytes(kpk)
+    args_kpk = [*args, "--computer-kpk", str(work / "kpk.bin")]
+    with contextlib.redirect_stdout(io.StringIO()):
+        nex.main(args_kpk)
+    kpk_data = (work / "output.nex").read_bytes()
+    assert kpk_data[8] == 0, f"expected ram_req=0 for 1 MB compatibility, got {kpk_data[8]}"
+    kpk_banks = {i for i in range(112) if kpk_data[18 + i]}
+    assert {46, 47} <= kpk_banks and all(b < 48 for b in kpk_banks), kpk_banks
+    assert kpk_data[-2 * nex.BANK_SIZE :] == kpk.ljust(2 * nex.BANK_SIZE, b"\0")
+    # Verify NN32 runtime occupies banks 48-52 (>= 48, so ram_req becomes 1).
+    nn32 = bytes((i & 255) for i in range(nex.COMPUTER_NN32_BANKS * nex.BANK_SIZE))
+    (work / "nn32.bin").write_bytes(nn32)
+    args_nn32 = [*args_kpk, "--computer-nn32", str(work / "nn32.bin")]
+    with contextlib.redirect_stdout(io.StringIO()):
+        nex.main(args_nn32)
+    nn32_data = (work / "output.nex").read_bytes()
+    assert nn32_data[8] == 1, f"expected ram_req=1 for 2 MB NN32 banks, got {nn32_data[8]}"
+    nn32_banks = {i for i in range(112) if nn32_data[18 + i]}
+    assert set(range(48, 48 + nex.COMPUTER_NN32_BANKS)) <= nn32_banks, nn32_banks
+    assert nn32_data[-nex.COMPUTER_NN32_BANKS * nex.BANK_SIZE :] == nn32
+    for filename, oversized, message in (
+        ("kernel.bin", bytes(0x1901), "snapshots"),
+        ("art.bin", art + b"!", "four 16K"),
+    ):
+        (work / filename).write_bytes(oversized)
+        try:
+            nex.main(args)
+        except SystemExit as exc:
+            assert message in str(exc), exc
+        else:
+            raise AssertionError(f"accepted oversized {filename}")
+        (work / "kernel.bin").write_bytes(kernel)
 
 
 def main():

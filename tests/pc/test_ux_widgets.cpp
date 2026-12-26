@@ -403,22 +403,22 @@ bool view3dTest()
             return false;
         }
     }
-    // Each set has its own meshes; one without them borrows CALIF's.
+    // Each set has its own meshes; an unknown one selects MERIDA.
     const auto king = [] {
         const QSizeF size(400, 400);
         return Board3d::render(Board3d::View::fitted(size), size, 1.0, {{4, 7, 'K'}}).image;
     };
-    const QImage fallbackKing = king();
     PieceRenderer::setPieceSet(QStringLiteral("california"));
     const QImage califKing = king();
     PieceRenderer::setPieceSet(QStringLiteral("merida"));
     const QImage meridaKing = king();
-    PieceRenderer::setPieceSet(QString());
-    if (califKing.isNull() || meridaKing.isNull() || meridaKing == califKing ||
-        fallbackKing != califKing) {
+    PieceRenderer::setPieceSet(QStringLiteral("__missing_piece_set__"));
+    const bool fallsBack = PieceRenderer::pieceSet() == QStringLiteral("merida") &&
+                           king() == meridaKing && !PieceRenderer::pieceIcon('K').isNull();
+    if (califKing.isNull() || meridaKing.isNull() || meridaKing == califKing || !fallsBack) {
         std::fprintf(stderr, "view3d: piece sets do not change the 3D pieces %d %d %d %d\n",
                      califKing.isNull(), meridaKing.isNull(), meridaKing == califKing,
-                     fallbackKing != califKing);
+                     !fallsBack);
         return false;
     }
 

@@ -13,6 +13,7 @@ typedef char session_loop_layout_check[
     offsetof(netchesszx_session_state_t, game_ply) == 0u &&
     offsetof(netchesszx_session_state_t, pending_local_ply) == 2u &&
     offsetof(netchesszx_session_state_t, takeback_pending_ply) == 4u &&
+    offsetof(netchesszx_session_state_t, restore_rx_mask) == 10u &&
     offsetof(netchesszx_session_state_t, game_status_active) == 11u &&
     offsetof(netchesszx_session_state_t, game_over) == 12u &&
     offsetof(netchesszx_session_state_t, control_pending) == 14u &&
@@ -24,6 +25,7 @@ typedef char session_loop_layout_check[
     sizeof(netchesszx_session_state.game_ply) == 2u &&
     sizeof(netchesszx_session_state.pending_local_ply) == 2u &&
     sizeof(netchesszx_session_state.takeback_pending_ply) == 2u &&
+    sizeof(netchesszx_session_state.restore_rx_mask) == 1u &&
     sizeof(netchesszx_session_state.game_status_active) == 1u &&
     sizeof(netchesszx_session_state.game_over) == 1u &&
     sizeof(netchesszx_session_state.control_pending) == 1u &&
@@ -34,6 +36,8 @@ typedef char session_loop_layout_check[
     CONTROL_IS_CANCEL(0x80u) && !CONTROL_IS_CANCEL(0x7Fu) &&
     CONTROL_REPLY_RETRIES == 5u && CONFIRM_NONE == 0u &&
     CONTROL_PENDING_RESET_WAIT == 4u && CONTROL_PENDING_DRAW_WAIT == 6u &&
+    RESTORE_TX_AWAIT_ACK == 0x40u &&
+    (RESTORE_TX_PENDING | RESTORE_RX_RECEIVE) == 0x90u &&
     GAME_MOVE_TEXT_LEN == 5u && SPECTRUM_SAN_TEXT_MAX == 12u &&
     SPECTRUM_GUI_MSG_PACK(SPECTRUM_GUI_MSG_GAME_NOT_STARTED, SPECTRUM_GUI_MSG_KIND_ERROR) == 0x0107u &&
     SPECTRUM_GUI_MSG_PACK(SPECTRUM_GUI_MSG_OPPONENT_TURN, SPECTRUM_GUI_MSG_KIND_ERROR) == 0x0106u &&
@@ -195,9 +199,15 @@ static uint8_t session_move_event(netchesszx_session_event_t event,
     ld a,d
     or e
     jp z,session_mv_reject
+    ld a,(_netchesszx_session_state+10)
+    and 0x40
+    jr nz,session_mv_busy
     ld hl,(_netchesszx_session_state)
     sbc hl,de
     jp nc,session_mv_ack
+    ld a,(_netchesszx_session_state+10)
+    and 0x90
+    jr nz,session_mv_busy
     ld a,(_netchesszx_session_state+14)
     rlca
     jr c,session_mv_confirm
@@ -386,13 +396,7 @@ session_mv_display:
     jr z,session_mv_failed
     pop hl
     push hl
-    xor a
-    push af
-    inc sp
-    push hl
     call _takeback_snapshot_save
-    pop af
-    inc sp
     pop hl
     ld (_netchesszx_session_state),hl
     ld hl,4

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 ROOT = Path(__file__).resolve().parents[2]
 arguments = argparse.ArgumentParser(description=__doc__)

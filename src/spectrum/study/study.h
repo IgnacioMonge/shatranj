@@ -161,30 +161,33 @@ typedef struct {
    buffer as one span. Address it through the enclosing object's bytes. */
 #define STUDY_HEADER_BYTES(w) ((uint8_t *)(w) + offsetof(spectrum_study_t, io))
 
-/* The four-tab profile uses the existing TabOption descriptor layout:
+/* The five-tab profile uses the existing TabOption descriptor layout:
    FILE, PLAY (START/STOP and GOTO), THEME (BOARD, ASSET, FLIP, optional
-   VIEW, and COORD/SAN) and HELP. */
+   VIEW, and COORD/SAN), HELP and EXIT. */
 #ifdef NETCHESSZX_BOARD_3D
-#define STUDY_MENU_CALLBACKS 9u
+#define STUDY_MENU_CALLBACKS 10u
 #else
-#define STUDY_MENU_CALLBACKS 8u
+#define STUDY_MENU_CALLBACKS 9u
 #endif
 typedef struct {
     uint8_t count;
     const char *labels;
     const char *sub_labels;
-    uint8_t sub_count[4];
-    void (*callbacks[STUDY_MENU_CALLBACKS])(void);
+    void (*const *callbacks)(void);
+    uint8_t tabs[5]; /* STUDY_MENU_TAB */
 } spectrum_study_menu_t;
 extern const spectrum_study_menu_t spectrum_study_menu;
+/* First child label and callback, and how many; 0 = a direct tab. */
+#define STUDY_MENU_TAB(first, count) ((first) * 8u + (count))
 enum {
     STUDY_KEY_NOTAT = 0x97u, STUDY_KEY_VIEW = 0x98u, STUDY_KEY_PLAY = 0x99u,
     STUDY_KEY_GOTO = 0x9au, STUDY_KEY_HELP = 0x9bu
 };
 #ifndef NETCHESSZX_HOST_TEST
 typedef char spectrum_study_menu_layout[
-    offsetof(spectrum_study_menu_t, callbacks) == 9u &&
-    sizeof(spectrum_study_menu_t) == 9u + 2u * STUDY_MENU_CALLBACKS ? 1 : -1];
+    offsetof(spectrum_study_menu_t, callbacks) == 5u &&
+    offsetof(spectrum_study_menu_t, tabs) == 7u &&
+    sizeof(spectrum_study_menu_t) == 12u ? 1 : -1];
 #endif
 
 #define SPECTRUM_STUDY_ARENA_SIZE \

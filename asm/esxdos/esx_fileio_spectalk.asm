@@ -4,16 +4,17 @@
 
 IFDEF NETCHESSZX_NEXT_BANKING
 INCLUDE "asm/next/extension_bank_layout.asm"
+DEFC ESX_DRIVE = '$'        ; NextZXOS system drive (C:) so /SYS works when launched from D:
+ELSE
+DEFC ESX_DRIVE = '*'        ; Classic esxDOS default drive
 ENDIF
 
 IFDEF ESX_FILEUI
-PUBLIC _esx_fclose
 PUBLIC _esx_opendir
 PUBLIC _esx_readdir
 ELSE
 PUBLIC _esx_fopen
 PUBLIC _esx_fread
-PUBLIC _esx_fclose
 IFNDEF ESX_NO_CREATE
 PUBLIC _esx_fcreate
 ENDIF
@@ -21,12 +22,13 @@ IFNDEF ESX_NO_CREATE_NEW
 PUBLIC _esx_fcreate_new
 ENDIF
 PUBLIC _esx_fwrite
-PUBLIC _esx_funlink
 IFNDEF ESX_NO_MKDIR
 PUBLIC _esx_mkdir
 ENDIF
 ENDIF
 
+PUBLIC _esx_fclose
+PUBLIC _esx_funlink
 PUBLIC _esx_handle
 PUBLIC _esx_buf
 PUBLIC _esx_count
@@ -43,27 +45,6 @@ SECTION code_user
 
 IFDEF ESX_FILEUI
 
-; uint8_t esx_fclose(void)
-; Input: _esx_handle
-; Output: L = 0 on success, 0xff on error.
-; Preserves IY and IX.
-_esx_fclose:
-    push iy
-    push ix
-    ld a, (_esx_handle)
-    dec a
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    defb 0x9B           ; F_CLOSE
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-    sbc a, a
-    ld l, a
-    jr esx_pop_ix_iy_ret
-
 ; void esx_opendir(const char *path) __z88dk_fastcall
 ; Output: _esx_handle = dir handle + 1 (0 on error). Preserves IY and IX.
 _esx_opendir:
@@ -72,7 +53,7 @@ _esx_opendir:
     push hl
     pop ix
     ld b, 0x00          ; short-name entries only
-    ld a, '*'
+    ld a, ESX_DRIVE
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -117,12 +98,6 @@ ENDIF
     jr esx_io_ok
 esx_rd_none:
     ld bc, 0xffff
-esx_io_ok:
-    ld (_esx_result), bc
-esx_pop_ix_iy_ret:
-    pop ix
-    pop iy
-    ret
 
 ELSE
 
@@ -157,7 +132,7 @@ esx_open_common:
     push ix
     push hl
     pop ix              ; IX = HL = path (esxDOS wants both)
-    ld a, '*'           ; default drive
+    ld a, ESX_DRIVE
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -195,6 +170,67 @@ IFDEF NETCHESSZX_NEXT_BANKING
 ENDIF
     jr esx_io_epilogue
 
+; void esx_fwrite(void)
+; Input: _esx_handle, _esx_buf, _esx_count
+; Output: _esx_result = bytes written (0 on error)
+; Preserves IY and IX.
+_esx_fwrite:
+    push iy
+    push ix
+    call esx_io_setup
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    rst 8
+    defb 0x9E           ; F_WRITE
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+
+esx_io_epilogue:
+    jr nc, esx_io_ok
+    ld bc, 0
+
+ENDIF
+
+esx_io_ok:
+    ld (_esx_result), bc
+esx_pop_ix_iy_ret:
+    pop ix
+    pop iy
+    ret
+
+IFNDEF ESX_FILEUI
+; The helper return is popped before mapping the ROM for RST 8.
+esx_io_setup:
+    ld a, (_esx_handle)
+    dec a
+    ld ix, (_esx_buf)
+    ld bc, (_esx_count)
+    ret
+
+; void esx_mkdir(const char *path) __z88dk_fastcall
+; Existing-directory errors are intentionally left to the following F_OPEN.
+; Preserves IY and IX.
+IFNDEF ESX_NO_MKDIR
+_esx_mkdir:
+    push iy
+    push ix
+    push hl
+    pop ix
+    ld a, ESX_DRIVE
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    rst 8
+    defb 0xAA           ; F_MKDIR
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+    jr esx_pop_ix_iy_ret
+ENDIF
+ENDIF
+
 ; uint8_t esx_fclose(void)
 ; Input: _esx_handle
 ; Output: L = 0 on success, 0xff on error.
@@ -216,41 +252,6 @@ ENDIF
     ld l, a
     jr esx_pop_ix_iy_ret
 
-; void esx_fwrite(void)
-; Input: _esx_handle, _esx_buf, _esx_count
-; Output: _esx_result = bytes written (0 on error)
-; Preserves IY and IX.
-_esx_fwrite:
-    push iy
-    push ix
-    call esx_io_setup
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    defb 0x9E           ; F_WRITE
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-
-esx_io_epilogue:
-    jr nc, esx_io_ok
-    ld bc, 0
-esx_io_ok:
-    ld (_esx_result), bc
-esx_pop_ix_iy_ret:
-    pop ix
-    pop iy
-    ret
-
-; The helper return is popped before mapping the ROM for RST 8.
-esx_io_setup:
-    ld a, (_esx_handle)
-    dec a
-    ld ix, (_esx_buf)
-    ld bc, (_esx_count)
-    ret
-
 ; void esx_funlink(const char *path) __z88dk_fastcall
 ; Output: _esx_result = 1 on success, 0 on error. Preserves IY and IX.
 _esx_funlink:
@@ -258,7 +259,7 @@ _esx_funlink:
     push ix
     push hl
     pop ix
-    ld a, '*'
+    ld a, ESX_DRIVE
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -272,26 +273,3 @@ ENDIF
     ld c, a
     ld b, 0
     jr esx_io_ok
-
-; void esx_mkdir(const char *path) __z88dk_fastcall
-; Existing-directory errors are intentionally left to the following F_OPEN.
-; Preserves IY and IX.
-IFNDEF ESX_NO_MKDIR
-_esx_mkdir:
-    push iy
-    push ix
-    push hl
-    pop ix
-    ld a, '*'
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    defb 0xAA           ; F_MKDIR
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-    jr esx_pop_ix_iy_ret
-ENDIF
-
-ENDIF

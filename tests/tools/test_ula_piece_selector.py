@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_functions, link_and_run
-from test_spectrum_asm_vectors import ROOT, assemble_vector, execute_vector, required_tool
+from asm_harness import ROOT, assemble_vector, execute_vector, required_tool
 
 
 HARNESS = r"""
@@ -109,7 +109,8 @@ def test_piece_selector() -> None:
                 '#include "common/ui_messages.h"\n'
                 'void notify_error_msg(uint8_t id) NETCHESSZX_FASTCALL;\n'
                 + app[app.index("void spectrum_setup_preview_piece_set("):
-                      app.index("void spectrum_setup_apply_timezone(")]
+                      app.index("static void status_show_endpoint(",
+                                app.index("void spectrum_setup_preview_piece_set("))]
             )
             module = compile_functions(
                 str(selector), functions,
@@ -255,8 +256,9 @@ font_packed:
             "SECTION code_user\n"
             "PUBLIC _spectrum_next_3d_start_view\n"
             "_spectrum_next_3d_start_view: DEFB 0\n"
-            "PUBLIC _netchesszx_audio_mute\n"
+            "PUBLIC _netchesszx_audio_mute, _netchesszx_cpu_level\n"
             "_netchesszx_audio_mute: DEFB 0\n"
+            "_netchesszx_cpu_level: DEFB 0\n"
         )
         binary = tmp / "next_set.bin"
         mapping = assemble_vector(required_tool("z80asm"), harness, [

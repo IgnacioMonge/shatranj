@@ -115,6 +115,7 @@
 #define SPECTRUM_OVL_FILEUI_ACT_LOAD 1u
 #define SPECTRUM_OVL_FILEUI_ACT_SAVE 2u
 #define SPECTRUM_OVL_FILEUI_ACT_ERASE 3u
+#define SPECTRUM_OVL_FILEUI_ACT_OVERWRITE 4u
 /* After checking the esxDOS transaction record, rescan without checking it twice. */
 #define SPECTRUM_OVL_FILEUI_RENDER_AFTER_REPAIR 2u
 #define SPECTRUM_OVL_FILEUI_ACT_REPAIR 5u

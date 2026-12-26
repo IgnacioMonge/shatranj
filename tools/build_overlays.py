@@ -31,7 +31,7 @@ if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 
 from gen_overlay_atlas import (  # noqa: E402
-    BLOCK_SIZE, ORDER, PAGE_SIZE, pack_pages, paged_overlay_path, replace_if_changed,
+    BLOCK_SIZE, ORDER, PAGE_SIZE, paged_overlay_path, place_overlays, replace_if_changed,
 )
 from gen_overlay_defs import EDITOR_PRIVATE_SYMBOLS, SETUP_PRIVATE_SYMBOLS, parse_map  # noqa: E402
 from gen_xfs_overlay_adapters import OVERLAY_ENTRIES as XFS_OVERLAY_ENTRIES  # noqa: E402
@@ -63,10 +63,6 @@ class OverlaySpec:
 
 
 SPXN_XFS_LOCAL_SYMBOLS = (
-    "_esx_fopen",
-    "_esx_fread",
-    "_esx_fclose",
-    "_spxn_xfs_fseek",
     "_spxn_xfs_dir_scratch",
     "_spxn_xfs_state_end",
     "_esx_handle",
@@ -135,8 +131,6 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
     recovery_extra = "RECOVERY" in env_value(env, "ATLAS_EXTRA").split()
     journal_hook = env_value(env, "JOURNAL_HOOK").strip() == "1"
     stj_saveload = env_value(env, "STJ_SAVELOAD").strip() == "1"
-    native_saveload = stj_saveload or (
-        journal_extra and journal_hook and not env_paths(env, "SPXN_XFS_OVERLAY_ASM"))
     # The journal owns SHATJRNL.* (read/write TMP); CONFIG keeps esx_saveload.
     esx_journal = (
         ("asm/esxdos/esx_journal.asm",)
@@ -148,16 +142,9 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         ("asm/overlay/saveload/journal_append.asm",
          "asm/overlay/saveload/game_stats.asm") if journal_hook else ()
     )
-    saveload_c_flags = (
-        (("-DSAVELOAD_APPEND_ASM",) if journal_hook else ())
-        + (("-DSTJ_SAVELOAD_ASM",) if stj_saveload else ())
-        + (("-DSAVELOAD_NATIVE_ASM",) if native_saveload else ())
-    )
-    mach = env_value(env, "GAME_PROTOCOL_MACH_SRC") or (
-        "src/common/protocol/game_protocol_mach.c"
-    )
     atomic = env_paths(env, "SPXN_ATOMIC_SRC")
     resolve_c = env_paths(env, "SPXN_RESOLVE_C")
+    connect_c = ("src/spectrum/overlay/spxn_connect_ovl.c", ("-DSPXN_Z80_IO",))
     match_c = env_paths(env, "SPXN_MATCH_C")
     xfs_overlay = env_paths(env, "SPXN_XFS_OVERLAY_ASM")
     if stj_saveload:
@@ -201,6 +188,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
     )
     recovery_c = (
         ("src/spectrum/overlay/recovery_ovl.c", ()),
+        ("src/spectrum/overlay/recovery_clock_ovl.c", ()),
         ("src/spectrum/overlay/restore_ovl.c",
          ("-DNETCHESSZX_RESTORE_BUILD_ONLY",)),
         *((src, ()) for src in (atomic if xfs_overlay else ())),
@@ -244,10 +232,12 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             ("asm/overlay/mqtt_connect/entry_mqtt_connect.asm",) + next_flow,
             (
                 ("src/spectrum/overlay/mqtt_connect_ovl.c", mqtt_flags),
+                *((connect_c,) if spectranext else ()),
                 *((src, ()) for src in resolve_c),
             ),
             ("src/spectrum/session/mqtt_connect_actions_ovl.c",
              "src/spectrum/session/mqtt_presence_ovl.c",
+             "src/common/protocol/mqtt_session_presence.inc",
              "src/spectrum/transport/mqtt_build.inc") + next_flow_inputs + (
                 ("src/spectrum/transport/esp_prompt.inc",
                  "src/spectrum/transport/mqtt_stream_mode.inc",
@@ -256,11 +246,14 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
         ),
         OverlaySpec(
             "MQTT_TX",
-            ("asm/overlay/mqtt_tx/entry_mqtt_tx.asm",),
+            ("asm/overlay/mqtt_tx/entry_mqtt_tx.asm",
+             *(("asm/overlay/mqtt_tx/rtc_probe.asm",)
+               if not (next_ui or spectranext) else ())),
             (
                 ("src/spectrum/overlay/mqtt_tx_ovl.c", ()),
             ),
-            ("src/spectrum/session/mqtt_tx_actions_ovl.c",),
+            ("src/spectrum/session/mqtt_tx_actions_ovl.c",
+             "src/spectrum/transport/mqtt_build.inc"),
         ),
         # SpectraNext DIRECT keeps only the data phase; LINK below sets the
         # link up.
@@ -270,7 +263,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
              else "asm/overlay/direct/entry_direct.asm",) + next_flow,
             (("src/spectrum/overlay/direct_ovl.c",
               ("-DDIRECT_OVL_DATA",) if spectranext else ()),),
-            tuple(str(Path(src).with_suffix(".h")) for src in match_c) if spectranext
+            (*(str(Path(src).with_suffix(".h")) for src in match_c),
+             "src/spectrum/session/direct_handshake_ovl.c") if spectranext
             else ("src/spectrum/overlay/direct_passive.inc",
                   "src/spectrum/session/direct_handshake_ovl.c") + next_flow_inputs,
         ),
@@ -285,7 +279,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             "MENU_LOGIC",
             ("asm/overlay/menu_logic/entry_menu_logic.asm",),
             (("src/spectrum/overlay/status_ovl.c", ()),),
-            ("asm/overlay/menu_logic/changelog.asm",
+            ("src/spectrum/ui/help_keys.inc",
+             "asm/overlay/menu_logic/changelog.asm",
              "asm/overlay/menu_logic/help_render.asm"),
         ),
         OverlaySpec(
@@ -306,21 +301,23 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             "SAVELOAD",
             (
                 "asm/overlay/saveload/entry_saveload.asm",
-                *(("asm/overlay/saveload/erase_classic.asm",)
-                  if native_saveload and not stj_saveload else ()),
+
                 *saveload_esx,
                 *saveload_journal,
                 *saveload_stj,
                 *saveload_esxdos,
                 *xfs_adapter(xfs_overlay, "SAVELOAD"),
             ),
-            (
-                ("src/spectrum/overlay/saveload_ovl.c", saveload_c_flags),
-                *((src, ()) for src in (() if stj_saveload else atomic)),
-            ),
+            (),
             esx_common
             + (journal_replay if saveload_journal and not xfs_overlay else ()),
             SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+            # The journal append truncates TMP and the STJ codec creates its
+            # file; neither makes /SYS.
+            asm_defines=()
+            if xfs_overlay
+            else ("-DESX_NO_MKDIR",) if stj_saveload
+            else ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         ),
         OverlaySpec(
             "RESTORE",
@@ -356,12 +353,11 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             ),
             (
                 ("src/spectrum/overlay/control_ovl.c", ()),
-                (mach, ()),
             ),
             (esx_common + ("asm/overlay/recovery/rcv_layout.inc",))
             if control_resume else (),
             xfs_locals if control_resume else (),
-            asm_defines=() if xfs_overlay else ("-DESX_NO_CREATE_NEW",),
+            asm_defines=() if xfs_overlay else ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         ),
         OverlaySpec(
             "CONFIG",
@@ -391,6 +387,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 (
                     "asm/overlay/journal/entry_journal.asm",
                     "asm/overlay/journal/stj_codec.asm",
+                    "asm/overlay/journal/stj_saveload.asm",
                     *esx_journal,
                     "asm/esxdos/esx_fsync.asm",
                     "asm/esxdos/esx_fseek_set.asm",
@@ -399,6 +396,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 (),
                 esx_common,
                 SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
+                asm_defines=() if xfs_overlay else ("-DESX_NO_MKDIR",),
             )
         )
     # SpectraNext keeps TIME at id 17 and LINK at 18 (ATLAS_EXTRA="TIME LINK
@@ -426,6 +424,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                  "asm/overlay/direct/match_picker.asm"),
                 (
                     ("src/spectrum/overlay/direct_ovl.c", ("-DDIRECT_OVL_LINK",)),
+                    ("src/spectrum/overlay/spxn_link_ovl.c", ()),
+                    connect_c,
                     *((src, ()) for src in resolve_c),
                     # Channel 1: Setup's XFS and DNS calls cannot take a lobby reply.
                     *((src, ("-DSPXINFO_STRING_ONLY",) if Path(src).name == "spxinfo.c"
@@ -446,7 +446,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                               "src/spectrum/overlay/restore_codec.inc")
                 + (journal_replay if recovery_replay else ()),
                 xfs_locals,
-                () if xfs_overlay else ("-DESX_NO_CREATE_NEW",),
+                () if xfs_overlay else ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
             )
         )
     study_extra = set(env_value(env, "ATLAS_EXTRA").split())
@@ -456,11 +456,15 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             continue
         specs.append(OverlaySpec(
             name,
-            (f"asm/overlay/{stem}/entry_{stem}.asm",) + (
+            ("asm/overlay/study/entry_study_spectranext.asm"
+             if name == "STUDY" and xfs_overlay
+             else f"asm/overlay/{stem}/entry_{stem}.asm",) + (
                 ("asm/overlay/review_io/file_ports.asm", *(
                     xfs_adapter(xfs_overlay, "REVIEW_IO")
                     or ("asm/esxdos/esx_fileio_spectalk.asm",)))
-                if name == "REVIEW_IO" else ()),
+                if name == "REVIEW_IO" else ()) + (
+                ("asm/overlay/study/computer_stage.asm",)
+                if name == "STUDY" and xfs_overlay else ()),
             ((f"src/spectrum/overlay/{stem}_ovl.c",
               STUDY_C_FLAGS if name == "STUDY" else ()),) + (
                 (("src/common/savegame/journal.c", ("-DNETCHESSZX_JOURNAL_CRC_ONLY",)),)
@@ -487,6 +491,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 sources + ((f"src/spectrum/overlay/{stem}_ovl.c", ()),),
                 ("src/common/chess/pgn_tokens.inc",),
                 SPXN_XFS_LOCAL_SYMBOLS if name == "PGN_TEXT" and xfs_overlay else (),
+                ("-DESX_NO_CREATE", "-DESX_NO_MKDIR")
+                if name == "PGN_TEXT" and not xfs_overlay else (),
                 link_libc=True,
             ))
     if "REVIEW_FILES" in study_extra:
@@ -594,7 +600,7 @@ def spec_inputs(
             inputs.extend(members.glob("*.h"))
     inputs.extend(Path(path) for path in spec.extra_inputs)
     if spec.c_sources:
-        inputs.append(_TOOLS / "netchesszx_overlay_copt")
+        inputs.append(_TOOLS / "netchesszx_copt")
         inputs.extend(spectrum_headers() if headers is None else headers)
     return inputs
 
@@ -923,7 +929,7 @@ def relink_paged(
     order = ORDER + env_value(env, "ATLAS_EXTRA").split()
     ordered = [by_name[name] for name in order]
     flats = [overlay_output(build_dir, zx_name, spec) for spec in ordered]
-    placement = pack_pages([flat.stat().st_size for flat in flats])
+    placement = place_overlays(order, [flat.stat().st_size for flat in flats])
     for spec, flat, (_page, offset) in zip(ordered, flats, placement):
         target = paged_overlay_path(build_dir, zx_name, spec.name)
         note = target.with_suffix(".origin")

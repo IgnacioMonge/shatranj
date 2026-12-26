@@ -6,11 +6,12 @@
 
 int main(int argc, char *argv[])
 {
+    // Let Qt register with the desktop portal during platform initialization.
+    QApplication::setDesktopFileName(
+        QStringLiteral("io.github.ignaciomonge.shatranj"));
     QApplication app(argc, argv);
     QApplication::setApplicationName("Shatranj");
     QApplication::setOrganizationName("Shatranj");
-    QApplication::setDesktopFileName(
-        QStringLiteral("io.github.ignaciomonge.shatranj"));
     UiTheme::apply(app);
     installWindowChrome(&app, QColor(QStringLiteral(SHZ_INK)),
                         QColor(QStringLiteral(SHZ_TEXT)));

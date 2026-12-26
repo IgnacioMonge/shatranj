@@ -322,9 +322,6 @@ SESSION_PORT_PRIVATE_REFS = {
         "spectrum_gui_set_connected",
     )),
     "SESSION_APP_DISCONNECT": frozenset(("handle_opponent_disconnected",)),
-    "SESSION_APP_DISCONNECT_WITH": frozenset((
-        "handle_opponent_disconnected_with",
-    )),
     "SESSION_APP_MQTT_PEER_LOST": frozenset(("mqtt_peer_disconnected_wait",)),
     "SESSION_APP_SHOW_READY": frozenset((
         "cursor_show", "ready_notice", "spectrum_gui_set_connected",
@@ -336,7 +333,7 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_SHOW_PEER_NAME": frozenset(("spectrum_gui_moves_header",)),
     "SESSION_APP_DIRECT_READY": frozenset((
         "ready_notice", "spectrum_gui_moves_header",
-        "spectrum_gui_set_board_view", "status_show_endpoint",
+        "board_view_local", "status_show_endpoint",
     )),
     "SESSION_APP_PREPARE_ROOM_CONFLICT": frozenset(("cursor_hide", "local_turn")),
     "SESSION_APP_SHOW_ROOM_CONFLICT": frozenset((
@@ -344,7 +341,7 @@ SESSION_PORT_PRIVATE_REFS = {
     )),
     "SESSION_APP_REFRESH_SIDE": frozenset((
         "spectrum_gui_moves_header", "spectrum_gui_redraw_board_view",
-        "spectrum_gui_set_board_view",
+        "board_view_local",
     )),
     "SESSION_APP_WAITING_OPPONENT": frozenset((
         "spectrum_gui_set_connected", "status_show_endpoint",
@@ -359,10 +356,8 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_NOTICE_CONTROL_TIMEOUT": frozenset(("notify_control_timeout",)),
     "SESSION_APP_REFRESH_STATUS": frozenset(("status_refresh_game",)),
     "SESSION_APP_SHOW_ENDPOINT": frozenset(("status_show_endpoint",)),
-    "SESSION_APP_SHOW_PERSISTENT": frozenset(("spectrum_gui_notify_persistent",)),
     "SESSION_APP_HIDE_MENU": frozenset(("spectrum_gui_hide_menu",)),
     "SESSION_APP_SHOW_CURSOR": frozenset(("cursor_show",)),
-    "SESSION_APP_HIDE_CURSOR": frozenset(("cursor_hide",)),
     "SESSION_APP_SUPPRESS_KEY": frozenset(("suppress_current_key",)),
     "SESSION_APP_SUPPRESS_KEY_UNTIL_RELEASE": frozenset((
         "suppress_key_until_release",
@@ -370,7 +365,6 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_CLEAR_NOTICE": frozenset(("notify_info",)),
     "SESSION_APP_START_GAME": frozenset(("game_start_state",)),
     "SESSION_APP_RESET_START": frozenset(("reset_auto_start",)),
-    "SESSION_APP_END_GAME": frozenset(("end_game_over",)),
     "SESSION_APP_END_DRAW": frozenset(("end_game_over",)),
     "SESSION_APP_END_OPPONENT_RESIGN": frozenset(("end_game_over",)),
     "SESSION_APP_END_LOCAL_RESIGN": frozenset(("end_game_over",)),
@@ -389,9 +383,6 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_SHOW_LOCAL_RESIGN": frozenset(("spectrum_gui_notify_persistent",)),
     "SESSION_APP_SHOW_WAITING_RESIGN_ACK": frozenset(),
     "SESSION_APP_NOTICE_LOAD_CANCELLED": frozenset(("notify_info",)),
-    "SESSION_APP_STOP_INPUT_SHOW_CURSOR": frozenset((
-        "input_stop_and_show_cursor",
-    )),
     "SESSION_APP_STOP_EDIT_CLEAR": frozenset(("edit_stop_clear",)),
     "SESSION_APP_APPLY_REMOTE_MOVE": frozenset((
         "notify_move_rejected", "spectrum_board_apply_trusted_move_with_undo",

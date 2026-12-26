@@ -6,7 +6,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -22,8 +22,7 @@ UNEXPECTED_CALLS = (
     "_esx_commit", "_esx_fseek_end", "_spxn_xfs_fseek", "_stj_spxn_adopt_new",
     "_esx_fsync", "_esx_fseek_set", "_esx_fread", "_esx_fwrite",
     "_esx_fclose", "_esx_mkdir", "_spxn_rom_error", "_esx_fopen_write_trunc",
-    "_spectrum_net_background_drain", "_spectrum_net_runtime_fat_date",
-    "_spectrum_net_runtime_fat_time", "_spectrum_net_runtime_fat_day_delta",
+    "_spectrum_net_background_drain",
 )
 
 
@@ -120,19 +119,14 @@ def run_target(temp: Path, target: str) -> int:
         "io_source: DEFW 0\nsource_copy: DEFW 0\ndestination_copy: DEFW 0",
         "ja_io_buf: DEFS 160",
     ])
-    if target == "classic":
-        # erase_classic copies the directory prefix of journal_append's ja_tmp.
-        append = (ROOT / "asm/overlay/saveload/journal_append.asm").read_text()
-        tmp_path = append.rsplit("ja_tmp:\n", 1)[1].split("\n", 1)[0].strip()
-        data.extend(["PUBLIC ja_tmp", "ja_tmp: " + tmp_path + "\n DEFB 0"])
+
     harness = temp / f"erase_{target}.asm"
     harness.write_text("\n".join(lines + data) + "\n", encoding="ascii")
     binary = harness.with_suffix(".bin")
-    sources = ([ROOT / "asm/overlay/saveload/erase_classic.asm"]
-               if target == "classic" else [
-                   ROOT / "asm/overlay/journal/stj_codec.asm",
-                   ROOT / "asm/overlay/journal/stj_saveload.asm",
-               ])
+    sources = [
+        ROOT / "asm/overlay/journal/stj_codec.asm",
+        ROOT / "asm/overlay/journal/stj_saveload.asm",
+    ]
     defines = ({"classic": [],
                 "next": ["NETCHESSZX_NEXT", "NETCHESSZX_NEXT_BANKING"],
                 "spectranext": ["NETCHESSZX_SPECTRANEXT"]}[target])

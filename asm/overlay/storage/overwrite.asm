@@ -141,7 +141,7 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ld hl, OW_OLD
     ld de, OW_BACK
     call ow_rename
-    jp nz, ow_publish_failed
+    jr nz, ow_publish_failed
     ld hl, OW_SWAP
     ld de, OW_OLD
     call ow_rename
@@ -149,10 +149,10 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ld hl, OW_BACK
     ld de, OW_OLD
     call ow_rename               ; failed rollback leaves the validated intent
-    jp nz, ow_error
+    jr nz, ow_error
 ow_publish_failed:
     call _overwrite_repair_ovl
-    jp ow_error
+    jr ow_error
 ow_committed:
     ld hl, OW_BACK
     call ow_unlink
@@ -189,6 +189,9 @@ ow_fail:
 ow_paths:
     ld hl, (RECOVERY_CTX)
     ld de, OW_OLD
+IFDEF NETCHESSZX_SPECTRANEXT
+    jr ow_path
+ELSE
     call ow_path
     ret nz
     ld hl, ow_back_name
@@ -202,6 +205,7 @@ ow_id_path:
     ld de, OW_ID
 ow_fixed:
     call ow_prefix
+ENDIF
 ow_copy:
     ld a, (hl)
     ld (de), a
@@ -215,6 +219,13 @@ ow_path:
     inc hl
     ld c, (hl)
     dec hl
+    cp 'C'
+    jr nz, ow_network
+    ld a, c
+    cp 'A'
+    jr z, ow_slot_ok
+    jr ow_slot_one
+ow_network:
     cp '0'
     jr z, ow_slot_one
     cp '1'
@@ -291,6 +302,7 @@ ow_marker:
     pop hl
     ld (hl), 'J'
     ret
+IFNDEF NETCHESSZX_SPECTRANEXT
 ow_remove:
     push hl
     call ow_probe
@@ -308,6 +320,7 @@ ow_unlink:
 ow_removed:
     xor a
     ret
+ENDIF
 ow_rename:
     ld (_esx_buf), de
     call _esx_frename
@@ -315,11 +328,8 @@ ow_rename:
     ld a, l
     dec a
     ret
+IFNDEF NETCHESSZX_SPECTRANEXT
 ow_repair:
-IFDEF NETCHESSZX_SPECTRANEXT
-    xor a
-    ret
-ELSE
     ld hl, OW_BACK
     call ow_probe
     cp 1
@@ -333,7 +343,7 @@ ELSE
     or a
     ret nz
     ld hl, OW_BACK
-    jp ow_unlink
+    jr ow_unlink
 ow_restore:
     ld hl, OW_BACK
     ld de, OW_OLD
@@ -404,7 +414,7 @@ ow_intent_magic_len:
 ow_intent_magic:
     ld a, (de)
     cp (hl)
-    jp nz, ow_intent_foreign
+    jr nz, ow_intent_foreign
     inc hl
     inc de
 ow_intent_magic_next:
@@ -534,6 +544,7 @@ ELSE
 ENDIF
 ow_ext: defm ".STJ"
     defb 0
+IFNDEF NETCHESSZX_SPECTRANEXT
 ow_swap:
     defm "SHATSWAP.TMP"
     defb 0
@@ -541,6 +552,7 @@ ow_back_name: defm "SHATSWAP.BAK"
     defb 0
 ow_id_name: defm "SHATSWAP.ID"
     defb 0
+ENDIF
 ow_stamp: defb 0
 IFDEF NETCHESSZX_NEXT_BANKING
 ow_io: defs 160

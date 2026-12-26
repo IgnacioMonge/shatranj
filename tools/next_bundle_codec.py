@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MAGIC = b"NXZ0"
@@ -54,9 +56,10 @@ class _ZX0Reader:
 
 
 def decompress_classic_zx0(
-    data: bytes, start: int = 0, limit: int | None = None
+    data: bytes, start: int = 0, limit: int | None = None, *, max_output: int | None = None,
+    prefix: bytes = b"", short_end: int | None = None,
 ) -> tuple[bytes, int]:
-    """Decode one classic ZX0 v1 stream and return (output, end offset)."""
+    """Decode Classic v1 or a prefixed TramaZX Compact short frame."""
 
     if limit is None:
         limit = len(data)
@@ -64,16 +67,26 @@ def decompress_classic_zx0(
         raise CodecError("invalid ZX0 source range")
 
     reader = _ZX0Reader(data, start, limit)
-    output = bytearray()
+    output = bytearray(prefix)
+    if max_output is not None:
+        max_output += len(prefix)
     last_offset = 1
 
+    def read_length(extra: int = 0) -> int:
+        length = reader.read_elias() + extra
+        if short_end is not None and length - extra > 255:
+            raise CodecError("Elias value exceeds short reader")
+        if max_output is not None and length > max_output - len(output):
+            raise CodecError("ZX0 stream exceeds output limit")
+        return length
+
     while True:
-        length = reader.read_elias()
+        length = read_length()
         for _ in range(length):
             output.append(reader.read_byte())
 
         if reader.read_bit() == 0:
-            length = reader.read_elias()
+            length = read_length()
             if last_offset > len(output):
                 raise CodecError("ZX0 last offset precedes output")
             for _ in range(length):
@@ -83,13 +96,15 @@ def decompress_classic_zx0(
 
         while True:
             last_offset = reader.read_elias()
-            if last_offset == 256:
-                return bytes(output), reader.pos
+            if last_offset == (256 if short_end is None else short_end):
+                return bytes(output[len(prefix):]) if prefix else bytes(output), reader.pos
+            if short_end is not None and last_offset > short_end:
+                raise CodecError("distance exceeds short reader")
             last_offset = last_offset * 128 - (reader.read_byte() >> 1)
             if last_offset <= 0 or last_offset > len(output):
                 raise CodecError("ZX0 new offset precedes output")
             reader.backtrack = True
-            length = reader.read_elias() + 1
+            length = read_length(1)
             for _ in range(length):
                 output.append(output[-last_offset])
             if reader.read_bit() == 0:
@@ -197,15 +212,16 @@ def pack_pages(
     if resolved is None:
         raise CodecError(f"ZX0 compressor not found: {executable}")
     work_dir.mkdir(parents=True, exist_ok=True)
-    streams = [
-        _compress_page(
-            raw[index * PAGE_SIZE : (index + 1) * PAGE_SIZE],
-            resolved,
-            work_dir,
-            index,
-        )
-        for index in range(page_count)
-    ]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        streams = list(pool.map(
+            lambda index: _compress_page(
+                raw[index * PAGE_SIZE : (index + 1) * PAGE_SIZE],
+                resolved,
+                work_dir,
+                index,
+            ),
+            range(page_count),
+        ))
 
     sizes = [len(stream) for stream in streams]
     bank_for_page = _plan_banks(sizes, header_size)

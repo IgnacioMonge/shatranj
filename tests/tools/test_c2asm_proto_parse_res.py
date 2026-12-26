@@ -33,10 +33,10 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
 from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCES = (
     (
@@ -98,14 +98,19 @@ def kernels() -> str:
     def cut(start: str, end: str) -> str:
         return text[text.index(start) : text.index(end)]
 
+    streq = (ROOT / "asm/spectrum/text.asm").read_text(encoding="ascii")
+    streq = streq[
+        streq.index("_netchess_text_is:") : streq.index("; char *spectrum_append_text")
+    ]
     parts = (
-        cut("netchesszx_load_stack_args2:", "; DIRECT assembles"),
+        cut("netchesszx_load_stack_args2:", "_netchesszx_asm_proto_copy_token:"),
         cut("_netchesszx_asm_proto_copy_token:", "; __z88dk_fastcall: HL=move"),
         cut(
             "_netchesszx_asm_move_syntax_ok:",
-            "\nIFDEF NETCHESSZX_SPECTRANEXT\n_netchesszx_asm_put_timer_digit",
+            "netchesszx_put_timer_digit_de_b:",
         ),
-        cut("_netchess_text_is:", "_netchesszx_asm_net_copy:"),
+        cut("_netchess_after_prefix:", "_netchesszx_asm_net_copy:"),
+        streq,
     )
     body = "\n".join(parts)
     for old, new in RENAMES.items():

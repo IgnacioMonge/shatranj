@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the FILE browser directory entry filters of fileui_ovl.c on a Z80:
 fileui_entry_stj (FILEUI) and fileui_entry_review (REVIEW_FILES,
--DFILEUI_REVIEW), as the hand-written Z80 of Classic and Next and as their C
-(FILEUI_ENTRY_ASM=0), each sliced from the production overlay compile.
+-DFILEUI_REVIEW), as their hand-written Z80 and as their C
+(FILEUI_ENTRY_ASM=0), each sliced from the production overlay compile of
+each target. SpectraNext's review filter also rejects names XFS cannot open.
 
 Cases cover directory entries, names cut short by a NUL at every position,
 every extension byte, every size byte, every slot prefix that passes or
@@ -21,9 +22,9 @@ import struct
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import Vector, compile_module
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import RESULT_START, helpers, result_next
+from c2asm_vectors import SPXN_TARGETS, Vector, compile_module
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/fileui_ovl.c"
 ENT = 32  # directory entry buffer; a tail of TAIL bytes follows it
@@ -35,18 +36,9 @@ BATCH = 200
 SEED = 0xF11E
 STACK_TOP = 0xFEFA  # first byte of the return address of the call
 
-HARNESS = """
+HARNESS = f"""
 SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 next_case:
     ld hl,(case_ptr)
     ld de,c_rec
@@ -131,18 +123,7 @@ scanned:
     ld hl,saved_sp
     ld bc,6
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,next_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{result_next("next_case")}
 ; The library strlen the C links (string/z80/asm_strlen.asm).
 _strlen_fastcall:
     xor a
@@ -153,6 +134,7 @@ _strlen_fastcall:
     sbc hl,bc
     ret
 
+_setup_restart_requested:
 _netchesszx_review_flags: defb 0
 ent_buf: defs ENT
 tail_buf: defs TAIL
@@ -195,6 +177,8 @@ MUTANTS = {
         (r"(ld\s+c,)4", r"\g<1>3"),
         (r"or\s+\(hl\)(\n\s+jr\s+z,fes_fail)", r"nop\1"),
         (r"(or\s+\(hl\)\n\s+jr\s+)z", r"\g<1>c"),
+        (r"(cp\s+)0x41", r"\g<1>0x42"),
+        (r"(ld\s+h,)0x30", r"\g<1>0x31"),
         (r"(ld\s+de,)0xcfd0", r"\g<1>0xcfd1"),
         (r"(jr\s+)nz(,fes_ten)", r"\g<1>z\2"),
         (r"(cp\s+)10", r"\g<1>11"),
@@ -209,7 +193,7 @@ MUTANTS = {
         (r"(bit\s+4,\(hl\)\n\s+jr\s+)nz", r"\g<1>z"),
         (r"(ld\s+a,)0xfb", r"\g<1>0xfa"),
         (r"(dec\s+a\n\s+cp\s+)8", r"\g<1>9"),
-        (r"(cp\s+)0x2e", r"\g<1>0x2f"),
+        (r"(cp\s+)0x2e(\n\s+jr\s+nz,fev_fail)", r"\g<1>0x2f\2"),
         (r"(ld\s+de,)9", r"\g<1>10"),
         (r"or\s+\(hl\)(\n\s+pop\s+hl)", r"nop\1"),
         (r"(pop\s+hl\n\s+jr\s+)z", r"\g<1>c"),
@@ -227,6 +211,9 @@ MUTANTS = {
         (r"or\s+l(\n\s+ld\s+hl,0xb5f8)", r"nop\1"),
         (r"(add\s+hl,bc\n\s+)or(\s+h)", r"\g<1>and\2"),
         (r"(add\s+hl,bc\n\s+or\s+h\n\s+)or\s+l", r"\g<1>nop"),
+        (r"(cp\s+)26", r"\g<1>25"),
+        (r"(sub\s+)0x41", r"\g<1>0x40"),
+        (r"(ld\s+a,)0x30", r"\g<1>0x31"),
         (r"(ld\s+de,)0xcfcf", r"\g<1>0xcfce"),
         (r"(ld\s+a,h\n\s+or\s+a\n\s+jr\s+)nz", r"\g<1>z"),
         (r"(inc\s+a\n\s+cp\s+)10", r"\g<1>9"),
@@ -238,6 +225,19 @@ MUTANTS = {
         (r"(ld\s+l,)0", r"\g<1>1"),
     ),
 }
+XFS_MUTANTS = (
+    (r"(cp\s+)0x20", r"\g<1>0x21"),
+    (r"(cp\s+)0x20", r"\g<1>0x1f"),
+    (r"(cp\s+)0x7f", r"\g<1>0x7e"),
+    (r"(cp\s+)0x2f", r"\g<1>0x2d"),
+    (r"(cp\s+)0x5c", r"\g<1>0x5d"),
+    (r"(cp\s+)0x3a", r"\g<1>0x3b"),
+    (r"(jr\s+)nz(,fev_name_next)", r"\g<1>z\2"),
+    (r"(cp\s+e\n\s+jr\s+)z", r"\g<1>nz"),
+    (r"ld\s+e,a", r"ld e,b"),
+    (r"(djnz\s+fev_name\n\s+cp\s+)0x2e", r"\g<1>0x2d"),
+    (r"(jr\s+z,fev_fail\n\s+ld\s+a,)d", r"\g<1>e"),
+)
 
 
 def pack(
@@ -271,6 +271,9 @@ def model_stj(case: bytes) -> tuple[int, bytes, set[str]]:
         return 0, bytes(out), {"size_zero"}
     seen = {f"size{max(i for i in range(4) if p[17 + i])}"}
     first, second = out[2], out[3]
+    if case[ENT + OUT] & 4:
+        slot = b"123456789A".find(second) + 1 if first == ord("C") else 0
+        return slot, bytes(out), seen | {"cpu_slot" if slot else "cpu_other"}
     if first == 0x30 and 0x31 <= second <= 0x39:
         return second - 0x30, bytes(out), seen | {"slot_units"}
     if first == 0x31 and second == 0x30:
@@ -278,7 +281,7 @@ def model_stj(case: bytes) -> tuple[int, bytes, set[str]]:
     return 0, bytes(out), seen | {"slot_other"}
 
 
-def model_review(case: bytes) -> tuple[int, bytes, set[str]]:
+def model_review(case: bytes, xfs: bool = False) -> tuple[int, bytes, set[str]]:
     """The C fileui_entry_review, recording the branch it takes."""
     mem, out = memory(case), bytearray(case[ENT : ENT + OUT])
     flags = case[ENT + OUT]
@@ -304,13 +307,21 @@ def model_review(case: bytes) -> tuple[int, bytes, set[str]]:
         return 0, bytes(out), seen | {"other_ext"}
     elif n != 8:
         return 0, bytes(out), seen | {"stj_short"}
-    elif mem[1:3] not in SLOT_OK:
+    elif mem[1:3] not in SLOT_OK and not (mem[1] == 67 and mem[2] in b"123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
         return 0, bytes(out), seen | {"stj_bad_slot"}
     elif flags & 1:
         return 0, bytes(out), seen | {"stj_hidden"}
     else:
         kind = 0
         seen.add("stj_ten" if mem[1:3] == b"10" else "stj_units")
+    if xfs:
+        name = mem[1 : 1 + n]
+        if any(c < 0x20 or c in b"\x7f/\\:" for c in name):
+            return 0, bytes(out), seen | {"xfs_char"}
+        if b".." in name:
+            return 0, bytes(out), seen | {"xfs_dots"}
+        if name.endswith(b"."):
+            return 0, bytes(out), seen | {"xfs_final_dot"}
     out[2 : 2 + n] = mem[1 : 1 + n]
     out[2 + n] = 0
     out[10] = kind
@@ -325,6 +336,7 @@ BRANCHES = {
         *(f"ext{i}" for i in range(5)),
         "size_zero",
         *(f"size{i}" for i in range(4)),
+        "cpu_slot", "cpu_other",
         "slot_units",
         "slot_ten",
         "slot_other",
@@ -407,9 +419,11 @@ def stj_directed(rng: random.Random) -> list[bytes]:
             case = bytearray(stj_case(rng, size=bytes(size)))
             case[17] = 0  # p[16], read by a size window shifted down
             cases.append(bytes(case))
-    for slot in SLOT_OK + SLOT_BAD:
-        for _ in range(2):
-            cases.append(stj_case(rng, slot=slot))
+    for slot in SLOT_OK + SLOT_BAD + (b"C1", b"C9", b"CA", b"CB", b"C0", b"C:"):
+        for mode in (0, 4):
+            case = bytearray(stj_case(rng, slot=slot))
+            case[ENT + OUT] = mode
+            cases.append(bytes(case))
     return cases
 
 
@@ -496,6 +510,14 @@ def review_directed(rng: random.Random) -> list[bytes]:
                 )
     for name in (b"A.B.PGN", b"..PGN", b"A..PGN", b"12345678.pgn", b"\x90!'~1.PGN"):
         cases.append(review_case(rng, name, flags=0))
+    # Characters a path cannot hold, with their neighbours, and dots.
+    for char in b"\x01\x1f\x20\x21\x7e\x7f\x80-/0;:9[\\]":
+        for name in (b"%c", b"%cAB", b"A%cB", b"AB%c"):
+            cases.append(review_case(rng, name % char + b".PGN", flags=0))
+    for name in (b"A..B.PGN", b"A.B.C.PGN", b"AB..PGN", b".A.PGN", b"01:.....STJ"):
+        cases.append(review_case(rng, name, flags=0))
+    for stamp in (b"AAAAA:", b"AAAAA.", b"A..AAA", b"/AAAAA"):
+        cases.append(review_case(rng, b"01" + stamp + b".STJ", flags=0))
     # No dot before the extension.
     for name in (b"GAMEXPGN", b"ABPGN.", b"A/PGN", save_name(rng) + b"XSTJ"):
         cases.append(review_case(rng, name, flags=0))
@@ -521,7 +543,7 @@ def review_directed(rng: random.Random) -> list[bytes]:
     # STJ: base lengths, slots and flags.
     for length in (1, 2, 7):
         cases.append(review_case(rng, save_name(rng)[:length] + b".STJ", flags=0))
-    for slot in SLOT_OK + SLOT_BAD:
+    for slot in SLOT_OK + SLOT_BAD + (b"C0", b"C1", b"C9", b"C:", b"CA", b"CZ", b"C["):
         for flags in (0, 1, 2, 3):
             cases.append(review_case(rng, save_name(rng, slot) + b".STJ", flags=flags))
     # strlen 256 and up: no NUL in the entry, the tail ends the name.
@@ -586,13 +608,18 @@ def cases(function: str) -> tuple[list[bytes], int]:
 
 
 def function_text(function: str, defines: tuple[str, ...], tmp: Path, tag: str) -> str:
-    """The function as the production overlay compile emits it."""
+    """The function as the production overlay compile emits it, with the
+    lines its assembly-time conditions drop on this target removed."""
     module = compile_module(SOURCE, tmp / f"fileui_{tag}.asm", defines)
     label = f"_{function}:\n"
     assert module.count(label) == 1, f"SDCC did not emit {function}"
     body = module.split(label, 1)[1]
     for end in ("\n;\t---------------------------------", "\n\tSECTION IGNORE"):
         body = body.split(end, 1)[0]
+    xfs = "-DNETCHESSZX_SPECTRANEXT" in defines
+    body = re.sub(
+        r"(?ms)^IF\s+[01]\s*$\n(.*?)^ENDIF\s*$\n", r"\1" if xfs else "", body
+    )
     return "\n".join(
         line
         for line in (label + body).splitlines()
@@ -653,9 +680,9 @@ def compare(asm: list[bytes], c: list[bytes], where: str) -> None:
         )
 
 
-def check_model(function: str, case: bytes, record: bytes) -> set[str]:
+def check_model(function: str, case: bytes, record: bytes, xfs: bool) -> set[str]:
     """The C record against the Python model of the C."""
-    result, out, seen = MODELS[function](case)
+    result, out, seen = MODELS[function](case, *((True,) if xfs else ()))
     assert record[0] == result, (function, case.hex(), record.hex(), result)
     assert record[5 : 5 + OUT] == out, (function, case.hex(), record.hex(), out.hex())
     assert record[5 + OUT : 5 + OUT + ENT] == case[:ENT], (function, case.hex())
@@ -669,6 +696,7 @@ BUDGET = "-Cs--max-allocs-per-node50000"
 OVERLAY_TARGETS = (
     ("Classic", (BUDGET, "-DNETCHESSZX_HIGH_SCRATCH")),
     ("Next", (BUDGET, "-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING")),
+    *((label, (BUDGET, *defines)) for label, _, defines in SPXN_TARGETS),
 )
 
 
@@ -682,6 +710,10 @@ def main() -> None:
             ):
                 flags = (*target_defines, *mode)
                 tag = f"{target}_{overlay}"
+                xfs = target == "SpectraNext" and function == "fileui_entry_review"
+                branches = BRANCHES[function] | (
+                    {"xfs_char", "xfs_dots", "xfs_final_dot"} if xfs else set()
+                )
                 asm = function_text(function, flags, tmp, f"asm_{tag}")
                 c = function_text(
                     function, (*flags, "-DFILEUI_ENTRY_ASM=0"), tmp, f"c_{tag}"
@@ -700,18 +732,15 @@ def main() -> None:
                 records = [record for chunk in want for record in chunk]
                 seen: set[str] = set()
                 for case, record in zip(script, records):
-                    seen |= check_model(function, case, record)
+                    seen |= check_model(function, case, record, xfs)
                     entry, out = struct.unpack("<HH", record[1:5])
                     assert entry == c_vector.address("ent_buf"), (tag, hex(entry))
                     assert out == c_vector.address("out_buf") + 2, (tag, hex(out))
-                assert seen == BRANCHES[function], (
-                    tag,
-                    BRANCHES[function] - seen,
-                    seen - BRANCHES[function],
-                )
+                assert seen == branches, (tag, branches - seen, seen - branches)
                 probe_batches = (probe + BATCH - 1) // BATCH
                 caught = 0
-                for n, (pattern, repl) in enumerate(MUTANTS[function]):
+                mutants = MUTANTS[function] + (XFS_MUTANTS if xfs else ())
+                for n, (pattern, repl) in enumerate(mutants):
                     assert len(re.findall(pattern, asm)) == 1, (
                         tag,
                         "mutant pattern",
@@ -734,7 +763,7 @@ def main() -> None:
                 asm_low = min(low(record) for chunk in got for record in chunk)
                 print(
                     f"[OK] {target} {overlay} {function}: ASM = C on {len(script)} cases, "
-                    f"{len(BRANCHES[function])} branches, stack no deeper (ASM "
+                    f"{len(branches)} branches, stack no deeper (ASM "
                     f"{STACK_TOP - asm_low} B, C {STACK_TOP - c_low} B), {caught} "
                     f"mutants caught; ASM {asm_size} B, C {c_size} B"
                 )

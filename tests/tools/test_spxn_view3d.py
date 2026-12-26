@@ -33,7 +33,7 @@ FRAME = 69888
 KERNEL_A, KERNEL_B, HOME_A, HOME_B = 0xC5, 0xC6, 0x01, 0x02
 RESULT = 0xF000
 FIELDS = ("sp", "iy", "i", "iff", "cart_in", "cur_a", "cur_b", "dirty",
-          "frames", "im1_during", "im1_after", "pageins")
+          "frames", "im1_during", "im1_after", "pageins", "ix_changed")
 
 DRIVER = r"""
 INCLUDE "asm/ula3d/board3d_ula_contract.inc"
@@ -74,9 +74,11 @@ step:
     ld a, (im1_hits)
     ld (im1_0), a
     ld iy, 0x5c3a
+    ld ix, 0x1234
     ei
     call next3d_present
     ld (sp_after), sp
+    ld (ix_after), ix
     ld (iy_after), iy
     ld a, i
     ld (i_after), a
@@ -127,6 +129,15 @@ step_iff:
     ld (ix+13), a
     ld a, (pageins)
     ld (ix+14), a
+    ex de, hl                       ; keep the step pointer
+    ld hl, (ix_after)
+    ld bc, 0x1234
+    or a
+    sbc hl, bc
+    ld a, h
+    or l
+    ld (ix+15), a
+    ex de, hl
     ld de, 16
     add ix, de
     pop bc
@@ -309,6 +320,7 @@ frames0: defw 0
 frames_delta: defw 0
 sp_after: defw 0
 iy_after: defw 0
+ix_after: defw 0
 i_after: defb 0
 iff_after: defb 0
 next3d_mode: defb 0
@@ -389,12 +401,13 @@ class SpectranextView3DTests(unittest.TestCase):
             results.append(dict(zip(FIELDS, (
                 raw[0] | raw[1] << 8, raw[2] | raw[3] << 8, raw[4], raw[5], raw[6],
                 raw[7], raw[8], raw[9], raw[10] | raw[11] << 8, raw[12], raw[13],
-                raw[14]))))
+                raw[14], raw[15]))))
         return ram, results, symbols
 
     def assert_restored(self, ram, result, pageins):
         self.assertEqual(result["sp"], 0xFF00 - 6, "stack unbalanced")
         self.assertEqual(result["iy"], 0x5C3A)
+        self.assertEqual(result["ix_changed"], 0, "IX not restored")
         self.assertEqual(result["i"], 0x3F)
         self.assertEqual(result["iff"], 1)
         self.assertEqual(result["cart_in"], 0)

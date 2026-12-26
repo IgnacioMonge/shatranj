@@ -20,7 +20,6 @@ C3D_CLASSIC_ORG    EQU 0x2000       ; divMMC bank with CONMEM
 C3D_CLASSIC_BANK   EQU 15           ; build constant until probe 1 on hardware
 C3D_CLASSIC_MAP    EQU 0x80 | C3D_CLASSIC_BANK
 C3D_DIVMMC_PORT    EQU 0xe3
-C3D_CLASSIC_DAT_OFFSET EQU 8192   ; image offset in the Classic SHATRANJ.DAT
 ; Spectranext: the image is the last two pages of SHATRANJ.OVL, mapped as
 ; Page A (0x1000) and Page B (0x2000) for a call. The cartridge flash replaces
 ; the ROM ISR at 0x0038, so the call runs in IM 2: the image starts with a

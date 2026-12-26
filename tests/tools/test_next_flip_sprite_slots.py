@@ -58,9 +58,9 @@ def main():
     assert "spectrum_gui_redraw_board_flip_squares();" in next_body
 
     app = APP_SOURCE.read_text(encoding="utf-8")
-    takeback = app.split("static BOARD_APPLY_RESULT apply_takeback_snapshot(void)", 1)[
-        1
-    ]
+    takeback = app.split(
+        "static BOARD_APPLY_RESULT apply_takeback_snapshot(void)\n{", 1
+    )[1]
     takeback = takeback.split("\n}", 1)[0]
     assert "spectrum_gui_redraw_board_squares();" in takeback
     print("Next FLIP/TAKEBACK sprite-slot model and redraw routing ok")

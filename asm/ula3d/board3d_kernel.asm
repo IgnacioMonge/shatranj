@@ -153,13 +153,11 @@ cp_next:
     cp c
     jr z, cp_rects
     push bc
-    push de
     call c3d_coord_labels           ; the new coordinate's labels
     ld a, (c3d_cache_coord)
     ld c, a
     ld a, (c3d_shown_coord)
     call c3d_coord_labels           ; the old one's
-    pop de
     pop bc
     ld a, (c3d_cache_coord)
     ld (c3d_shown_coord), a
@@ -202,13 +200,9 @@ cp_band:
     ld a, (c3d_ry1)
     cp C3D_VIEW_Y0 + C3D_VIEW_ROWS * 8
     jr c, cp_band
-    ld a, 1
-    ld (c3d_attr_force), a
+    jr cp_write_attrs
 
 cp_attrs:
-    ld a, (c3d_attr_force)
-    or a
-    jr nz, cp_write_attrs
     ld a, (C3D_RES_THEME)
     ld hl, c3d_shown_theme
     cp (hl)
@@ -217,7 +211,6 @@ cp_write_attrs:
     call c3d_write_attrs
 cp_done:
     xor a
-    ld (c3d_attr_force), a
     exx
     pop de
     pop bc
@@ -850,17 +843,15 @@ csp_some:
     inc h
 csp_ptr_ready:
     push hl
+    ld h, c3d_lmask / 256
     ld a, b
     and 7
-    ld hl, c3d_lmask
-    add a, l
+    add a, c3d_lmask & 0xff
     ld l, a
     ld b, (hl)                      ; B = left mask
     ld a, c
     and 7
-    add a, c3d_rmask - c3d_lmask
-    ld hl, c3d_lmask
-    add a, l
+    add a, c3d_rmask & 0xff
     ld l, a
     ld a, c
     ld c, (hl)                      ; C = right mask
@@ -1195,7 +1186,6 @@ c3d_lshift_three:
     ld b, a
     ld a, c
     ld c, h
-    ld h, a
     or a
     jp z, cbl_two
     jp cbl_third
@@ -1246,8 +1236,8 @@ cdm_row:
     add hl, de
     ld a, (c3d_ry1)
     cp (hl)
-    jr c, cdm_skip_row              ; ry1 <= first line of the row
-    jr z, cdm_skip_row
+    ret c                           ; remaining rows start below the rect
+    ret z
     inc hl
     ld a, (c3d_ry0)
     cp (hl)
@@ -1561,6 +1551,7 @@ cdl_loop:
     ld a, (c3d_ry1)
     sub (hl)
     jr c, cdl_skip                  ; the rect ends above the box
+    jr z, cdl_skip
     ld a, (c3d_ry0)
     sub (hl)
     jr c, cdl_rows
@@ -1583,8 +1574,6 @@ cdl_rows:
 cdl_left:
     ld a, (c3d_ry1)
     sub b
-    jp c, cdl_next
-    jp z, cdl_next
     cp C3D_LABEL_ROWS
     jr c, cdl_bottom
     ld a, C3D_LABEL_ROWS
@@ -1600,8 +1589,6 @@ cdl_top:
     ld (c3d_y), a                   ; first visible screen line
     ld a, e
     sub d
-    jp c, cdl_next
-    jp z, cdl_next
     ld b, a                         ; rows to draw
     push bc
     ld a, d
@@ -1721,7 +1708,6 @@ c3d_data_end:
 ; State. Everything below is zero in the image.
 c3d_req: DEFS 1
 c3d_flip_now: DEFS 1
-c3d_attr_force: DEFS 1
 c3d_rx0: DEFS 1                     ; rects are copied here as 4 bytes
 c3d_rx1: DEFS 1
 c3d_ry0: DEFS 1
@@ -1753,7 +1739,8 @@ c3d_planes_ready: DEFS 1
 c3d_planes: DEFS C3D_COLOUR_BYTES
 c3d_state_end:
 ; The image is padded with zeros to C3D_SIZE by tools/gen_ula_3d_kernel.py,
-; which also checks that c3d_state_end stays below c3d_shown_piece.
+; which checks that c3d_state_end stays below 0x3DF0 on Classic (and writes
+; C3D_CLASSIC_BANK at 0x3DF9 for esxDOS 0.8.9 NMI) or c3d_shown_piece elsewhere.
 ASSERT (c3d_shown_piece & 0xff) = 0
 ASSERT (c3d_shown_flag & 0xff) = 0x40
 ASSERT (c3d_cache_piece & 0xff) = 0

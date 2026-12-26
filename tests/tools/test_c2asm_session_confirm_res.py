@@ -27,24 +27,43 @@ from __future__ import annotations
 
 import re
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 
+from c2asm_calls import (
+    APP_DEFINES,
+    COMPARE_LOGS,
+    COVER_SIZE,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_ASM_RUN,
+    PAIR_START,
+    PAIR_VERDICT,
+    QUEUE_POP,
+    SCRAMBLE,
+    SOURCE,
+    STACK_WORD,
+    STUB_DEPTH_TABLE,
+    STUB_QUEUE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    deepest,
+    helpers,
+    instrument,
+    log_vars,
+    mutate_flip,
+    names_for,
+    offsets,
+    run_cases,
+    run_mutants,
+    step_case,
+)
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import required_tool, sdcc_ix_helpers
 
-SOURCE = "src/spectrum/app/app.c"
 ENTRIES = ("session_accept_confirm", "session_reject_confirm")
 REFERENCES = ("session_accept_reference", "session_reject_reference")
-# Production app.c defines outside c2asm_vectors.RESIDENT_FLAGS; the session
-# loop stays C here so this vector depends only on its own ASM.
-APP_DEFINES = (
-    "-DNETCHESSZX_PORT=5000",
-    "-DNETCHESSZX_MQTT_HOST_TOKEN=broker.hivemq.com",
-    "-DNETCHESSZX_MQTT_PORT=1883",
-    "-DNETCHESSZX_MQTT_CODE_TOKEN=NC0000",
-)
 
 # Variables, in harness order: (label, size). Classic alone writes
 # disconnect_message (SESSION_APP_BOARD_LOST); the harness keeps it everywhere.
@@ -55,11 +74,7 @@ VARIABLES = (
     ("_disconnect_message", 2),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES:
-    OFFSET[_name] = _at
-    _at += _size
+OFFSET = offsets(VARIABLES)
 STATE = OFFSET["_netchesszx_session_state"]
 CONFIRM = OFFSET["_confirm_action"]
 SNAPSHOT = OFFSET["_takeback_snapshot_ply"]
@@ -70,7 +85,6 @@ IMAGE_SIZE = VARS_SIZE + QUEUE_SIZE + MUT_SIZE
 CASE_SIZE = IMAGE_SIZE + 1
 BATCH_SIZE = 240
 LOG_SIZE = 1024
-COVER_SIZE = 1024
 DEPTH_SIZE = 128
 
 # Stubs: (label, arguments, result). Arguments: "" none, "L", "HL", "STR"
@@ -149,15 +163,7 @@ VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 
 def harness(cover: bool) -> str:
     return f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
+{PAIR_START}
     ld hl,(case_ptr)
     ld de,{IMAGE_SIZE}
     add hl,de
@@ -187,60 +193,11 @@ reference_go:
     jr z,native_go
     ld hl,_{ENTRIES[1]}
 native_go:
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_ASM_RUN}
+{COMPARE_LOGS}
+{step_case(CASE_SIZE)}
     jp nz,next_case
-    jr finish
-case_abi:
-    ld a,2
-    ld (mismatch),a
-    jr finish
-case_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT}
 ; HL = entry. Seed the image, call with scrambled registers, log the result.
 run_case:
     ld (entry_call+1),hl
@@ -265,27 +222,7 @@ entry_call:
     ld (end_sp),sp
     ld (end_ix),ix
     ld (end_iy),iy
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld a,(result)
     call log_a
     ld hl,vars
@@ -297,45 +234,8 @@ run_log:
     sbc hl,de
     ld a,l
     jp log_a
-
-; A = stub index: log it and keep, per implementation, entry and stub, the
-; deepest stack below the caller (callee return address included).
-stub_enter:
-    call log_a
-    push bc
-    push de
-    push hl
-    ld e,a
-    ld a,(impl_entry)
-    add a,e
-    ld e,a
-    ld d,0
-    ld hl,(run_sp)
-    ld bc,(sp_probe)
-    or a
-    sbc hl,bc
-    dec hl
-    dec hl
-    ld a,l
-    ld hl,depth
-    add hl,de
-    cp (hl)
-    jr c,stub_enter_kept
-    ld (hl),a
-stub_enter_kept:
-    pop hl
-    pop de
-    pop bc
-    ret
-
-stack_word:
-    ld hl,4
-    add hl,sp
-    ld a,(hl)
-    inc hl
-    ld h,(hl)
-    ld l,a
-    ret
+{STUB_DEPTH_TABLE}
+{STACK_WORD}
 
 ; The stub owns its stack argument: overwrite it.
 clobber_arg:
@@ -345,108 +245,13 @@ clobber_arg:
     inc hl
     ld (hl),0x5a
     ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; Flip bit 0 of the scripted variable after this call, if any.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {VARS_SIZE}
-    jr nc,mutate_done
-    ld e,a
-    ld d,0
-    ld hl,vars
-    add hl,de
-    ld a,(hl)
-    xor 1
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{LOG_BYTES}
+{LOG_STR}
+{log_vars(VARS_SIZE)}
+{mutate_flip(VARS_SIZE)}
+{QUEUE_POP}
+{STUB_QUEUE}
+{SCRAMBLE}
 _NETCHESS_PROTO_NACK_RESET:
     DEFM "NACK RESET"
     DEFB 0
@@ -498,58 +303,6 @@ log_ref: DEFS {LOG_SIZE}
 log_asm: DEFS {LOG_SIZE}
 script: DEFS {CASE_SIZE * BATCH_SIZE}
 """
-
-
-def helpers() -> str:
-    return "\n".join(
-        path.read_text(encoding="ascii")
-        for path in sdcc_ix_helpers(required_tool("z80asm"))
-    )
-
-
-CONDITIONAL = re.compile(
-    r"^\s*(jr|jp|call|ret)\s+(z|nz|c|nc|po|pe|p|m)\b", re.IGNORECASE
-)
-LABEL = re.compile(r"^(\w+):\s*$")
-
-
-def instrument(body: str, first: int) -> tuple[str, list[int], int]:
-    """A marker after each code label and each conditional branch; every jr
-    becomes jp so the markers fit. A marker stores SP (never zero here) and
-    keeps every register and flag. Returns the text, the markers outside a
-    false IF/ELSE arm and the next free marker."""
-    out, live, active = [], [], [True]
-    index = first
-    lines = body.split("\n")
-
-    def mark() -> None:
-        nonlocal index
-        out.append(f"    ld (cover+{2 * index}),sp")
-        if all(active):
-            live.append(index)
-        index += 1
-
-    for at, line in enumerate(lines):
-        stripped = line.strip()
-        word = stripped.split()[0].upper() if stripped else ""
-        if word == "IF":
-            active.append(stripped.split(None, 1)[1].strip() not in ("0", "0x00"))
-        elif word == "ELSE":
-            active[-1] = not active[-1]
-        elif word == "ENDIF":
-            active.pop()
-        line = re.sub(r"^(\s*)jr(\s)", r"\1jp\2", line, flags=re.IGNORECASE)
-        out.append(line)
-        if LABEL.match(stripped):
-            following = next(
-                (x.strip().split()[0].upper() for x in lines[at + 1 :] if x.strip()), ""
-            )
-            if following not in ("DEFM", "DEFB", "DEFS", "DEFW", "SECTION"):
-                mark()
-        elif CONDITIONAL.match(stripped):
-            mark()
-    assert 2 * index <= COVER_SIZE
-    return "\n".join(out), live, index
 
 
 # --- Cases -------------------------------------------------------------------
@@ -748,38 +501,6 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     return body
 
 
-def run_cases(label: str, vector: Vector, inputs, depth=None, cover=None) -> None:
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        ram = vector.run(seed, counter=400_000_000)
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            raise AssertionError(
-                (
-                    label,
-                    batch[index][0],
-                    "abi" if ram.byte("mismatch") == 2 else "log",
-                    batch[index][1].hex(),
-                    ram.data("log_ref", ref_len).hex(),
-                    ram.data("log_asm", asm_len).hex(),
-                )
-            )
-        assert index == len(batch), (label, start, index)
-        if depth is not None:
-            for i, value in enumerate(ram.data("depth", DEPTH_SIZE)):
-                depth[i] = max(depth[i], value)
-        if cover is not None:
-            for i, value in enumerate(ram.data("cover", COVER_SIZE)):
-                cover[i] |= value
-
-
 def vector_text(cover: bool, native: str, reference: str) -> str:
     return (
         harness(cover)
@@ -789,10 +510,6 @@ def vector_text(cover: bool, native: str, reference: str) -> str:
         + reference
         + helpers()
     )
-
-
-def names_for(defines: tuple[str, ...]) -> list[str]:
-    return [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
 
 
 def check_depth(label: str, depth: bytearray) -> str:
@@ -813,8 +530,8 @@ def run_target(label, defines, native, reference, cases, base, tmp: Path) -> Non
     names = names_for(defines)
     vector = Vector(tmp, "confirm", vector_text(False, native, reference), names)
     assert len(vector.original) < 0x7000, "vector overlaps the stack"
-    depth = bytearray(DEPTH_SIZE)
-    run_cases(label, vector, cases, depth=depth)
+    rams = run_cases(label, vector, cases, BATCH_SIZE)
+    depth = deepest(rams, "depth", DEPTH_SIZE)
     stack = check_depth(label, depth)
     accept = vector.address(f"_{ENTRIES[1]}") - vector.address(f"_{ENTRIES[0]}")
     reject = vector.address("confirm_native_end") - vector.address(f"_{ENTRIES[1]}")
@@ -827,39 +544,14 @@ def run_target(label, defines, native, reference, cases, base, tmp: Path) -> Non
         vector_text(True, native_cover, reference_cover),
         names,
     )
-    hit = bytearray(COVER_SIZE)
-    run_cases(label + " cover", cover_vector, base, cover=hit)
-    missed_native = [i for i in native_live if not seen(hit, i)]
-    missed_reference = [i for i in reference_live if not seen(hit, i)]
-    assert not missed_native, (
-        label,
-        "ASM markers missed",
-        marker_lines(native_cover, missed_native),
-    )
-    assert not missed_reference, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_reference),
-    )
+    hit = cover_hits(run_cases(label + " cover", cover_vector, base, BATCH_SIZE))
+    check_covered(label, "ASM", hit, native_cover, native_live)
+    check_covered(label, "C", hit, reference_cover, reference_live)
     print(
         f"Confirm C/ASM passed ({label}, {len(cases)} cases; ASM accept {accept} B "
         f"with the shared tails, reject {reject} B; stack C/ASM {stack}; "
         f"{len(native_live)} ASM and {len(reference_live)} C branch markers reached)"
     )
-
-
-def seen(hit: bytearray, index: int) -> bool:
-    return hit[2 * index] != 0 or hit[2 * index + 1] != 0
-
-
-def marker_lines(text: str, missed: list[int]) -> list[str]:
-    lines = text.split("\n")
-    found = []
-    for i, line in enumerate(lines):
-        match = re.search(r"cover\+(\d+)", line)
-        if match and int(match.group(1)) // 2 in missed:
-            found.append(lines[i - 1].strip())
-    return found
 
 
 def run_mutant(job) -> tuple[str, str, bool]:
@@ -873,11 +565,8 @@ def run_mutant(job) -> tuple[str, str, bool]:
     vector = Vector(
         work, "mutant", vector_text(False, mutated, reference), names_for(defines)
     )
-    try:
-        run_cases(label, vector, cases)
-    except AssertionError:
-        return label, description, True
-    return label, description, False
+    outcome = run_cases(label, vector, cases, BATCH_SIZE, strict=False)
+    return label, description, isinstance(outcome, str)
 
 
 def main() -> int:
@@ -887,15 +576,7 @@ def main() -> int:
     # app.c takes minutes per compile: build the four variants together.
     with tempfile.TemporaryDirectory(prefix="c2asm_confirm_") as name:
         root = Path(name)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, root, 4)
         for index, (label, defines) in enumerate(targets):
             work = root / f"run{index}"
             work.mkdir()
@@ -918,12 +599,7 @@ def main() -> int:
         ]
         for t in range(len(targets)):
             (root / f"m{t}").mkdir()
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            outcomes = list(pool.map(run_mutant, mutant_jobs))
-    survivors = [
-        (label, description) for label, description, caught in outcomes if not caught
-    ]
-    assert not survivors, ("mutants survived", survivors)
+        run_mutants(run_mutant, mutant_jobs)
     print(
         f"[OK] session confirm: ASM = C on {len(cases)} cases x {len(targets)} targets, "
         f"stack no deeper, {len(MUTANTS)} mutants caught"

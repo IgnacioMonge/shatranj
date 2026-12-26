@@ -209,7 +209,7 @@ def main() -> int:
     assert "next_map_slot0" not in source, "bundle reads must restore slot 0"
     assert "next_map_slot1" not in source, "cold bank remaps its executing slot"
     assert "next_copy_bundle_ei" not in source, "cold bank uses the EI copy entry"
-    assert stubs.count("call next_ext_call") == 51  # two retired timer slots; S7 log panel
+    assert stubs.count("call next_ext_call") == 49  # eight retired slots keep no stub
     assert not re.search(r"(?m)^\s*[^;\n]*:\s+jp\s+next_ext_", stubs)
     assert "DEFB 0xed, 0x91, next_mmu_slot1, next_extension_page" in loader
     assert "out (c), a\n    jp ngb_success" not in source

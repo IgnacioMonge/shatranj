@@ -114,7 +114,9 @@
         "netchess_direct_host_hello_prefix",
         "netchess_direct_start_prefix",
         "netchess_text_is",
-        "netchesszx_session_role"
+        "netchesszx_session_role",
+        "clear_right_pixel_band_abs",
+        "draw_right_hline"
       ]
     },
     "link": {
@@ -130,6 +132,7 @@
         "text"
       ],
       "allowed_symbols": [
+        "setup_restart_requested",
         "spxn_rom_error",
         "spectrum_fileui_count",
         "spectrum_fileui_used_mask",
@@ -182,6 +185,7 @@
         "pixel_down_hl",
         "render_current_log_line",
         "render_skip_clear",
+        "setup_restart_requested",
         "spectrum_audio_cue",
         "tmp_scan"
       ]
@@ -336,6 +340,7 @@
       "allowed_symbols": [
         "netchess_after_prefix",
         "line_buf",
+        "setup_restart_requested",
         "spectrum_uart_send_crlf",
         "spectrum_uart_send_string",
         "spectrum_gui_time_changed",
@@ -390,7 +395,10 @@
         "setup_time_focus",
         "setup_timezone_text",
         "setup_timezone_value",
-        "spxn_xfs_firmware_probe"
+        "setup_restart_requested",
+        "spxn_xfs_firmware_probe",
+        "edit_len",
+        "edit_pos"
       ]
     },
     "time": {
@@ -403,6 +411,13 @@
         "spectranext_net",
         "spectranext_time",
         "text"
+      ],
+      "allowed_symbols": [
+        "spectrum_gui_time_changed",
+        "spectrum_time_clock_frames",
+        "spectrum_time_day_delta",
+        "spectrum_time_runtime_fat_date",
+        "spectrum_time_state"
       ]
     },
     "journal": {
@@ -441,9 +456,21 @@
         "spectrum_net_runtime_fat_date",
         "spectrum_net_runtime_fat_time",
         "spectrum_net_runtime_fat_day_delta",
+        "spectrum_time_day_delta",
+        "spectrum_time_runtime_fat_date",
+        "spectrum_time_state",
         "side_to_move",
         "castle_rights",
-        "ep_square"
+        "ep_square",
+        "setup_config_record",
+        "spectrum_rcv_cache",
+        "spectrum_net_background_drain",
+        "spxn_rom_error",
+        "spxn_xfs_fseek",
+        "last_ply_seen",
+        "move_line_count",
+        "spectrum_gui_side_panels_visible",
+        "spectrum_render_moves"
       ]
     },
     "saveload": {
@@ -470,7 +497,8 @@
         "spectrum_render_moves",
         "spectrum_journal_warning",
         "spectrum_journal_count",
-        "spectrum_journal_crc"
+        "spectrum_journal_crc",
+        "setup_restart_requested"
       ]
     },
     "setup": {
@@ -495,7 +523,10 @@
         "setup_row_order_step",
         "setup_row_mask_has_bc",
         "setup_row_bit_bc",
-        "setup_row_visible"
+        "setup_row_visible",
+        "setup_restart_requested",
+        "edit_len",
+        "edit_pos"
       ]
     },
     "review_io": {
@@ -569,14 +600,19 @@
         "net_uart_direct_idle_ticks",
         "spectrum_next_3d_toggle",
         "netchesszx_review_flags",
-        "netchesszx_review_every_x"
+        "netchesszx_review_every_x",
+        "game_setup_msg"
       ]
     },
     "pgn_text": {
       "owner": "game",
       "allowed_caps": [
         "libc",
-        "runtime"
+        "runtime",
+        "storage"
+      ],
+      "allowed_symbols": [
+        "spxn_rom_error"
       ]
     },
     "pgn_tag": {

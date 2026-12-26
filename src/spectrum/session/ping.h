@@ -17,10 +17,6 @@
 #define NETCHESSZX_SESSION_PING_SEND 1u
 #define NETCHESSZX_SESSION_PING_LOST 2u
 
-/* Golden mapping for NextReg 0x05 bit 2 in next_uart.asm. */
-#define NETCHESSZX_NEXT_DIRECT_IDLE_TICKS(peripheral_1) \
-    ((uint8_t)(((peripheral_1) & 0x04u) != 0u ? 90u : 75u))
-
 typedef struct netchesszx_session_ping {
     uint8_t idle_ticks;
     uint8_t misses;

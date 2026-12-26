@@ -14,9 +14,9 @@ import re
 import tempfile
 from pathlib import Path
 
+from c2asm_calls import FILL_STACK, RESULT_START, SAVE_REGS_SCAN, helpers
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = "src/spectrum/overlay/mqtt_tx_ovl.c"
 BATCH = 320
@@ -27,16 +27,7 @@ ABI = b"\x00\xff\x34\x12\x3a\x5c"
 
 HARNESS = f"""
 SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 time_case:
     ld hl,(case_ptr)
     ld de,text_buf
@@ -48,12 +39,7 @@ time_case:
     ld bc,{RECORD - 1}
     ld (hl),0
     ldir
-    ld hl,0xfe00
-    ld b,0xf0
-fill_stack:
-    ld (hl),0xa5
-    inc hl
-    djnz fill_stack
+{FILL_STACK}
     ld a,(text_offset)
     ld e,a
     ld d,0
@@ -64,19 +50,7 @@ fill_stack:
     call _mqtt_time_payload_ovl
     ld a,l
     ld (returned),a
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    ld hl,0xfe00
-    ld b,0xf0
-scan_stack:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    djnz scan_stack
-scanned:
-    ld (stack_low),hl
+{SAVE_REGS_SCAN}
     ld hl,record
     ld de,(result_ptr)
     ld bc,{RECORD}

@@ -237,16 +237,96 @@ int8_t spectrum_board_test_rule_cell(uint8_t index)
 }
 #endif
 
+#ifndef BOARD_RES_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define BOARD_RES_ASM 1
+#else
+#define BOARD_RES_ASM 0
+#endif
+#endif
+
+#if BOARD_RES_ASM
+#include <stddef.h>
+/* Keep resident Z80 wrappers aligned with overlay.h, lowram_map.h and structs.
+   Vector: tests/tools/test_c2asm_board_res.py. */
+typedef char board_res_asm_contract[
+    sizeof(spectrum_board_snapshot_t) == 67u &&
+    offsetof(spectrum_board_snapshot_t, cells) == 0u &&
+    offsetof(spectrum_board_snapshot_t, side) == 64u &&
+    offsetof(spectrum_board_snapshot_t, castle) == 65u &&
+    offsetof(spectrum_board_snapshot_t, ep) == 66u &&
+    sizeof(const char *) == 2u &&
+    sizeof(const uint8_t *) == 2u &&
+    sizeof(spectrum_board_undo_t *) == 2u &&
+    (NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR & 0xffu) <= 0xc0u &&
+    NETCHESSZX_LOWRAM_RULES_BOARD_ADDR ==
+        NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR + 64 &&
+    SPECTRUM_OVL_RULES == 0u &&
+    SPECTRUM_OVL_RULES_PLAY == 0u &&
+    SPECTRUM_OVL_RULES_CHECK == 1u &&
+    SPECTRUM_OVL_RULES_RESOLVE == 4u &&
+    SPECTRUM_OVL_BOARD == 1u &&
+    SPECTRUM_OVL_BOARD_APPLY == 0u &&
+    SPECTRUM_OVL_BOARD_SNAPSHOT_SAVE == 1u &&
+    SPECTRUM_OVL_BOARD_SNAPSHOT_RESTORE == 2u &&
+    SPECTRUM_OVL_BOARD_UNDO_RESTORE == 3u &&
+    SPECTRUM_OVL_CTX_PTR_LO == 0u &&
+    SPECTRUM_OVL_CTX_PTR_HI == 1u &&
+    NETCHESSZX_MOVE_COORDS_INVALID == 0xffffu &&
+    '.' == 0x2e ? 1 : -1];
+
+const char *spectrum_board_cells(void) __naked
+{
+#asm
+    ld hl,NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR
+    ret
+#endasm
+}
+#else
 const char *spectrum_board_cells(void)
 {
     return chess_board;
 }
+#endif
 
-/* Only app.c's non-RECOVERY takeback saves through here. */
-#if !defined(NETCHESSZX_RECOVERY) || !defined(NETCHESSZX_SDCC_IY)
+/* COMPUTER also needs a snapshot on RECOVERY builds. Copy it here so
+   an unavailable BOARD overlay can never leave a stale engine input. */
+#if !defined(NETCHESSZX_RECOVERY) || !defined(NETCHESSZX_SDCC_IY) || \
+    defined(NETCHESSZX_CLASSIC_BOOT) || defined(NETCHESSZX_SPECTRANEXT) || \
+    defined(NETCHESSZX_NEXT_BANKING)
+#if BOARD_RES_ASM
+void spectrum_board_snapshot_save(spectrum_board_snapshot_t *out)
+    NETCHESSZX_FASTCALL __naked
+{
+    (void)out;
+#if !defined(NETCHESSZX_RECOVERY)
+#asm
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR),hl
+    ld hl,0x0101
+    jp _spectrum_overlay_exec_cached
+#endasm
+#else
+#asm
+    ex de,hl
+    ld hl,NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR
+    ld bc,64
+    ldir
+    ld a,(_side_to_move)
+    ld (de),a
+    inc de
+    ld a,(_castle_rights)
+    ld (de),a
+    inc de
+    ld a,(_ep_square)
+    ld (de),a
+    ret
+#endasm
+#endif
+}
+#else
 void spectrum_board_snapshot_save(spectrum_board_snapshot_t *out) NETCHESSZX_FASTCALL
 {
-#ifndef NETCHESSZX_HOST_TEST
+#if !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_RECOVERY)
     uint16_t addr = (uint16_t)out;
 
     SPECTRUM_OVL_CTX_SET16(SPECTRUM_OVL_CTX_PTR_LO,
@@ -261,12 +341,96 @@ void spectrum_board_snapshot_save(spectrum_board_snapshot_t *out) NETCHESSZX_FAS
 #endif
 }
 #endif
+#endif
 
 #ifdef NETCHESSZX_HOST_TEST
 /* Host tests set this to make both restores fail as an unloadable BOARD. */
 uint8_t spectrum_board_host_fail;
 #endif
 
+#if BOARD_RES_ASM
+uint8_t spectrum_board_snapshot_restore(
+    const spectrum_board_snapshot_t *snapshot) NETCHESSZX_FASTCALL __naked
+{
+    (void)snapshot;
+#asm
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR),hl
+    ld hl,0x0201
+    jp _spectrum_overlay_exec_cached
+#endasm
+}
+
+char spectrum_board_cell(uint8_t row, uint8_t col) __naked
+{
+    (void)row;
+    (void)col;
+#asm
+    ld hl,2
+    add hl,sp
+    ld a,(hl)
+    cp 8
+    jr nc,bcell_dot
+    inc hl
+    ld c,(hl)
+    ld b,a
+    ld a,c
+    cp 8
+    jr nc,bcell_dot
+    ld a,b
+    rlca
+    rlca
+    rlca
+    add a,c
+    add a,NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR & 0xff
+    ld l,a
+    ld h,NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR / 256
+    ld l,(hl)
+    ret
+bcell_dot:
+    ld l,'.'
+    ret
+#endasm
+}
+
+uint8_t spectrum_board_is_legal_move_coords(uint8_t from_idx,
+                                            uint8_t to_idx) __naked
+{
+    (void)from_idx;
+    (void)to_idx;
+#asm
+    ld hl,2
+    add hl,sp
+    ld d,(hl)
+    inc hl
+    ld e,(hl)
+    ld a,d
+    or e
+    and 0xc0
+    jr nz,bilm_no
+    ld b,0
+    jp board_rules_exec
+bilm_no:
+    ld l,0
+    ret
+#endasm
+}
+
+uint8_t spectrum_board_resolve(const uint8_t *request)
+    NETCHESSZX_FASTCALL __naked
+{
+    (void)request;
+#asm
+    ld d,(hl)
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld a,(hl)
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR + 7),a
+    ld b,4
+    jp board_rules_exec
+#endasm
+}
+#else
 uint8_t spectrum_board_snapshot_restore(const spectrum_board_snapshot_t *snapshot) NETCHESSZX_FASTCALL
 {
 #ifndef NETCHESSZX_HOST_TEST
@@ -373,6 +537,7 @@ uint8_t spectrum_board_resolve(const uint8_t *request) NETCHESSZX_FASTCALL
     return board_rules_exec(SPECTRUM_OVL_RULES_RESOLVE, request[0], request[1]);
 #endif
 }
+#endif
 
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 typedef char board_legal_native_contract[
@@ -503,6 +668,102 @@ uint8_t spectrum_board_is_legal_move(const char *move) NETCHESSZX_FASTCALL
 }
 #endif
 
+#if BOARD_RES_ASM
+/* Shared request builder for PLAY, CHECK and RESOLVE (B=entry, D=from, E=to). */
+uint8_t spectrum_board_check_state(void) __naked
+{
+#asm
+    ld de,0
+    ld b,1
+board_rules_exec:
+    ld hl,NETCHESSZX_LOWRAM_RULES_BOARD_ADDR
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR),hl
+    ld hl,NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR + 2
+    ld a,(_side_to_move)
+    ld (hl),a
+    inc hl
+    ld (hl),d
+    inc hl
+    ld (hl),e
+    inc hl
+    ld a,(_castle_rights)
+    ld (hl),a
+    inc hl
+    ld a,(_ep_square)
+    ld (hl),a
+    ld h,b
+    ld l,0
+    jp _spectrum_overlay_exec_cached
+#endasm
+}
+
+uint8_t spectrum_board_apply_trusted_move_with_undo(
+    const char *move, spectrum_board_undo_t *undo) __naked
+{
+    (void)move;
+    (void)undo;
+#asm
+    ld hl,2
+    add hl,sp
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld l,e
+    ld h,d
+    call _netchesszx_asm_move_parse_coords
+    ld a,h
+    and l
+    inc a
+    jr z,batm_zero
+    ex de,hl
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR),hl
+    ld hl,NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR + 2
+    ld a,e
+    rrca
+    rrca
+    rrca
+    and 7
+    ld (hl),a
+    inc hl
+    ld a,e
+    and 7
+    ld (hl),a
+    inc hl
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 7
+    ld (hl),a
+    inc hl
+    ld a,d
+    and 7
+    ld (hl),a
+    inc hl
+    ex de,hl
+    ld hl,4
+    add hl,sp
+    ldi
+    ldi
+    ld hl,0x0001
+    jp _spectrum_overlay_exec
+batm_zero:
+    ld l,0
+    ret
+#endasm
+}
+
+uint8_t spectrum_board_undo_restore(const spectrum_board_undo_t *undo)
+    NETCHESSZX_FASTCALL __naked
+{
+    (void)undo;
+#asm
+    ld (NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR),hl
+    ld hl,0x0301
+    jp _spectrum_overlay_exec
+#endasm
+}
+#else
 uint8_t spectrum_board_check_state(void)
 {
 #ifdef NETCHESSZX_HOST_TEST
@@ -515,8 +776,8 @@ uint8_t spectrum_board_check_state(void)
 #endif
 }
 
-static uint8_t board_apply_trusted(const char *move,
-                                   spectrum_board_undo_t *undo)
+uint8_t spectrum_board_apply_trusted_move_with_undo(
+    const char *move, spectrum_board_undo_t *undo)
 {
     uint16_t coords;
     uint8_t from_col;
@@ -554,15 +815,9 @@ static uint8_t board_apply_trusted(const char *move,
 #ifndef NETCHESSZX_SDCC_IY
 uint8_t spectrum_board_apply_trusted_move(const char *move) NETCHESSZX_FASTCALL
 {
-    return board_apply_trusted(move, 0);
+    return spectrum_board_apply_trusted_move_with_undo(move, 0);
 }
 #endif
-
-uint8_t spectrum_board_apply_trusted_move_with_undo(
-    const char *move, spectrum_board_undo_t *undo)
-{
-    return board_apply_trusted(move, undo);
-}
 
 uint8_t spectrum_board_undo_restore(const spectrum_board_undo_t *undo)
     NETCHESSZX_FASTCALL
@@ -582,6 +837,7 @@ uint8_t spectrum_board_undo_restore(const spectrum_board_undo_t *undo)
     return 1u;
 #endif
 }
+#endif
 
 #ifdef NETCHESSZX_HOST_TEST
 uint8_t spectrum_board_apply_move(const char *move) NETCHESSZX_FASTCALL

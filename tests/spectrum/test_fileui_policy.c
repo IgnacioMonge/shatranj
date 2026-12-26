@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NETCHESSZX_HOST_TEST 1
@@ -14,6 +15,7 @@ static char *fileui_host_name;
 #include "../../src/spectrum/overlay/fileui_ovl.c"
 
 uint8_t netchesszx_review_flags;
+uint8_t setup_restart_requested;
 
 static char rendered_row[32u + 4u]; /* board width in half-columns plus descriptor */
 static char screen[32][sizeof(rendered_row)];
@@ -97,9 +99,21 @@ void esx_fcreate(const char *path)
         marker_sizes[marker_count++] = 0u;
     }
 }
+#ifdef NETCHESSZX_SPECTRANEXT
+static unsigned mkdir_calls;
+void esx_mkdir(const char *path)
+{
+    if (strcmp(path, "/CFG")) { exit(1); }
+    ++mkdir_calls;
+    esx_result = marker_write_error ? 0u : 1u;
+}
+#endif
 void esx_fread(void)
 {
     esx_result = marker_sizes[marker_opened] ? 1u : 0u;
+#ifdef NETCHESSZX_SPECTRANEXT
+    rom_error = esx_result ? 0u : 0x21u;
+#endif
     if (marker_probe_error) {
 #ifdef NETCHESSZX_SPECTRANEXT
         esx_result = 0u;
@@ -116,7 +130,8 @@ void esx_funlink(const char *path)
     if (marker_write_error) { return; }
     for (i = 0u; i < marker_count; ++i) {
         if (!strcmp(markers[i], path)) {
-            strcpy(markers[i], markers[--marker_count]);
+            /* The last marker moves onto itself: strcpy must not overlap. */
+            memmove(markers[i], markers[--marker_count], sizeof markers[i]);
             marker_sizes[i] = marker_sizes[marker_count];
             esx_result = 1u;
             return;
@@ -307,6 +322,103 @@ static int test_review_entry_policy(void)
         if ((fileui_entry_review(ent, name) != 0u) != (slot >= 1u && slot <= 10u)) {
             return review_fail("review save slot policy");
         }
+    }
+    memcpy(ent + 1, "C1601234.STJ", 13u);
+    if (fileui_entry_stj(ent, name) || !fileui_entry_review(ent, name) ||
+        strcmp(name, "C1601234") != 0) {
+        return review_fail("CPU archive leaked into network slots or missing from REVIEW");
+    }
+    setup_restart_requested = 4u;
+    if (fileui_entry_stj(ent, name) != 1u) { return review_fail("CPU slot 1"); }
+    ent[2] = 'A';
+    if (fileui_entry_stj(ent, name) != 10u) { return review_fail("CPU slot 10"); }
+    ent[2] = 'Z';
+    if (fileui_entry_stj(ent, name) || !fileui_entry_review(ent, name)) {
+        return review_fail("legacy CPU archive must stay in REVIEW");
+    }
+    memcpy(ent + 1, "01601234.STJ", 13u);
+    if (fileui_entry_stj(ent, name)) { return review_fail("network slot in CPU browser"); }
+    /* A free row: the computer's games ask before they save. */
+    {
+        uint8_t ctx[8] = {0u, 9u};
+        uint8_t review = fileui_review;
+        static const dirent_t entries[] = {
+            {0u, "1068JF26.STJ", 76u}, {0u, "CA68JF26.STJ", 76u}
+        };
+        char picked[43] = {0};
+        char *prompt = picked + FILEUI_NAME_SIZE;
+
+        fileui_host_name = picked;
+        fileui_review = 0u;
+        spectrum_fileui_count = 0u;
+        spectrum_fileui_used_mask = 0x1ffu;
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_OVERWRITE ||
+            strcmp(picked, "CA") != 0 || strcmp(prompt, "Save CPU 10? Y/N") != 0) {
+            return review_fail("free CPU slot");
+        }
+        setup_restart_requested = 0u;
+        *prompt = '\0';
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_SAVE ||
+            strcmp(picked, "10") != 0 || *prompt) {
+            return review_fail("free network slot");
+        }
+        /* S turns LOAD into OVERWRITE only after PICK has returned. */
+        dir_entries = entries;
+        dir_count = sizeof(entries) / sizeof(entries[0]);
+        ctx[SPECTRUM_OVL_CTX_FILEUI_SEL] = 0u;
+        spectrum_fileui_count = 1u;
+        spectrum_fileui_used_mask = 0x200u;
+        picked[32] = '#';
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_LOAD ||
+            strcmp(picked, "1068JF26") || strcmp(prompt, "Overwrite GAME 10? Y/N") ||
+            picked[32] != '#') {
+            return review_fail("existing network slot");
+        }
+        setup_restart_requested = 4u;
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_OVERWRITE ||
+            strcmp(picked, "CA68JF26") || strcmp(prompt, "Overwrite CPU 10? Y/N")) {
+            return review_fail("existing CPU slot");
+        }
+        setup_restart_requested = 12u;
+        *prompt = '#';
+        spectrum_fileui_count = 1u;
+        ctx[SPECTRUM_OVL_CTX_FILEUI_SEL] = 0u;
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_LOAD ||
+            strcmp(picked, "CA68JF26")) {
+            return review_fail("existing CPU slot in LOAD mode");
+        }
+        ctx[SPECTRUM_OVL_CTX_FILEUI_SEL] = 1u;
+        *prompt = '#';
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_NONE ||
+            *prompt != '#') {
+            return review_fail("free CPU slot in LOAD mode");
+        }
+        setup_restart_requested = 4u;
+        ctx[SPECTRUM_OVL_CTX_FILEUI_SEL] = 0u;
+        *prompt = '#';
+        dir_count = 0u;
+        fileui_pick_ovl(ctx);
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_NONE ||
+            *prompt != '#') {
+            return review_fail("missing game must not format a prompt");
+        }
+        read_error_after = 0;
+        fileui_pick_ovl(ctx);
+        read_error_after = -1;
+        if (ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] != SPECTRUM_OVL_FILEUI_ACT_FAIL ||
+            *prompt != '#') {
+            return review_fail("failed pick must not format a prompt");
+        }
+        setup_restart_requested = 0u;
+        dir_entries = review_dir;
+        dir_count = sizeof(review_dir) / sizeof(review_dir[0]);
+        fileui_review = review;
     }
 #ifdef NETCHESSZX_SPECTRANEXT
     /* Existing XFS names can contain a dot inside an eight-byte save base. */
@@ -556,12 +668,20 @@ static int test_review_favourites(void)
         return review_fail("favourite read error");
     }
     marker_error = 0;
+#ifdef NETCHESSZX_SPECTRANEXT
+    mkdir_calls = 0u;
+#endif
     /* Equal basenames of different types never share a marker. */
     if (fileui_favourite("SAME", 'P', 'F') != 1u ||
         fileui_favourite("SAME", 0u, 0u) != 0u ||
         fileui_favourite("SAME", 'P', 0u) != 1u) {
         return review_fail("favourite type identity");
     }
+#ifdef NETCHESSZX_SPECTRANEXT
+    if (mkdir_calls != 1u) {
+        return review_fail("favourite materializes /CFG before create");
+    }
+#endif
     marker_probe_error = 1;
     if (fileui_favourite("SAME", 'P', 0u) != 0xffu) {
         return review_fail("marker probe read failure is visible");
@@ -626,8 +746,8 @@ int main(void)
     static const char heading[] = "\x02\x03\x07" "LOAD GAME";
     static const char empty_footer[] = "\x14\x04\x05";
     static const char game_footer[] = "\xa2\x03\x06" "ENTER-LOAD/SAVE S-SAVE E-ERASE";
-    FILEUI_TEXT(heading_text, 2u, 3u, 7u, "LOAD GAME");
-    FILEUI_TEXT(empty_footer_text, 20u, 4u, 5u, "");
+    FILEUI_TEXT(heading_text, 2u, 3u, 7u, 10, "LOAD GAME");
+    FILEUI_TEXT(empty_footer_text, 20u, 4u, 5u, 1, "");
 
     /* FILEUI_TEXT stores the descriptor ikkle_abs_at reads, unpadded. */
     if (sizeof(heading_text) != sizeof(heading) ||
@@ -644,6 +764,17 @@ int main(void)
     if (memcmp(rendered_row, game_footer, sizeof(game_footer)) != 0 ||
         (unsigned char)rendered_row[1] + strlen(rendered_row + 3) > 34u) {
         fputs("FAIL: FILEUI game footer fits board frame\n", stderr);
+        return 1;
+    }
+    spectrum_render_ikkle_abs_at((const char *)&fileui_footer_cpu);
+    if (2u * (unsigned char)rendered_row[1] + strlen(rendered_row + 3) != 36u) {
+        fputs("FAIL: FILEUI CPU footer centered over the board\n", stderr);
+        return 1;
+    }
+    spectrum_render_ikkle_abs_at((const char *)&fileui_footer_cpu_load);
+    if (strcmp(rendered_row + 3, "ENTER-LOAD E-ERASE") != 0 ||
+        2u * (unsigned char)rendered_row[1] + strlen(rendered_row + 3) != 36u) {
+        fputs("FAIL: FILEUI CPU load footer centered over the board\n", stderr);
         return 1;
     }
 

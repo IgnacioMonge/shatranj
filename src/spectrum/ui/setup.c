@@ -48,6 +48,7 @@ uint8_t netchesszx_setup_nav_key_alias(uint8_t key)
 
 /* Host session tests link Setup without the application: no browser or help. */
 uint8_t spectrum_setup_review(uint8_t key) { (void)key; return 0u; }
+void spectrum_setup_help(void) {}
 uint8_t spectrum_help_active(void) { return 0u; }
 uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL { (void)page; return 0u; }
 uint8_t spectrum_help_step(uint8_t key) NETCHESSZX_FASTCALL { (void)key; return 0u; }
@@ -63,8 +64,7 @@ static void session_setup_sync_board_view(void)
 }
 
 #ifndef SETUP_STEP_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define SETUP_STEP_ASM 1
 #else
 #define SETUP_STEP_ASM 0
@@ -126,6 +126,7 @@ typedef char spectrum_setup_step_check[
    at the same points around every call as the C does. */
 uint8_t spectrum_setup_step(uint8_t key) NETCHESSZX_FASTCALL __naked
 {
+    (void)key;
 #asm
     EXTERN _netchesszx_asm_enter_ix_hl
     EXTERN _netchesszx_asm_leave_ix
@@ -191,8 +192,7 @@ sstep_not_start:
 sstep_not_review:
     cp 7                                ; HELP
     jr nz,sstep_not_help
-    ld l,0
-    call _spectrum_help_open
+    call _spectrum_setup_help
     jp sstep_suppress
 sstep_not_help:
     cp 4                                ; SAVE
@@ -326,8 +326,11 @@ sstep_save:
     ld a,l
     push af                             ; A = saved
     or 2
+    bit 6,d                             ; COMPUTER SAVE keeps its mode.
+    jr nz,sstep_save_special
     bit 4,d                             ; defined bit 12
     jr z,sstep_save_init
+sstep_save_special:
     or 4
 sstep_save_init:
     push de
@@ -386,6 +389,7 @@ sstep_notices:
 /* The #else C below: both end in a full render, then the board view. */
 void spectrum_setup_open(uint8_t flags) NETCHESSZX_FASTCALL __naked
 {
+    (void)flags;
 #asm
     push hl                             ; L = flags
     call _spectrum_help_close
@@ -486,7 +490,7 @@ static void session_setup_save(uint8_t key)
     netchesszx_setup_overlay_context[NETCHESSZX_SETUP_CTX_FORCE_LO] = (uint8_t)defined_mask;
     netchesszx_setup_overlay_context[NETCHESSZX_SETUP_CTX_FORCE_HI] = (uint8_t)(defined_mask >> 8);
     netchesszx_setup_time_init((uint8_t)(saved | 2u |
-        ((defined_mask & 0x1000u) ? 4u : 0u)));
+        ((defined_mask & (0x1000u | SETUP_GAME_COMPUTER)) ? 4u : 0u)));
     if (defined_mask & 0x1000u) {
         /* CONFIG also overwrote EVERY's label/value in the shared arena. */
         (void)netchesszx_setup_compute_visible(defined_mask);
@@ -541,7 +545,7 @@ uint8_t spectrum_setup_step(uint8_t key) NETCHESSZX_FASTCALL
         return spectrum_setup_review(key);
     }
     if (action == NETCHESSZX_SETUP_ACTION_HELP) {
-        (void)spectrum_help_open(0u);
+        spectrum_setup_help();
         spectrum_input_suppress_until_release(key);
         return 0u;
     }

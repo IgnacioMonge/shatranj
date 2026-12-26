@@ -438,12 +438,12 @@ View View::fitted(const QSizeF &size, const Camera &camera)
         y0 = std::min(y0, q.y());
         y1 = std::max(y1, q.y());
     }
-    constexpr double kSide = 6, kTop = 6, kBottom = 6;
-    const double scale = std::min((size.width() - 2 * kSide) / (x1 - x0),
-                                  (size.height() - kTop - kBottom) / (y1 - y0));
+    constexpr double kMargin = 6;
+    const double scale = std::min((size.width() - 2 * kMargin) / (x1 - x0),
+                                  (size.height() - 2 * kMargin) / (y1 - y0));
     view.scale_ = scale;
     view.offset_ = QPointF(size.width() / 2 - scale * (x0 + x1) / 2,
-                           kTop + (size.height() - kTop - kBottom) / 2 - scale * (y0 + y1) / 2);
+                           size.height() / 2 - scale * (y0 + y1) / 2);
     // The camera looks at the board's centre, which projects onto offset_:
     // scaling about it zooms without moving the centre.
     view.scale_ *= zoom;
@@ -495,9 +495,6 @@ QImage floorImage(const View &view, const QImage &flat, const QSizeF &size,
     }
     const int w = static_cast<int>(std::ceil(size.width() * devicePixelRatio));
     const int h = static_cast<int>(std::ceil(size.height() * devicePixelRatio));
-    if (w <= 0 || h <= 0) {
-        return {};
-    }
     QImage out(w, h, QImage::Format_ARGB32_Premultiplied);
     bool invertible = false;
     const QTransform toBoard =
@@ -570,11 +567,9 @@ Layer render(const View &view, const QSizeF &size, double devicePixelRatio,
     if (!meshes) return layer;
     const int outW = static_cast<int>(std::ceil(size.width() * devicePixelRatio));
     const int outH = static_cast<int>(std::ceil(size.height() * devicePixelRatio));
-    if (outW <= 0 || outH <= 0) return layer;
     const double px = devicePixelRatio * supersample;
     const int w = supersample == 2 ? outW * 2 : static_cast<int>(std::ceil(size.width() * px));
     const int h = supersample == 2 ? outH * 2 : static_cast<int>(std::ceil(size.height() * px));
-    if (w <= 0 || h <= 0) return layer;
     layer.width = w;
     layer.height = h;
     layer.pixelsPerLogical = px;
@@ -633,7 +628,7 @@ Layer render(const View &view, const QSizeF &size, double devicePixelRatio,
         }
     });
     // Corners of a visible triangle: the face's first corner and the fan pair.
-    const auto frontCorners = [](const Placed &, const std::array<int, 2> &t) {
+    const auto frontCorners = [](const std::array<int, 2> &t) {
         return std::array<size_t, 3>{0, static_cast<size_t>(t[1]), static_cast<size_t>(t[1] + 1)};
     };
 
@@ -665,7 +660,7 @@ Layer render(const View &view, const QSizeF &size, double devicePixelRatio,
     const qsizetype stride = image.bytesPerLine();
     const auto pieceBands = bucket(placed, h, false, [&](const Placed &p, int i) {
         const std::vector<int> &ids = p.mesh->faces[p.front[i][0]];
-        const auto c = frontCorners(p, p.front[i]);
+        const auto c = frontCorners(p.front[i]);
         return std::array<const ScreenVertex *, 3>{&p.screen[ids[c[0]]], &p.screen[ids[c[1]]],
                                                    &p.screen[ids[c[2]]]};
     });
@@ -681,7 +676,7 @@ Layer render(const View &view, const QSizeF &size, double devicePixelRatio,
         for (int r = 0; r < static_cast<int>(refs.size()); ++r) {
             const Placed &p = placed[refs[r].piece];
             const std::vector<int> &ids = p.mesh->faces[p.front[refs[r].item][0]];
-            const auto c = frontCorners(p, p.front[refs[r].item]);
+            const auto c = frontCorners(p.front[refs[r].item]);
             const ScreenVertex &a = p.screen[ids[c[0]]];
             const ScreenVertex &b = p.screen[ids[c[1]]];
             const ScreenVertex &d = p.screen[ids[c[2]]];
@@ -723,7 +718,7 @@ Layer render(const View &view, const QSizeF &size, double devicePixelRatio,
                 const int face = p.front[ref.item][0];
                 const std::vector<int> &ids = p.mesh->faces[face];
                 const std::vector<V> &corners = p.mesh->cornerNormals[face];
-                const auto c = frontCorners(p, p.front[ref.item]);
+                const auto c = frontCorners(p.front[ref.item]);
                 const double wa = weightA[at];
                 const double wb = weightB[at];
                 const double wc = 1 - wa - wb;

@@ -73,6 +73,20 @@ pkey_any:
     pop bc
     rr l
     jp c,pkey_page
+    ld a,(_spectrum_editor_active)
+    or a
+    jr z,pkey_no_ed_cfm
+    ld a,(_confirm_action)
+    or a
+    jr z,pkey_offer
+    ld a,c
+    cp 0x90
+    jr nz,pkey_edit_go
+    ld c,0x8a
+pkey_edit_go:
+    ld l,c
+    jp pkey_edit
+pkey_no_ed_cfm:
     ; After the game: S opens the statistics, BREAK answers a restart prompt.
     call _session_fact_game_over
     jr z,pkey_offer

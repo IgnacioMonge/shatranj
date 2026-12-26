@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import ROOT, required_tool
+from asm_harness import ROOT, required_tool
 
 
 OBJECTS = (

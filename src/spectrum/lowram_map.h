@@ -66,10 +66,8 @@
     (NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_HEAD_ADDR + 1u)
 #define NETCHESSZX_LOWRAM_SPXN_MQTT_KEEPALIVE_ADDR \
     (NETCHESSZX_LOWRAM_SPXN_MQTT_RESERVED_ADDR + 2u)
-#define NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR \
-    (NETCHESSZX_LOWRAM_SPXN_MQTT_KEEPALIVE_ADDR + 2u)
 #define NETCHESSZX_LOWRAM_SPXN_NET_STATE_END \
-    (NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR + 1u)
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_KEEPALIVE_ADDR + 2u)
 /* Spectranext MATCH link: the selection (DIRECT transport through the
    firmware matchmaking menu), Setup's three-way LINK focus and whether the
    firmware offers matchmaking at all, in the free printer-buffer tail after
@@ -248,14 +246,23 @@
 #define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_LENGTH_ADDR 0x652cu
 #define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_DATA_ADDR 0x652du
 
-/* Cold-boot SHATRANJ.OVL staging (0x6820..0x6dff). Dead after
+/* Cold-boot SHATRANJ.OVL staging (0x6820..0x6c9f) and the code that only the
+   boot runs (0x6ca0.., overlay_loader.asm). Dead after
    _spectrum_assets_load; DIRECT's guest picker reuses its head for peer
    identities outside Page B and the Z80 stack, and app_workspace takes its
    tail out of the resident BSS, with the VIEW 3D presentation cache
    (asm/spectrum/board3d_ula.inc, c3d_cache) below it. Setup's workspace and
-   the cache stay live under the picker, so neither may overlap it. */
-#define NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR 0x6820u
+   the cache stay live under the picker, so neither may overlap it. A review
+   runs its controller there (study_ovl.c). Z80 code reads the address: no
+   suffix. */
+#define NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR 0x6820
 #define NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE 1502u
+/* One read of the load; its length word and the boot code follow. */
+#define NETCHESSZX_LOWRAM_SPXN_LOAD_CHUNK_SIZE 1150u
+/* bss_compiler, between the first 1 KB of the stage and
+   the CPU game's variables at 0x6cf0 (computer_spxn.inc). */
+#define NETCHESSZX_LOWRAM_SPXN_BSS_ADDR 0x6c21u
+#define NETCHESSZX_LOWRAM_SPXN_BSS_LIMIT 207u
 #define NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE 67u
 #define NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_ADDR \
     (NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR + \
@@ -318,7 +325,7 @@
 #if NETCHESSZX_LOWRAM_SPXN_NET_STATE_END > 0x5c00u
 #error "low-RAM Spectranext state overlaps ROM sysvars"
 #endif
-#if NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR != \
+#if NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR < \
     NETCHESSZX_LOWRAM_SPXN_NET_STATE_END || \
     NETCHESSZX_LOWRAM_SPXN_MATCH_PHASE_ADDR != \
     (NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_OK_ADDR + 1u) || \

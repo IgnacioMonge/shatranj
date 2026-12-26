@@ -49,8 +49,9 @@ void spectrum_net_background_drain_clock(void);
 uint8_t spectrum_net_preflight_run(uint8_t quiet) NETCHESSZX_FASTCALL;
 const char *spectrum_net_last_ip(void);
 uint8_t spectrum_net_sync_time(void);
-/* Classic RTC: MQTT_TX applies the clock TIME_CONFIG left in ctx[0..4]. */
-void spectrum_net_apply_rtc_clock(void);
+/* Classic RTC: MQTT_TX reads it and sets the clock and the FAT date (save
+   names stamp it). Returns 0 without one. */
+uint8_t spectrum_net_apply_rtc_clock(void);
 void spectrum_net_clock_retry_start(void);
 void spectrum_net_clock_retry_cancel(void);
 

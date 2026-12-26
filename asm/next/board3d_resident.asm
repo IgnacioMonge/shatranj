@@ -16,8 +16,8 @@ next3d_cache_dirty: DEFS 1
 next3d_flags: DEFS 1
 next3d_applied_theme: DEFS 1
 next3d_coord: DEFS 1
-next3d_mmu: DEFS 4
-next3d_turbo: DEFS 1
+next3d_mmu: DEFS 3
+next3d_turbo: DEFS 1            ; 4th byte of next3d_regs save/restore (NEXTREG 0x07)
 next3d_phase: DEFS 2            ; line/2 on entry, then the last distance from it
 
 SECTION code_user
@@ -35,9 +35,9 @@ EXTERN _spectrum_gui_notify_persistent
 EXTERN _spectrum_gui_restore_board_area
 
 next3d_regs:
-    DEFB 0x50, 0x51, 0x52, 0x54, 0x07
+    DEFB 0x50, 0x51, 0x52, 0x07
 
-; The private renderer borrows MMU0/1/2/4 and returns with interrupts disabled.
+; The private renderer borrows MMU0/1/2 and returns with interrupts disabled.
 next3d_call:
     di
     push bc
@@ -51,7 +51,7 @@ next3d_call:
     push hl
     ld hl, next3d_regs
     ld de, next3d_mmu
-    ld b, 5
+    ld b, 4
 next3d_save_loop:
     push bc
     ld a, (hl)
@@ -66,7 +66,6 @@ next3d_save_loop:
     ld (de), a
     DEFB 0xed, 0x91, 0x07, 3
     DEFB 0xed, 0x91, 0x52, B3_KERNEL_PAGE
-    DEFB 0xed, 0x91, 0x54, B3_STATE_PAGE
     pop hl
     pop de
     pop bc
@@ -75,7 +74,7 @@ next3d_save_loop:
     push af
     ld hl, next3d_regs
     ld de, next3d_mmu
-    ld b, 5
+    ld b, 4
 next3d_restore_loop:
     push bc
     ld bc, 0x243b

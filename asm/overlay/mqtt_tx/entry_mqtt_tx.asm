@@ -9,11 +9,11 @@ EXTERN _mqtt_tx_clock_retry_poll_ovl
 
 IFNDEF NETCHESSZX_NEXT_BANKING
 IFNDEF NETCHESSZX_SPECTRANEXT
-DEFINE MQTT_TX_APPLY_CLOCK_ENTRY
+DEFINE MQTT_TX_RTC_CLOCK_ENTRY
 ENDIF
 ENDIF
-IFDEF MQTT_TX_APPLY_CLOCK_ENTRY
-EXTERN _mqtt_tx_apply_clock_ovl
+IFDEF MQTT_TX_RTC_CLOCK_ENTRY
+EXTERN _mqtt_tx_rtc_clock_ovl
 ENDIF
 
     DEFB 7
@@ -23,11 +23,11 @@ ENDIF
     DW _mqtt_tx_publish_presence_ovl
     DW _mqtt_tx_clock_retry_start_ovl
     DW _mqtt_tx_clock_retry_poll_ovl
-    DW _mqtt_tx_apply_clock_ovl
+    DW _mqtt_tx_rtc_clock_ovl
 
-IFNDEF MQTT_TX_APPLY_CLOCK_ENTRY
-; Only Classic applies the TIME_CONFIG RTC clock through this slot.
-_mqtt_tx_apply_clock_ovl:
+IFNDEF MQTT_TX_RTC_CLOCK_ENTRY
+; Only Classic reads its RTC through this slot (rtc_probe.asm).
+_mqtt_tx_rtc_clock_ovl:
     ld l, 0
     ret
 ENDIF

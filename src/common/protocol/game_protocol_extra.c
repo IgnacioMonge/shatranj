@@ -2,28 +2,8 @@
 #include "common/protocol/game_protocol_internal.h"
 #include "common/protocol/mqtt_session_protocol.h"
 
-uint16_t netchess_proto_takeback_ply(const char *rx) NETCHESSZX_FASTCALL
-{
-    const char *tail;
-    uint16_t ply;
-
-    if (rx == 0) {
-        return 0u;
-    }
-    tail = netchess_after_prefix(rx, *rx == 'C'
-        ? NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX : NETCHESS_PROTO_TAKEBACK_PREFIX);
-    if (tail != 0) {
-        tail = netchess_mqtt_session_parse_u16_token(tail, &ply);
-        if (tail != 0 && *tail == '\0') {
-            return ply;
-        }
-    }
-    return 0u;
-}
-
 #ifndef PROTO_EXTRA_PARSE_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define PROTO_EXTRA_PARSE_ASM 1
 #else
 #define PROTO_EXTRA_PARSE_ASM 0
@@ -32,9 +12,56 @@ uint16_t netchess_proto_takeback_ply(const char *rx) NETCHESSZX_FASTCALL
 
 #if PROTO_EXTRA_PARSE_ASM
 /* The Z80 below takes the SDCC stack frame: 2-byte pointers, 1-byte caps,
-   arguments from SP + 2. Vector: tests/tools/test_c2asm_proto_parse_res.py. */
+   arguments from SP + 2. Vectors: tests/tools/test_c2asm_proto_parse_res.py
+   and tests/tools/test_c2asm_mqtt_proto_res.py. */
 typedef char proto_extra_parse_asm_check[
-    sizeof(const char *) == 2u && sizeof(uint8_t) == 1u && ' ' == 0x20 ? 1 : -1];
+    sizeof(const char *) == 2u && sizeof(uint8_t) == 1u &&
+    sizeof(uint16_t) == 2u && ' ' == 0x20 && 'C' == 0x43 ? 1 : -1];
+
+uint16_t netchess_proto_takeback_ply(const char *rx) NETCHESSZX_FASTCALL __naked
+{
+    (void)rx;
+#asm
+    EXTERN _NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
+    EXTERN _NETCHESS_PROTO_TAKEBACK_PREFIX
+    EXTERN _netchess_after_prefix
+    EXTERN _netchess_mqtt_session_parse_u16_token
+    ld a,h
+    or l
+    ret z
+    ld a,(hl)
+    ld de,_NETCHESS_PROTO_TAKEBACK_PREFIX
+    cp 'C'
+    jr nz,tbp_call
+    ld de,_NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX
+tbp_call:
+    push de
+    push hl
+    call _netchess_after_prefix
+    ld a,h
+    or l
+    ret z
+    push af
+    ex de,hl
+    ld hl,0
+    add hl,sp
+    push hl
+    push de
+    call _netchess_mqtt_session_parse_u16_token
+    pop de
+    ld a,h
+    or l
+    ret z
+    ld a,(hl)
+    or a
+    jr nz,tbp_zero
+    ex de,hl
+    ret
+tbp_zero:
+    ld hl,0
+    ret
+#endasm
+}
 
 uint8_t netchess_proto_parse_ply_tail(const char *p,
                                       char *ply,
@@ -120,6 +147,25 @@ pt_more:
 #endasm
 }
 #else
+uint16_t netchess_proto_takeback_ply(const char *rx) NETCHESSZX_FASTCALL
+{
+    const char *tail;
+    uint16_t ply;
+
+    if (rx == 0) {
+        return 0u;
+    }
+    tail = netchess_after_prefix(rx, *rx == 'C'
+        ? NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX : NETCHESS_PROTO_TAKEBACK_PREFIX);
+    if (tail != 0) {
+        tail = netchess_mqtt_session_parse_u16_token(tail, &ply);
+        if (tail != 0 && *tail == '\0') {
+            return ply;
+        }
+    }
+    return 0u;
+}
+
 uint8_t netchess_proto_parse_ply_tail(const char *p,
                                       char *ply,
                                       uint8_t ply_cap,

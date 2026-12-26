@@ -25,8 +25,6 @@ draw_one_board_square:               call next_ext_call
                                      DEFB next_ext_draw_one_board_square - next_extension_org
 next_marker_set_hint_current_square: call next_ext_call
                                      DEFB next_ext_marker_set_hint - next_extension_org
-next_marker_set_mark_current_square: call next_ext_call
-                                     DEFB next_ext_marker_set_mark - next_extension_org
 draw_square_mark:                    call next_ext_call
                                      DEFB next_ext_draw_square_mark - next_extension_org
 next_draw_legal_hints:               call next_ext_call

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the FILE browser row renderer of fileui_ovl.c on a Z80.
+"""Run the FILE browser row renderer and free slot search of fileui_ovl.c on
+a Z80.
 
 fileui_ovl.c is linked twice: FILEUI (game mode) and REVIEW_FILES
 (-DFILEUI_REVIEW). Each mode is compiled with its ASM row renderer and with
@@ -18,7 +19,7 @@ from c2asm_vectors import (
     compile_module,
     link_and_run,
 )
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 from asm_data import parse_defb_with_offsets
 
 SOURCE = ROOT / "src/spectrum/overlay/fileui_ovl.c"
@@ -27,6 +28,7 @@ SPEC = 28  # 3 header bytes, 24 text cells, NUL
 OPS = r"""
 op_table:
     DEFW op_row
+    DEFW op_gen
 
 ; DEFB slot, DEFW name: fileui_row(slot, name); the renderer logs the spec.
 op_row:
@@ -48,15 +50,59 @@ _spectrum_render_ikkle_at:
     jp log_block
 """
 
+# DEFW used slots, DEFB setup_restart_requested: fileui_gen_slot(out); logs the
+# action and the text.
+GEN = r"""
+op_gen:
+    call fetch_word
+    ld (_spectrum_fileui_used_mask), de
+    call fetch
+    ld (_setup_restart_requested), a
+    ld hl, gen_out
+    ld (hl), 0xa5
+    inc hl
+    ld (hl), 0xa5
+    inc hl
+    ld (hl), 0xa5
+    dec hl
+    dec hl
+    call _fileui_gen_slot
+    ld a, l
+    call log_a
+    ld hl, gen_out
+    ld b, 3
+    call log_block
+    jp next_op
+gen_out: DEFS 3
+_spectrum_fileui_used_mask: DEFW 0
+_setup_restart_requested: DEFB 0
+; z88dk libsrc/l/sdcc helper of the C reference (IX relative, keeps BC).
+____sdcc_2_copy_src_mhl_dst_deix:
+    push ix
+    ex (sp), hl
+    add hl, de
+    ex de, hl
+    pop hl
+    ld a, (hl)
+    ld (de), a
+    inc hl
+    inc de
+    ld a, (hl)
+    ld (de), a
+    ret
+"""
+GEN_MASKS = [(1 << n) - 1 for n in range(11)] + [0x3FE, 0x155, 0x1FF, 0xFDFF, 0xFFFF]
+
 # (label, name bytes or None) in the order the script renders them.
 NAMES = (
     ("game1", b"015AF930\0"),
+    ("cpu1", b"C15AF930\0"),
+    ("cpu10", b"CA5AF930\0"),
     ("game10", b"10VCVN59\0"),
     ("undated", b"02000000\0"),
     ("one_minute", b"03000001\0"),
     ("lower", b"04abcd12\0"),
     ("controls", b"05 \xff&V99\0"),
-    ("other_first", b"X7123456\0"),
     ("pgn", b"MYGAME\0\0P"),
     ("pgn_full", b"ABCDEFGH" + b"P"),
     ("pgn_empty", b"\0\0\0\0\0\0\0\0P"),
@@ -90,7 +136,9 @@ def expected(label: str, slot: int, review: bool) -> bytes:
         attr, text = 5, name[:8].split(b"\0")[0]
     else:
         attr = 5
-        text = b"GAME" + (name[0:1] if name[0:1] != b"0" else b"") + name[1:2]
+        text = b"GAME" + (b"10" if name[1:2] == b"0" else name[1:2])
+        if name[:1] == b"C":
+            text = b"CPU " + (b"10" if name[1:2] == b"A" else name[1:2])
         text = text.ljust(9)
         stamp = name[2:8]
         if stamp != b"000000":
@@ -140,6 +188,21 @@ def run_mode(
         + state
         + script
     )
+    game = not review or runtime_review
+    publics = ("_fileui_row",)
+    if game:
+        publics += ("_fileui_gen_slot",)
+        harness = harness.replace(
+            "\n    DEFB 0\n",
+            "".join(
+                f"\n    DEFB 2\n    DEFW {mask}\n    DEFB {cpu}"
+                for cpu in (3, 4)
+                for mask in GEN_MASKS
+            )
+            + "\n    DEFB 0\n",
+        ).replace("script:\n", GEN + "script:\n")
+    else:
+        harness = harness.replace("    DEFW op_gen\n", "")
     logs = {}
     with tempfile.TemporaryDirectory(prefix="c2asm_fileui_") as name:
         tmp = Path(name)
@@ -147,9 +210,16 @@ def run_mode(
             module = compile_module(SOURCE, tmp / f"fileui_{kind}.asm", defines + extra)
             if kind == "asm":
                 assert "_fileui_two:" not in module and "_fileui_b32:" not in module
-            logs[kind] = link_and_run(tmp, kind, module, harness, ("_fileui_row",))
+            logs[kind] = link_and_run(tmp, kind, module, harness, publics)
     assert logs["asm"] == logs["c"], f"{label}: ASM and C reference rows differ"
-    assert len(logs["asm"]) == spec * len(order)
+    rows = spec * len(order)
+    want = b""
+    for cpu in (False, True) if game else ():
+        for mask in GEN_MASKS:
+            free = next((n for n in range(1, 11) if not mask >> (n - 1) & 1), 0)
+            name = b"C" + b"-123456789A"[free : free + 1] if cpu else b"%02d" % free
+            want += bytes((4 if cpu else 2,)) + name + b"\0" if free else b"\0\xa5\xa5\xa5"
+    assert logs["asm"][rows:] == want, (label, logs["asm"][rows:], want)
     for index, tag in enumerate(order):
         case, slot = tag.split("@")
         got = logs["asm"][index * spec : (index + 1) * spec]

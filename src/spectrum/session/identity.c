@@ -14,7 +14,7 @@ uint16_t netchesszx_mqtt_session_id = 0u;
 
 #ifndef SESSION_IDENTITY_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
 #define SESSION_IDENTITY_ASM 1
 #else
 #define SESSION_IDENTITY_ASM 0
@@ -176,5 +176,75 @@ const char *netchesszx_session_start_text(void)
                ? "GAME START WHITE=HOST"
                : "GAME START WHITE=GUEST";
 #endif
+}
+#endif
+
+#if SESSION_IDENTITY_ASM
+uint16_t netchesszx_session_enter_cpu(void) __naked
+{
+#asm
+    ld hl,_netchesszx_session_role
+    ld e,(hl)
+    ld (hl),0
+    ld hl,_netchesszx_host_color
+    ld d,(hl)
+    ld a,(_netchesszx_local_color)
+    ld (hl),a
+    ex de,hl
+    ret
+#endasm
+}
+
+void netchesszx_session_leave_cpu(uint16_t saved) NETCHESSZX_FASTCALL __naked
+{
+    (void)saved;
+#asm
+    ld a,l
+    ld (_netchesszx_session_role),a
+    ld a,h
+    ld (_netchesszx_host_color),a
+    ret
+#endasm
+}
+
+uint8_t netchesszx_session_set_cpu_color(uint8_t local_color)
+    NETCHESSZX_FASTCALL __naked
+{
+    (void)local_color;
+#asm
+    ld a,(_netchesszx_local_color)
+    ld e,a
+    ld a,l
+    ld (_netchesszx_local_color),a
+    ld (_netchesszx_host_color),a
+    ld l,e
+    ret
+#endasm
+}
+#else
+uint16_t netchesszx_session_enter_cpu(void)
+{
+    uint16_t saved = (uint16_t)(((uint16_t)netchesszx_host_color << 8) |
+                                netchesszx_session_role);
+
+    netchesszx_session_role = NETCHESSZX_SESSION_ROLE_HOST;
+    netchesszx_host_color = netchesszx_local_color;
+    return saved;
+}
+
+void netchesszx_session_leave_cpu(uint16_t saved) NETCHESSZX_FASTCALL
+{
+    netchesszx_session_role = (uint8_t)saved;
+    netchesszx_host_color = (uint8_t)(saved >> 8);
+}
+
+uint8_t netchesszx_session_set_cpu_color(uint8_t local_color)
+    NETCHESSZX_FASTCALL
+{
+    uint8_t prev = netchesszx_local_color;
+
+    netchesszx_local_color = local_color;
+    netchesszx_host_color = local_color;
+    return prev;
 }
 #endif

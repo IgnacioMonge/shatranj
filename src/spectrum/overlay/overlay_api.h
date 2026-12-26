@@ -23,9 +23,6 @@
 
 extern uint8_t overlay_code_slot[];
 extern uint8_t spectrum_overlay_loaded_id;
-/* Public exec status is L/uint8_t; 16-bit HL passthrough is wrapper-local. */
-uint8_t spectrum_overlay_exec(uint8_t ovl_id, uint8_t entry_id) NETCHESSZX_CALLEE;
-uint8_t spectrum_overlay_exec_cached(uint8_t ovl_id, uint8_t entry_id) NETCHESSZX_CALLEE;
 void spectrum_frame_wait(void);
 void spectrum_gui_tick(void);
 uint8_t spectrum_key_poll(void);

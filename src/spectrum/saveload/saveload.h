@@ -15,8 +15,7 @@
 #define SPECTRUM_SAVELOAD_LOAD 0u
 #define SPECTRUM_SAVELOAD_SAVE 1u
 #define SPECTRUM_SAVELOAD_ERASE 2u
-#define SPECTRUM_SAVELOAD_JOURNAL_APPEND 3u
-#define SPECTRUM_SAVELOAD_STAGE 4u
+#define SPECTRUM_SAVELOAD_STAGE 3u
 #define SPECTRUM_SAVELOAD_OVERWRITE 0x10u
 /* Recovery operations: RECOVERY entries, plus the cold resume entry that
    lives in CONTROL (RECOVERY_CONTROL selects that overlay). REPLAY is
@@ -39,8 +38,10 @@
 #define SPECTRUM_CONFIG_STATE_INVALID 4u
 #define SPECTRUM_CONFIG_STATE_IO 5u
 
+#if !defined(NETCHESSZX_SDCC_IY) || defined(NETCHESSZX_HOST_TEST)
 uint8_t spectrum_saveload_run(uint8_t entry, const char *name,
-                              const char *buf) NETCHESSZX_CALLEE;
+                              const char *buf);
+#endif
 #ifdef NETCHESSZX_JOURNAL_HOOK
 /* The last run's overlay result. After a failed JOURNAL LOAD, ERR_NEWER means
    an "STJ" file of a version above 2: newer, not damaged. */
@@ -48,9 +49,17 @@ uint8_t spectrum_saveload_run(uint8_t entry, const char *name,
 uint8_t spectrum_saveload_result(void);
 #endif
 
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+/* The firmware has one entry per operation; saveload.c names the overlay. */
+uint8_t spectrum_saveload_write(const char *name, const char *b64) __z88dk_callee;
+/* name is the selected full eight-character basename, without .STJ. */
+uint8_t spectrum_saveload_overwrite(const char *name, const char *b64) __z88dk_callee;
+uint8_t spectrum_saveload_repair(void);
+uint8_t spectrum_saveload_read(const char *name, const char *b64) __z88dk_callee;
+uint8_t spectrum_saveload_erase(const char *name) __z88dk_fastcall;
+#else
 #define spectrum_saveload_write(name, b64) \
     spectrum_saveload_run(SPECTRUM_SAVELOAD_SAVE, (name), (b64))
-/* name is the selected full eight-character basename, without .STJ. */
 #define spectrum_saveload_overwrite(name, b64) \
     spectrum_saveload_run(SPECTRUM_SAVELOAD_OVERWRITE, (name), (b64))
 #define spectrum_saveload_repair() \
@@ -60,9 +69,14 @@ uint8_t spectrum_saveload_result(void);
 #define spectrum_saveload_erase(name) \
     spectrum_saveload_run(SPECTRUM_SAVELOAD_ERASE, (name), \
                           (const char *)0)
+#endif
 #ifdef NETCHESSZX_RECOVERY
 /* b64 == 0 probes for an offerable checkpoint; otherwise stages it (snapshot
    into b64, linked history into SHATJRNL.NEW). See rcv_resume.asm. */
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+uint8_t spectrum_recovery_read(const char *b64) __z88dk_fastcall;
+uint8_t spectrum_recovery_write(const char *b64) __z88dk_fastcall;
+#else
 #define spectrum_recovery_read(b64) \
     spectrum_saveload_run(SPECTRUM_RECOVERY_RESUME | \
                               SPECTRUM_RECOVERY_CONTROL | \
@@ -71,9 +85,11 @@ uint8_t spectrum_saveload_result(void);
 #define spectrum_recovery_write(b64) \
     spectrum_saveload_run(SPECTRUM_RECOVERY_WRITE | SPECTRUM_RECOVERY_DISPATCH, \
                           (const char *)0, (b64))
+#endif
 /* Encodes the live position: output == 0 writes a checkpoint, otherwise
-   the payload goes to output (SAVE) and nothing is written. */
-uint8_t spectrum_recovery_capture(uint8_t flags, char *output);
+   the payload and the name stamp YMDHmm go to output (SAVE, which hands both
+   to spectrum_saveload_write) and nothing is written. */
+uint8_t spectrum_recovery_capture(uint8_t flags, char *output) NETCHESSZX_CALLEE;
 /* Recovery is for interruptions. After a chosen exit by either player (the
    menu disconnect, or the BYE the peer sends) RECOVERY writes a live game as
    the newest, never offered, OVER checkpoint. A lost link, a reset or a power
@@ -83,11 +99,16 @@ void spectrum_recovery_retire(void);
    ctx[0..1] = 3 when black is to move (odd ply: a marker takes the white
    column), 1 when white is; nonzero once the list holds the history or the
    RESTORED marker. */
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+/* black_to_move is 0 or 1. */
+uint8_t spectrum_recovery_replay(uint8_t black_to_move) __z88dk_fastcall;
+#else
 #define spectrum_recovery_replay(black_to_move) \
     spectrum_saveload_run(SPECTRUM_RECOVERY_REPLAY | \
                               SPECTRUM_RECOVERY_DISPATCH, \
                           (const char *)(uintptr_t)((black_to_move) ? 3u : 1u), \
                           (const char *)0)
+#endif
 #else
 #define spectrum_recovery_read(b64) ((void)(b64), 0u)
 #define spectrum_recovery_write(b64) ((void)(b64), 1u)
@@ -99,6 +120,5 @@ void spectrum_recovery_retire(void);
 /* Returns 0 for no file, SAVED, INVALID, or IO. */
 uint8_t netchesszx_config_load_overlay(void);
 uint8_t netchesszx_config_save_overlay(void);
-uint8_t netchesszx_config_defaults_overlay(void);
 
 #endif

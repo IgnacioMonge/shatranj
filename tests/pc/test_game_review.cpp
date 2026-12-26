@@ -1,3 +1,4 @@
+#include "check.h"
 #include "pc/client/game_review.h"
 #include "pc/client/chess_helpers.h"
 #include "pc/client/save_game_store.h"
@@ -15,11 +16,6 @@ extern "C" {
 #include "common/savegame/journal.h"
 }
 
-static int failures;
-static void check(bool ok, const char *label)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); ++failures; }
-}
 static bool write(const QString &path, const QByteArray &bytes)
 {
     QFile file(path);
@@ -235,6 +231,11 @@ int main(int argc, char **argv)
               !error.contains(QStringLiteral("token")), "PGN missing result: plies read, no token");
     check(!loadPgn("[Event \"Torneo\"] $1 *") && !error.contains(QStringLiteral("Torneo")),
           "PGN early NAG: no stale tag value");
+    check(loadPgn("[SourceVersionDate \"2026.12.25\"]\n1.e4 e5 *") &&
+          game.positions.size() == 3, "PGN tag name longer than 15 chars accepted");
+    check(loadPgn("\xef\xbb\xbf[Event \"BOM\"]\n1.e4 *") &&
+          game.positions.size() == 2, "PGN UTF-8 BOM accepted");
+    check(!loadPgn("\xef\xbb" "1.e4 *"), "PGN truncated UTF-8 BOM rejected");
 
     netchesszx_rules_reset();
     netchesszx_rules_play("e2e4");

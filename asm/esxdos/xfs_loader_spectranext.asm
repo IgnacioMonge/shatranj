@@ -1,13 +1,14 @@
-; Resident Spectranext XFS seam used only by the overlay/DAT loader.
-; Product file operations link the complete driver adapter in their 4 KiB
-; overlay pages, while both implementations share the fixed low-RAM state.
+; Resident Spectranext XFS seam: the opens, read, close and seek the overlay/DAT
+; loader needs. The overlays link against it and bring only the other driver
+; entries they call (tools/gen_xfs_overlay_adapters.py), so the labels without
+; underscore keep the names and contracts of the driver's lib/xfs_compat.
 ;
 ; The loader keeps SHATRANJ.DAT open for the whole session (_spxn_dat_id =
 ; fd+1) so a direct HTTP(S) launch downloads it once. A read-only borrow of
 ; that descriptor is an ordinary active FILE whose fd matches the id: the
 ; close detaches it instead of issuing VCLOSE. Borrows live only between
-; _spxn_dat_bind and the caller's close, and no code that links the overlay
-; adapter runs in between; release (startup failure, fatal) is the only VCLOSE.
+; _spxn_dat_bind and the caller's close; release (startup failure, fatal) is
+; the only VCLOSE.
 
 SECTION code_user
 
@@ -27,21 +28,28 @@ PUBLIC _esx_handle
 PUBLIC _esx_buf
 PUBLIC _esx_count
 PUBLIC _esx_result
+PUBLIC xfs_open
+PUBLIC xfs_select_slot0
+PUBLIC xfs_clear_state
+PUBLIC xfs_publish_handle
 
 EXTERN _spxn_regs
 EXTERN _spxn_rom_hlcall
 EXTERN _spxn_rom_ixcall
 EXTERN _spxn_rom_error_clear
 EXTERN _spxn_dat_id
+EXTERN ovl_spxn_wait_space_up
 
 defc ROM_OPEN     = $3EB1
 defc ROM_READ     = $3EC9
 defc ROM_LSEEK    = $3ECF
 defc ROM_VCLOSE   = $3ED2
+defc ROM_CLOSEDIR = $3EDB
 defc ROM_SETMOUNTPOINT = $3EE7
 defc ROM_SPECTRANEXT = $3EF0
 defc XFS_RDONLY_DE = $0001
 defc KIND_FILE = 1
+defc KIND_DIR = 2
 
 IFNDEF SPXN_XFS_STATE_BASE
     ERROR "define SPXN_XFS_STATE_BASE from the consumer memory map"
@@ -80,9 +88,12 @@ xfs_open_args:
     ld a, 1
     ld de, XFS_RDONLY_DE
     ld bc, 0
+    jr xfs_open_mount
 
+; HL=path, A=mode (1 read, 2 write), DE and BC=OPEN flags: open on slot 0.
 xfs_open:
-    ld (active_path), hl
+    or a
+xfs_open_mount:
     push hl
     push de
     push bc
@@ -100,9 +111,7 @@ xfs_open_restore_args:
     pop bc
     pop de
     pop hl
-    ld (active_path), hl
     call nc, xfs_select_slot0   ; flags still hold the entry carry
-    ld hl, (active_path)
     ld (_spxn_regs + 5), hl
     ld (_spxn_regs + 3), de
     ld (_spxn_regs + 1), bc
@@ -110,15 +119,12 @@ xfs_open_restore_args:
     ld hl, ROM_OPEN
     call _spxn_rom_ixcall
     bit 0, l
-    jr nz, xfs_open_fail
+    jp nz, xfs_clear_state
     ld a, (_spxn_regs)
     ld (active_fd), a
     ld a, KIND_FILE
     ld (active_kind), a
     jp xfs_publish_handle
-xfs_open_fail:
-    call xfs_clear_state
-    ret
 
 ; void esx_fread(void)
 _esx_fread:
@@ -152,20 +158,36 @@ _esx_fclose:
     ld a, (active_kind)
     or a
     jr z, xfs_close_fail
+    cp KIND_DIR
     ld a, (active_fd)
-    inc a
-    jr z, xfs_close_phys        ; ROM fd $FF can never be the retained id
+    ld hl, ROM_CLOSEDIR
+    jr z, xfs_close_phys
     ld hl, _spxn_dat_id
+    inc a
+    jr z, xfs_close_file        ; ROM fd $FF can never be the retained id
     cp (hl)
-    jr z, xfs_close_done        ; borrowed DAT: detach only
-xfs_close_phys:
-    ld a, (active_fd)
-    call xfs_vclose
-    ret nz
-xfs_close_done:
+    jr z, xfs_clear_state       ; borrowed DAT: detach only
+xfs_close_file:
+    dec a
+    call xfs_vclose             ; VCLOSE consumes the descriptor even on carry
+    push hl
     call xfs_clear_state
-    ld hl, 0
+    pop hl
     ret
+xfs_close_phys:
+    call xfs_close_rom          ; CLOSEDIR retains ownership on carry for retry
+    ret nz
+; Returns HL=0, the close's success.
+_spxn_xfs_init:
+xfs_clear_state:
+    xor a
+    ld (_esx_handle), a
+    ld h, a
+    ld l, a
+    ld (active_fd), hl          ; and active_kind
+    ld (active_mode), a
+    ret
+
 xfs_open_restore_fail:
     pop af
     pop bc
@@ -180,9 +202,10 @@ xfs_close_fail:
 
 ; A=fd. Z with HL=0 when closed, NZ with HL=$00FF when the ROM refused.
 xfs_vclose:
+    ld hl, ROM_VCLOSE
+xfs_close_rom:
     ld (_spxn_regs), a
     call _spxn_rom_error_clear
-    ld hl, ROM_VCLOSE
     call _spxn_rom_hlcall
     bit 0, l
     ld hl, 0
@@ -226,7 +249,20 @@ dat_bind_free:
     ld a, KIND_FILE
     ld (active_kind), a
     ld (active_mode), a         ; mode 1 = read-only
-    jp _spxn_xfs_fseek
+dat_bind_seek:
+    call ovl_spxn_wait_space_up
+    push hl
+    call _spxn_xfs_fseek
+    pop de
+    ld a, l
+    or a
+    ret nz
+    ld a, 0x7f
+    in a, (0xfe)
+    rra
+    jr c, dat_bind_fail
+    ex de, hl
+    jr dat_bind_seek
 dat_bind_fail:
     ld hl, 0
     ret
@@ -283,23 +319,11 @@ defc _esx_handle = SPXN_XFS_STATE_BASE
 defc _esx_buf = SPXN_XFS_STATE_BASE + 1
 defc _esx_count = SPXN_XFS_STATE_BASE + 3
 defc _esx_result = SPXN_XFS_STATE_BASE + 5
-defc active_path = SPXN_XFS_STATE_BASE + 7
 defc active_fd = SPXN_XFS_STATE_BASE + 11
 defc active_kind = SPXN_XFS_STATE_BASE + 12
 defc active_mode = SPXN_XFS_STATE_BASE + 13
 defc _spxn_xfs_state_end = SPXN_XFS_STATE_BASE + 20
 defc _spxn_xfs_dir_scratch = SPXN_XFS_DIR_SCRATCH
-
-_spxn_xfs_init:
-xfs_clear_state:
-    xor a
-    ld (_esx_handle), a
-    ld (active_fd), a
-    ld (active_kind), a
-    ld (active_mode), a
-    ld (active_path), a
-    ld (active_path + 1), a
-    ret
 
 xfs_publish_handle:
     ld a, (active_fd)

@@ -1,18 +1,10 @@
+#include "check.h"
 #include "pc/client/desktop_session_controller.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 
 #include <cstdio>
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 int main(int argc, char **argv)
 {
@@ -134,6 +126,47 @@ int main(int argc, char **argv)
     dropOnSend = false;
     check(!interrupted.pump() && interruptedSends == sendsAfterDrop,
           "invalidated MQTT batch and followups are not resumed");
+
+    // S-8: isDeliveryPending becomes false once control timeout sends NACK TIMEOUT.
+    DesktopSessionController timedOut;
+    DesktopSessionController::Callbacks timeoutCallbacks;
+    uint8_t seenDeliveryId = 0u;
+    QByteArray timeoutSent;
+    timeoutCallbacks.send =
+        [&](DesktopSessionController::Mode, const SessionAction &,
+            const QByteArray &payload) {
+            timeoutSent.append(payload);
+            return true;
+        };
+    timeoutCallbacks.game =
+        [&](DesktopSessionController::Mode, uint8_t kind, uint8_t deliveryId,
+            uint16_t, const QByteArray &, QVector<DesktopSessionFollowup> &) {
+            if (kind == SESSION_DELIVER_REMOTE_MOVE) {
+                seenDeliveryId = deliveryId;
+            }
+        };
+    timedOut.setCallbacks(timeoutCallbacks);
+    check(timedOut.initializeDirect(SESSION_ROLE_GUEST,
+                                    SESSION_COLOR_UNKNOWN) &&
+              timedOut.linkUp(1u),
+          "S-8 init direct guest");
+    timedOut.receiveDirect(1u, QByteArrayLiteral("HELLO DIRECT HOST WHITE=HOST"));
+    timedOut.pump();
+    timedOut.receiveDirect(1u, QByteArrayLiteral("GAME START WHITE=HOST"));
+    timedOut.pump();
+    timedOut.receiveDirect(1u, QByteArrayLiteral("MOVE 1 e2e4"));
+    timedOut.pump();
+    check(seenDeliveryId != 0u && timedOut.isDeliveryPending(seenDeliveryId),
+          "S-8 delivery pending while remote move awaits result");
+    QElapsedTimer deadlineWait;
+    deadlineWait.start();
+    while (!timeoutSent.contains("NACK 1 TIMEOUT") && deadlineWait.elapsed() < 4000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    check(timeoutSent.contains("NACK 1 TIMEOUT") &&
+              !timedOut.isDeliveryPending(seenDeliveryId) &&
+              !timedOut.isDeliveryPending(0u),
+          "S-8 control timeout clears pending deliveryId");
 
     if (failures != 0) {
         return 1;

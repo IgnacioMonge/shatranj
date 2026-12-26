@@ -1,12 +1,25 @@
+; Balance the 94 bytes moved to FILEUI before the CPU loan at 0x9000.
+; Keep these 94 bytes of shared text routines below that window.
+IFDEF NETCHESSZX_CLASSIC_BOOT
+SECTION code_home
+ELSE
+IFDEF NETCHESSZX_SPECTRANEXT
+SECTION code_home
+ELSE
 SECTION code_user
+ENDIF
+ENDIF
 
 PUBLIC _spectrum_append_text
 PUBLIC _spectrum_append_u16
 PUBLIC _spectrum_streq
+PUBLIC _netchess_text_is
 EXTERN session_reply_copyz
 
 ; uint8_t spectrum_streq(const char *a, const char *b) __z88dk_callee
 ; SDCC/IY stack: [return][a][b]; leave only return for RET.
+; uint8_t netchess_text_is(const char *text, const char *token) is the same test.
+_netchess_text_is:
 _spectrum_streq:
     pop af
     pop de

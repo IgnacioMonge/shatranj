@@ -20,6 +20,7 @@ void spectrum_gui_hide_board_pieces(void);
 extern uint8_t spectrum_gui_board_pieces_visible;
 extern uint8_t spectrum_gui_about_visible_state;
 extern uint8_t spectrum_gui_side_panels_visible_state;
+extern uint8_t setup_restart_requested;
 #if defined(NETCHESSZX_BOARD_3D) && !defined(NETCHESSZX_HOST_TEST)
 extern uint8_t next3d_mode;
 #endif
@@ -107,7 +108,8 @@ uint8_t gui_log_restore_side_panels_ovl(uint8_t *ctx) __z88dk_fastcall
     (void)ctx;
     spectrum_gui_about_visible_state = 0u;
     spectrum_gui_side_panels_visible_state = 1u;
-    spectrum_info_show_game(SPECTRUM_PANEL_CHAT);
+    spectrum_info_show_game(setup_restart_requested & 4u ?
+                            SPECTRUM_PANEL_ANALYSIS : SPECTRUM_PANEL_CHAT);
     spectrum_render_moves(move_lines);
     spectrum_render_chat(chat_lines);
     return 1u;
@@ -163,12 +165,11 @@ uint8_t gui_log_apply_move_ovl(uint8_t *ctx) __z88dk_fastcall
 }
 #endif
 
-/* Classic and Next run gui_log_add_move_ovl as hand-written Z80;
+/* The firmware runs gui_log_add_move_ovl as hand-written Z80;
    GUI_LOG_ADD_ASM=0 builds its C, the host path and the reference of
    tests/tools/test_c2asm_gui_log_add_ovl.py. */
 #ifndef GUI_LOG_ADD_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define GUI_LOG_ADD_ASM 1
 #else
 #define GUI_LOG_ADD_ASM 0

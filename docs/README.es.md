@@ -6,32 +6,41 @@ El repositorio incluye el código compartido del juego, los cuatro clientes,
 recursos, herramientas de empaquetado y pruebas. Los paquetes listos para usar
 están en la [última release](https://github.com/IgnacioMonge/shatranj/releases/latest).
 
+[Compilación y pruebas](#compilación-y-pruebas) · [Mapa del código](#mapa-del-código) · [Referencia](#referencia)
+
+En el repositorio de desarrollo, `docs/INDEX.md` reúne los contratos internos,
+las pruebas realizadas y el trabajo pendiente.
+
 ## Requisitos
 
 - GNU Make, una shell POSIX y un compilador C99 para las pruebas de host.
 - Python 3.10 o posterior con Pillow para generar recursos y probar herramientas.
 - z88dk `v24860-762578732` para Spectrum. CI fija esa versión de la herramienta.
-- Qt 6, CMake y un compilador C++ compatible para escritorio; consulta las
+- Qt 6.10 o posterior, CMake y un compilador C++ compatible para escritorio. Consulta las
   [instrucciones por plataforma](../client/README.es.md).
 - El SDK del driver SpectraNext para el cartucho, indicado mediante `SPXN_DIR`.
 
 ## Compilación y pruebas
 
-Ejecuta los targets desde la raíz del repositorio:
+Antes de compilar para Spectrum, inicializa el submódulo UartZX en su revisión
+fijada. Las pruebas completas también requieren `chess==1.11.2` y `z80==1.2.0`.
+Ejecuta los comandos que necesites desde la raíz del repositorio.
 
 ```sh
+git submodule update --init --recursive
+make preflight     # Comprobar el compilador y los paquetes Python
 make test          # Pruebas de host y vectores Z80
 make client-test   # Compilar y probar el cliente Qt
 make tap           # Classic: release/SHATRANJ.tap, .OVL y .DAT
-make nex           # Next: NEX autocontenido
+make nex           # Next (2 MB): NEX autocontenido
 make client        # Empaquetar el cliente de escritorio
 make full-check    # Host, límites de módulos, ABI y memoria
 ```
 
-`full-check` ya incluye Classic y Next. Para paquetes de release se usa
-`make release-check`: las mismas comprobaciones con el presupuesto de
-optimización del compilador de release. Conserva juntos el TAP, OVL y DAT
-de Classic de una misma compilación.
+`full-check` ya incluye Classic y Next. `make release-check` ejecuta las mismas
+comprobaciones con el presupuesto fijado de `MAX_ALLOCS_PER_NODE=50000` de
+release y baselines. Conserva juntos el TAP, OVL y DAT de Classic de una misma
+compilación.
 
 Instalador y paquetes HTTP(S) de Spectranext:
 
@@ -46,20 +55,22 @@ recursos y los requisitos de firmware. Puedes pasar `PORT`, `MQTT_HOST`,
 
 ## Mapa del código
 
-| Directorio | Contenido |
-| --- | --- |
-| `src/common/` | Ajedrez, protocolo, sesión y formato de partidas compartidos |
-| `src/spectrum/`, `asm/` | Runtime Spectrum, overlays y ensamblador por plataforma |
-| `src/pc/`, `client/` | Aplicación Qt y entradas de compilación de escritorio |
-| `assets/` | Gráficos, fuentes e iconos del juego |
-| `tools/`, `packaging/` | Generación de recursos, validación y empaquetado |
-| `tests/` | Pruebas de regresión y fixtures |
+| Área | Código | Pruebas y ejemplos |
+| --- | --- | --- |
+| Reglas y partidas | [Ajedrez](../src/common/chess/) · [Archivos](../src/common/savegame/) | [Comunes](../tests/common/) · [Reglas](../tests/rules/) · [Pareja STJ](../tests/fixtures/stj/) · [Partidas](../examples/games/) |
+| Red | [Protocolo](../src/common/protocol/) · [Sesión](../src/common/session/) | [Mensajes](../tests/net/) · [Casos compartidos](../tests/session/) |
+| Spectrum | [Ejecución](../src/spectrum/) · [Ensamblador](../asm/) · [CX1.0](../asm/chess/cx5/) | [Host](../tests/spectrum/) · [Partidas enlazadas](../tests/tools/test_computer_play.py) |
+| Qt | [Aplicación](../src/pc/client/) · [Compilación](../client/) | [Escritorio](../tests/pc/) |
+| Recursos y distribución | [Gráficos](../assets/) · [Herramientas](../tools/) · [Paquetes](../packaging/) | [Herramientas y vectores](../tests/tools/) |
 
 ## Referencia
 
 - [Protocolo de red](wire-contract.md): mensajes Direct TCP y MQTT, y compatibilidad.
 - [Comprobaciones ABI](abi-guard.md): contratos de overlays Classic y Next.
 - [Comprobaciones de tamaño](size-report.md): límites de memoria y referencias.
-- [1.5 Move by Move](releases/1.5.md): notas de la release.
+- [Despliegue de Spectranext](spectranext-direct.md) y [puertos de juego de Qt](qt-game-ports.md).
+- [Motor CX1.0](engine.md): niveles, THINK, resultados de pruebas y mapa de memoria (en inglés).
+- [1.6 Thinking Ahead](releases/1.6.es.md): notas de la release.
+- [1.5 Move by Move](releases/1.5.es.md): notas de la release.
 - [1.4 Open Match](releases/1.4.md): notas de la release.
 - [Changelog](../CHANGELOG.md): cambios publicados y pendientes.

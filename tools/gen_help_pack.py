@@ -35,7 +35,7 @@ INDEX_NUM_ATTR = 0x45
 INDEX_TEXT_ATTR = 0x07
 
 # Special indices in timer_ikkle_packed that do not render their ASCII glyph
-# (e.g. index 6 '&' and 32 '@' render a hollow box, 3..5 are custom HUD glyphs).
+# (32 '@' renders a hollow box, 3..5 are custom HUD glyphs, 6 '&' a small 'a').
 FORBIDDEN_CHARS = frozenset("#$%&@")
 
 
@@ -79,15 +79,7 @@ def encode_index_page(allowed: frozenset[str]) -> bytes:
     buf = bytearray()
     buf += validate_span(34, 37, HEADER_ATTR, "SHATRANJ HELP", allowed=allowed, context="p0 header")
     buf += bytes([CMD_HLINE, 5])
-    topics = (
-        "CONNECTION SETUP",
-        "GAME SETUP",
-        "BOARD + MOVES",
-        "TEXT LINE + OFFERS",
-        "TOP MENU (CAPS+1)",
-        "SAVES, FILES + LINKS",
-        "REVIEW SETUP/PLAY",
-    )
+    topics = tuple(header.split(". ", 1)[1] for header, _ in TOPICS)
     for idx, title in enumerate(topics):
         row = 6 + idx
         abs_y = row * 8 + 2
@@ -95,10 +87,11 @@ def encode_index_page(allowed: frozenset[str]) -> bytes:
         buf += validate_span(abs_y, 39, INDEX_TEXT_ATTR, title, allowed=allowed, context=f"p0 t{idx + 1} title")
     buf += bytes([CMD_HLINE, 14])
     quick = (
-        ("EDIT ", "GAME: CAPS+1 FOR MENU"),
+        ("MOVE ", "ARROWS / QAOP / 5-8"),
         ("SPACE", "PICK PIECE / SQUARE"),
         ("ENTER", "TYPE MOVE OR CHAT"),
-        ("BREAK", "CAPS+SPC CLOSES / NO"),
+        ("EDIT ", "CAPS+1: OPEN TOP MENU"),
+        ("BREAK", "CAPS+SPC: CANCEL/EXIT"),
     )
     for idx, (key, desc) in enumerate(quick):
         abs_y = 122 + idx * 6
@@ -146,35 +139,35 @@ def encode_topic_page(
 
 TOPICS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
-        "1. CONNECTION SETUP",
+        "1. SETUP + OPTIONS",
         (
-            ("GAME ", "CREATE / JOIN / REVIEW"),
-            ("LINK ", "DIRECT: IP + PORT"),
-            ("", "MQTT: ROOM + BROKER"),
-            ("MATCH", "SPECTRANEXT 1.2+ LOBBY"),
-            ("TIME ", "RTC OR UTC OFFSET"),
-            ("NAME ", "10 CHARS MAX"),
-            ("KEYS ", "UP/DOWN MOVE FOCUS"),
-            ("", "LEFT/RIGHT WITHIN ROW"),
-            ("", "ENTER/SPC SET OR EDIT"),
-            ("SAVE ", "STORE / EDIT: CHANGE"),
-            ("START", "CONNECT / REVIEW: LOAD"),
+            ("GAME ", "CREATE/JOIN/REVIEW/CPU"),
+            ("", "NO WIFI: REVIEW/CPU"),
+            ("LINK ", "DIRECT/MQTT/MATCH"),
+            ("TIME ", "RTC/UTC  NAME: 10 MAX"),
+            ("PLAY ", "NOTAT E2E4 / SAN E4"),
+            ("", "COLOR W/B (NOT JOIN)"),
+            ("LOOK ", "VIEW 2D/3D, SOUND"),
+            ("", "5 BOARDS, 3 SETS, HINT"),
+            ("KEYS ", "ARROWS MOVE, ENT SET"),
+            ("SAVE ", "STORE, EDIT CHANGES"),
+            ("START", "PLAY/CONNECT/LOAD"),
         ),
     ),
     (
-        "2. GAME SETUP",
+        "2. PLAY VS CPU",
         (
-            ("NOTAT", "COORD E2E4 / SAN E4"),
-            ("COLOR", "WHITE/BLACK (NOT JOIN)"),
-            ("VIEW ", "2D / 3D"),
-            ("SOUND", "ON/OFF (REVIEW: OFF)"),
-            ("BOARD", "5 COLOR THEMES"),
-            ("SET  ", "ULA PIECES BY VIEW"),
-            ("2D   ", "BERRY SPICY PIXEL"),
-            ("3D   ", "CLASSIC ISOMET SCULPT"),
-            ("NEXT ", "CALIF MPCHESS TOTOY"),
-            ("HINT ", "LEGAL DOTS IN PLAY"),
-            ("HELP ", "OPENS THIS MANUAL"),
+            ("CORE ", "CX1.0 (NEXT: CX+1.0)"),
+            ("LEVEL", "0-2: 1-PLY + MISTAKES"),
+            ("", "3-4: 2-3 PLY + NOISE"),
+            ("", "5-9: 2-10S + BOOK"),
+            ("THINK", "ON BY DEFAULT (SETUP)"),
+            ("", "PONDERS (YELLOW RING)"),
+            ("BREAK", "MAKES CPU MOVE NOW"),
+            ("PANEL", "ANALYSIS SHOWS LINE"),
+            ("MENU ", "FILE: SAVE/LOAD C1-CA"),
+            ("", "GAME: RESET / LEAVE"),
+            ("DRAW ", "ACCEPTS 20+, OFFERS 40"),
         ),
     ),
     (
@@ -183,73 +176,77 @@ TOPICS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("MOVE ", "ARROWS / QAOP / 5-8"),
             ("SPACE", "PICK PIECE, THEN PLAY"),
             ("", "SAME SQUARE CANCELS"),
-            ("PROMO", "<> OR Q/R/B/N + ENTER"),
-            ("HINTS", "DOTS ON LEGAL SQUARES"),
-            ("FLIP ", "ROTATES BOARD VIEW"),
-            ("VIEW ", "TOGGLES 2D / 3D BOARD"),
+            ("PROMO", "ARROWS CYCLE Q/R/B/N"),
+            ("", "ENTER PLAYS, BREAK NO"),
             ("ENTER", "OPENS > INPUT LINE"),
-            ("BREAK", "CANCELS > OR PICK"),
+            ("TYPE ", "E2E4, E7E8N OR SAN E4"),
+            ("CHAT ", "OTHER TEXT (NET ONLY)"),
+            ("", "UP/DN RECALLS HISTORY"),
+            ("CMDS ", "/DRAW /RESIGN"),
+            ("", "/TAKEBACK /COMMENT"),
         ),
     ),
     (
-        "4. TEXT LINE + OFFERS",
+        "4. TOP MENU (CAPS+1)",
         (
-            ("ENTER", "OPENS > PROMPT LINE"),
-            ("MOVE ", "TYPE E2E4 OR SAN (E4)"),
-            ("", "PRESS ENTER TO SEND"),
-            ("CHAT ", "OTHER TEXT SENDS CHAT"),
-            ("OFFER", "CAPS+1 -> OFFER TAB"),
-            ("TKBCK", "REQUEST 1-PLY UNDO"),
-            ("DRAW ", "OFFER OR ACCEPT DRAW"),
-            ("RESGN", "CONFIRM WITH Y"),
-            ("NOTE ", "ADD NOTE TO SAVED STJ"),
-            ("BREAK", "CLOSES > PROMPT"),
-        ),
-    ),
-    (
-        "5. TOP MENU (CAPS+1)",
-        (
-            ("OPEN ", "EDIT (CAPS+1) TOGGLES"),
-            ("TABS ", "LEFT/RIGHT PICK TAB"),
-            ("ITEMS", "UP/DN + ENTER/SPC GO"),
-            ("FILE ", "SAVE/LOAD/FAV BROWSER"),
-            ("NTWRK", "DISCN OR RESET MATCH"),
-            ("OFFER", "TKBCK DRAW RESGN NOTE"),
+            ("OPEN ", "CAPS+1: <> UP/DN ENT"),
+            ("FILE ", "SAVES (CPU: SAVE/LOAD)"),
+            ("NTWRK", "NET: DISCN / RESET"),
+            ("GAME ", "CPU: RESET / LEAVE"),
+            ("OFFER", "TKBCK(NET) DRAW RESGN"),
+            ("", "NOTE: STJ COMMENT"),
             ("THEME", "BOARD ASSET HINTS FLIP"),
-            ("", "VIEW + MUTE/SOUND"),
-            ("STATS", "RECORD + GAME CLOCK"),
-            ("INFO ", "HELP MANUAL / ABOUT"),
+            ("", "VIEW 2D/3D, MUTE/SOUND"),
+            ("STATS", "CAPTURES + CLOCKS"),
+            ("INFO ", "HELP / ABOUT"),
+            ("", "C: CHANGELOG (ZX/SPXN)"),
         ),
     ),
     (
-        "6. SAVES + LINKS",
+        "5. NETWORK + SYNC",
         (
-            ("FILE ", "OPENS SAVED GAMES DIR"),
-            ("", "STJ PLAY / PGN STUDY"),
-            ("ENTER", "SAVE OR LOAD SLOT"),
-            ("F KEY", "TOGGLES * FAVOURITE"),
-            ("E KEY", "ERASES SELECTED FILE"),
-            ("S KEY", "SAVE / OVERWRITE? Y/N"),
-            ("NET  ", "DIRECT TCP OR MQTT"),
-            ("", "ROOM CODE RECONNECTS"),
-            ("SYNC ", "AUTO RECOVERY ON DROP"),
-            ("BREAK", "CANCELS WAIT OR EXIT"),
+            ("ROLE ", "CREATE HOSTS / JOIN"),
+            ("LAN  ", "DIRECT: HOST IP:PORT"),
+            ("MQTT ", "ROOM NC/D/E + 4 HEX"),
+            ("", "ENT ON BROKER: C/D/E"),
+            ("MATCH", "SPXN 1.2+ LOBBY"),
+            ("", "CODE: PRIVATE PAIRING"),
+            ("OFFER", "60S FOR RIVAL Y/N"),
+            ("SYNC ", "AUTO-SAVE EACH MOVE"),
+            ("", "HOST: RESUME? ON DROP"),
+            ("VS   ", "PEER MACHINE TYPE"),
+            ("BREAK", "ABORTS WAIT TO SETUP"),
         ),
     ),
     (
-        "7. REVIEW SETUP/PLAY",
+        "6. SAVES + FILES",
+        (
+            ("OPEN ", "TAB -> FILE IN GAME"),
+            ("SLOTS", "NET 01-10 / CPU C1-CA"),
+            ("SAVE ", "ENT/S ON SLOT (Y/N)"),
+            ("LOAD ", "NET: ENT ASKS RIVAL"),
+            ("", "CPU: FILE->LOAD RESUME"),
+            ("E KEY", "ERASES FILE (Y/N)"),
+            ("F KEY", "* FAVOURITE (REVIEW)"),
+            ("NOTE ", "OFFER->NOTE ON MOVE"),
+            ("FILES", "STJ PLAY / PGN STUDY"),
+            ("BREAK", "CLOSES BROWSER"),
+        ),
+    ),
+    (
+        "7. REVIEW + STUDY",
         (
             ("LIST ", "ALL / PGN / SAVED"),
-            ("AUTO ", "PLAY ON LOAD"),
-            ("EVERY", "1-99 SEC WITH AUTO ON"),
-            ("NOTES", "SHOW MOVE COMMENTS"),
-            ("INFO ", "SHOW GAME DETAILS"),
-            ("KEYS ", "O/P STEP, Q/A 1ST/LAST"),
+            ("AUTO ", "PLAY ON LOAD (1-99S)"),
+            ("PANEL", "NOTES + INFO (SETUP)"),
+            ("KEYS ", "O/P <> STEP, Q/A ENDS"),
+            ("", "OTHER KEY PAUSES PLAY"),
             ("TAB  ", "FILE PLAY THEME HELP"),
-            ("FILE ", "OPEN ANOTHER PGN / STJ"),
-            ("PLAY ", "START/STOP OR GOTO"),
+            ("FILE ", "OPEN PGN OR STJ"),
+            ("PLAY ", "START/STOP, GOTO PLY"),
             ("THEME", "BOARD ASSET FLIP VIEW"),
             ("", "COORD/SAN"),
+            ("EXIT ", "TAB->EXIT OR BREAK"),
         ),
     ),
 )

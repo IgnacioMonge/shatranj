@@ -1,4 +1,4 @@
-; Private, banked Next renderer. The bridge owns DI/EI and restores MMU0/1/2/4.
+; Private, banked Next renderer. The bridge owns DI/EI and restores MMU0/1/2.
 ; All mutable state is outside the executable; no ROM/resident calls.
 INCLUDE "asm/next/board3d_contract.inc"
 PUBLIC b3_entry, b3_end
@@ -41,10 +41,10 @@ b3_old_rank     EQU B3_VARS+54
 b3_height4      EQU B3_VARS+55
 b3_coord_filter EQU B3_VARS+56 ; 0=full 64px, 1=delta 256px, 2=skip
 b3_qbox         EQU B3_VARS+57 ; 4-byte scratch quad bbox
-b3_snapshots    EQU 0x8000     ; 128 bytes per framebuffer, in MMU4
-b3_valid        EQU 0x8100     ; one validity byte per framebuffer
-b3_saved_style  EQU 0x8102
-b3_saved_coord  EQU 0x8104
+b3_snapshots    EQU B3_BOARD-256 ; one 128-byte copy per framebuffer
+b3_valid        EQU B3_VARS+61
+b3_saved_style  EQU B3_VARS+63
+b3_saved_coord  EQU B3_VARS+65
 b3_initialized  EQU B3_VARS+255
 
 b3_entry:
@@ -94,8 +94,6 @@ b3_reset_front:
     pop af
     ld (b3_front), a
     xor a
-    ld (b3_valid), a
-    ld (b3_valid+1), a
     dec a
     ld (b3_saved_coord), a
     ld (b3_saved_coord+1), a
@@ -128,7 +126,7 @@ b3_changed:
     xor a
     ret
 
-; Resident presentation cache lives above A000, outside all borrowed MMUs.
+; SYNC reads the presentation cache before mapping a framebuffer.
 b3_sync:
     ld de, B3_BOARD
     ld b, 128
@@ -593,13 +591,13 @@ b3_changed_piece:
     ld (hl), d
     inc hl
     ld a, d
-    add a, (iy+3)
+    add a, (iy+0)
     ld (hl), a
     inc hl
     ld (hl), e
     inc hl
     ld a, e
-    add a, (iy+4)
+    add a, (iy+1)
     ld (hl), a
     call b3_add_erase_box
     ld hl, b3_union_left
@@ -1125,7 +1123,7 @@ b3_clip_done:
     pop hl
     ret
 
-; One presentation square, one independent ZX0 frame, far-to-near order.
+; One presentation square, one independent Compact frame, far-to-near order.
 ; Skip empty and clipped-out squares in-kernel without yielding to bridge.
 b3_piece:
     ld a, (b3_index)
@@ -1146,9 +1144,9 @@ b3_piece:
     ld (b3_left), a
     ld a, e
     ld (b3_top), a
-    ld a, (iy+3)
+    ld a, (iy+0)
     ld (b3_width), a
-    ld a, (iy+4)
+    ld a, (iy+1)
     srl a
     srl a
     ld (b3_height4), a
@@ -1159,7 +1157,7 @@ b3_piece:
     ld b, a
     ld a, (b3_left)
     ld c, a
-    add a, (iy+3)
+    add a, (iy+0)
     cp b
     jp c, b3_piece_skip
     jp z, b3_piece_skip
@@ -1171,7 +1169,7 @@ b3_piece:
     ld b, a
     ld a, (b3_top)
     ld c, a
-    add a, (iy+4)
+    add a, (iy+1)
     cp b
     jp c, b3_piece_skip
     jp z, b3_piece_skip
@@ -1180,18 +1178,27 @@ b3_piece:
     jp c, b3_piece_skip
     jp z, b3_piece_skip
 b3_piece_decode:
-    ; Neighbouring pawns on one rank share a frame in the private scratch page.
+    ; Neighbouring pawns on one rank share a frame in the kernel scratch buffer.
     ld hl, (b3_decoded_frame)
-    push iy
+    push ix
     pop de
     or a
     sbc hl, de
     jr z, b3_piece_ready
     ld (b3_decoded_frame), de
-    ld a, (iy+0)
+    ; The four banks fit a 16-bit offset. MMU0 takes its top three bits.
+    ld l, (ix+0)
+    ld h, (ix+1)
+    ld a, h
+    rlca
+    rlca
+    rlca
+    and 7
+    add a, B3_RESOURCE_PAGE
     call b3_map_source
-    ld l, (iy+1)
-    ld h, (iy+2)
+    ld a, h
+    and 31
+    ld h, a
     ld de, B3_SCRATCH
     call b3_dzx0_standard
 b3_piece_ready:
@@ -1397,7 +1404,7 @@ b3_piece_opaque_group:
     jp b3_piece_group_done
 
 ; A = piece character, E = display square. Carry means no sprite.
-; Return IY = frame descriptor, D/E = left pair column/top row.
+; Return IX = frame, IY = shared geometry, D/E = left pair column/top row.
 b3_piece_geometry:
     cp 'A'
     ret c
@@ -1420,7 +1427,7 @@ b3_piece_known:
     add a, d
     add a, c
     ld d, a
-    ld e, 7
+    ld e, 3
     DEFB 0xed, 0x30
     ex de, hl
     ld a, (b3_style)
@@ -1437,14 +1444,20 @@ b3_piece_known:
 b3_piece_frame:
     add hl, de
     push hl
+    pop ix
+    ld e, (ix+2)
+    ld d, 0
+    ld hl, b3_geometry
+    add hl, de
+    push hl
     pop iy
     pop de
     ld a, e
     call b3_center_at
-    ld a, (iy+5)
+    ld a, (iy+2)
     add a, d
     ld d, a
-    ld a, (iy+6)
+    ld a, (iy+3)
     add a, e
     ld e, a
     or a
@@ -1755,7 +1768,7 @@ b3_next_column:
     DEFB 0xed, 0x92, 0x51
     ret
 
-; Einar Saukas' classic ZX0 v1 forward decoder; each asset stays in one page.
+; TramaZX Compact short, derived from ZX0 (tools/tramazx/LICENSE-zx0).
 b3_dzx0_standard:
     ld bc, 0xffff
     push bc
@@ -1782,6 +1795,7 @@ b3_dzx0_new_offset:
     pop af
     xor a
     sub c
+    cp 256-TRAMAZX_END
     ret z
     ld b, a
     ex af, af'
@@ -1806,9 +1820,11 @@ b3_dzx0_elias_skip:
     ret c
 b3_dzx0_elias_backtrack:
     add a, a
-    rl c
-    rl b
+    rl c                       ; --short checks every Elias value
     jr b3_dzx0_elias_loop
 
 INCLUDE "next_3d_runtime_defs.inc"
 b3_end:
+B3_SCRATCH EQU b3_end             ; dictionary ends at DE-1
+ASSERT b3_coord_row_right - b3_dzx0_standard = 69
+ASSERT b3_end - b3_entry + 1024 <= b3_snapshots - 0x4000

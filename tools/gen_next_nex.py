@@ -9,49 +9,62 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from build_cx5 import NEXT, next_think
 from gen_overlay_defs import parse_map
 from next_bundle_codec import BANK_SIZE, PAGE_SIZE, pack_pages, unpack_pages
 
 NEX_HEADER_SIZE = 512
 MAIN_BASE = 0x4000
 MAIN_SIZE = 0xC000
-MIN_BUNDLE_SIZE = BANK_SIZE * 2
 MAIN_BANKS = ((5, 0x4000), (2, 0x8000), (0, 0xC000))
 LOADER_COMPRESSED_BANK_BASE = 12
 LOADER_MAX_BUNDLE_BANKS = 4
 LOADER_RAW_BANK_BASE = 16
-LOADER_RAW_BANK_COUNT = 19
+LOADER_RAW_BANK_COUNT = 20
 OVERLAY_PAGE_COUNT = 26
 # board3d_contract.inc owns the matching hardware page numbers.
 BOARD3D_RESOURCE_BANK = 35
-BOARD3D_KERNEL_BANK = 40
 BOARD3D_FRAMEBUFFER_BANKS = {*range(9, 12), *range(41, 44)}
+# asm/spectrum/computer_next.inc owns the matching page numbers.
+COMPUTER_BANK = 44
+COMPUTER_KPK_BANK = 46
+COMPUTER_NN32_BANK = 48
+COMPUTER_NN32_BANKS = 8
 HEADER_BUNDLE_OFFSET = 34304  # After the About palette, before the About bitmap.
 HEADER_MAP_OFFSET = 0x0600
 HEADER_PALETTE_OFFSET = 0x07E0
 HEADER_SIZE = 0x0800
-# 8K pages free for game data once boot has expanded the bundle and installed
-# the mirrors: the dead compressed window and the empty raw-bundle page 37.
-# The NEX owns them by takeover; .nexload starts it in 48K mode, so NextZXOS
-# reserves none of them. Pages below 24 belong to NextZXOS and Layer 2.
-NEXT_EXTRA_PAGES = (
-    *range(LOADER_COMPRESSED_BANK_BASE * 2,
-           (LOADER_COMPRESSED_BANK_BASE + LOADER_MAX_BUNDLE_BANKS) * 2),
-    37,
-)
+# Compressed boot bundle pages (reclaimed after mirror installation).
+# CX+1.0's 512 KiB transposition table uses pages 128..191 on the required 2 MB Next.
+NEXT_EXTRA_PAGES = tuple(range(
+    LOADER_COMPRESSED_BANK_BASE * 2,
+    (LOADER_COMPRESSED_BANK_BASE + LOADER_MAX_BUNDLE_BANKS) * 2,
+))
+assert NEXT["TT_PAGE"] == 128 and NEXT["TT_PAGES"] == 64
+assert NEXT["TT_PAGE"] >= (COMPUTER_NN32_BANK + COMPUTER_NN32_BANKS) * 2
 NEXTZXOS_PAGE_END = 24
 OVERLAY_EXEC_SIZE = 0x1000
+BOOT_ORG = 0x6800  # After the tilemap header in the original slot-3 page.
 RESIDENT_MIRROR_BASE = 0x7000
 RESIDENT_MIRROR_END = RESIDENT_MIRROR_BASE + OVERLAY_EXEC_SIZE
 EXTENSION_TABLE_SIZE = 180
 # next_ext_call patches only the low byte of a jump into this table.
 assert EXTENSION_TABLE_SIZE <= 256
-MIRROR_INSTALL_SYMBOLS = (
+BOOT_SYMBOLS = (
+    "_spectrum_assets_load",
+    "_spectrum_assets_fatal",
+    "next_expand_bundle",
     "next_install_overlay_mirrors",
+    "next_map_slot1",
     "next_map_slot2",
+)
+RESIDENT_LOADER_SYMBOLS = (
+    "next_map_slot0",
     "next_map_slot3",
+    "nextreg_read",
     "nextreg_write",
 )
+
 
 def symbol(symbols: dict[str, int], *names: str) -> int:
     for name in names:
@@ -130,13 +143,27 @@ def validate_resident_mirror(symbols: dict[str, int]) -> None:
             raise SystemExit(f"writable section {section} overlaps resident mirror")
 
 
-def validate_mirror_installer(symbols: dict[str, int]) -> None:
-    for name in MIRROR_INSTALL_SYMBOLS:
-        address = symbol(symbols, name)
-        if address < RESIDENT_MIRROR_END:
-            raise SystemExit(
-                f"Next mirror installer symbol {name} is in a remapped MMU window"
-            )
+def validate_boot(symbols: dict[str, int], boot: bytes) -> None:
+    start = symbol(symbols, "__next_boot_head")
+    end = symbol(symbols, "__next_boot_tail")
+    if (
+        start != BOOT_ORG
+        or not start < end <= RESIDENT_MIRROR_BASE
+        or len(boot) != end - start
+    ):
+        raise SystemExit(
+            "Next boot image must match the linked section in 0x6800..0x6fff"
+        )
+    for name in BOOT_SYMBOLS:
+        if not start <= symbol(symbols, name) < end:
+            raise SystemExit(f"Next boot symbol {name} outside the boot section")
+    for name in RESIDENT_LOADER_SYMBOLS:
+        if (
+            not RESIDENT_MIRROR_END
+            <= symbol(symbols, name)
+            < symbol(symbols, "__DATA_END_tail")
+        ):
+            raise SystemExit(f"Next loader symbol {name} outside fixed resident code")
 
 
 def validate_graphics_bank(
@@ -253,6 +280,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", type=Path, required=True)
     parser.add_argument("--code-bin", type=Path, required=True)
+    parser.add_argument("--boot-bin", type=Path, required=True)
     parser.add_argument("--ovl", type=Path, required=True)
     parser.add_argument(
         "--overlay-offset", type=lambda value: int(value, 0), default=98304
@@ -284,6 +312,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--about-pixels-offset", type=lambda value: int(value, 0), default=49152
     )
+    parser.add_argument("--computer-image", type=Path)
+    parser.add_argument("--computer-think", type=Path)
+    parser.add_argument("--computer-kpk", type=Path)
+    parser.add_argument("--computer-nn32", type=Path)
     parser.add_argument("--graphics-bank", type=Path)
     parser.add_argument("--board3d-assets", type=Path)
     parser.add_argument("--board3d-kernel", type=Path)
@@ -325,7 +357,8 @@ def main(argv: list[str]) -> int:
     if args.org != RESIDENT_MIRROR_BASE or pc != args.org:
         raise SystemExit("Next resident image must start at 0x7000")
     validate_resident_mirror(symbols)
-    validate_mirror_installer(symbols)
+    boot = args.boot_bin.read_bytes()
+    validate_boot(symbols, boot)
     resident_len = resident_length(symbols, args.org)
     if resident_len <= 0:
         raise SystemExit(f"invalid resident length: {resident_len}")
@@ -337,6 +370,8 @@ def main(argv: list[str]) -> int:
         raise SystemExit("resident image must fit in 0x7000..0xffff")
 
     main_mem = bytearray(MAIN_SIZE)
+    boot_offset = BOOT_ORG - MAIN_BASE
+    main_mem[boot_offset : boot_offset + len(boot)] = boot
     main_offset = args.org - MAIN_BASE
     main_mem[main_offset : main_offset + resident_len] = code[:resident_len]
     mirror_offset = RESIDENT_MIRROR_BASE - MAIN_BASE
@@ -423,18 +458,49 @@ def main(argv: list[str]) -> int:
         regions.append(
             BundleRegion("graphics bank", args.graphics_bank_offset, graphics_bank)
         )
-    bundle_end = max(MIN_BUNDLE_SIZE, max(region.end for region in regions))
-    bundle_size = ((bundle_end + BANK_SIZE - 1) // BANK_SIZE) * BANK_SIZE
-    if bundle_size != LOADER_RAW_BANK_COUNT * BANK_SIZE:
-        raise SystemExit(
-            f"loader requires a {LOADER_RAW_BANK_COUNT}-bank raw bundle, "
-            f"got {bundle_size // BANK_SIZE} banks"
+    board3d = {}
+    if bool(args.board3d_assets) != bool(args.board3d_kernel):
+        raise SystemExit("3D resources and kernel must be supplied together")
+    if args.board3d_assets:
+        assets = args.board3d_assets.read_bytes()
+        kernel = args.board3d_kernel.read_bytes()
+        if not 0 < len(assets) <= 4 * BANK_SIZE:
+            raise SystemExit("3D resources exceed four 16K banks")
+        if not 0 < len(kernel) <= 0x1900:
+            raise SystemExit("3D kernel and 1K scratch overlap snapshots at 0x5d00")
+        for name in ("next3d_regs", "next3d_call", "next3d_mmu"):
+            if symbol(symbols, name) < 0xA000:
+                raise SystemExit(f"{name} overlaps the reserved area below 0xa000")
+        cache_addr = symbol(symbols, "next3d_cache")
+        if not 0x2000 <= cache_addr <= 0x4000 - 128:
+            raise SystemExit("next3d_cache must fit inside the permanent MMU1 page")
+        # Expand the complete kernel page, including its initial zero state.
+        if symbol(symbols, "next_bundle_page_count") != LOADER_RAW_BANK_COUNT * 2:
+            raise SystemExit("linked loader has the wrong expanded page count")
+        kernel_page = symbol(symbols, "B3_KERNEL_PAGE")
+        kernel_offset = (kernel_page - args.raw_bank_base * 2) * PAGE_SIZE
+        if kernel_offset < 0:
+            raise SystemExit("3D kernel page precedes the expanded bundle")
+        append_bundle_region(
+            regions,
+            BundleRegion("3D kernel", kernel_offset, kernel.ljust(PAGE_SIZE, b"\0")),
+            "3D kernel page overlaps another bundle area",
         )
+        # The first resource bank follows the overlays. The rest load directly.
+        append_bundle_region(
+            regions,
+            BundleRegion("3D background", (BOARD3D_RESOURCE_BANK - args.raw_bank_base) * BANK_SIZE,
+                         assets[:BANK_SIZE].ljust(BANK_SIZE, b"\0")),
+            "3D background overlaps another bundle area",
+        )
+        for offset in range(BANK_SIZE, len(assets), BANK_SIZE):
+            bank = BOARD3D_RESOURCE_BANK + offset // BANK_SIZE
+            board3d[bank] = assets[offset : offset + BANK_SIZE].ljust(BANK_SIZE, b"\0")
 
+    bundle_size = LOADER_RAW_BANK_COUNT * BANK_SIZE
+    if any(region.end > bundle_size for region in regions):
+        raise SystemExit(f"bundle exceeds the loader's {LOADER_RAW_BANK_COUNT} raw banks")
     bundle = render_bundle(regions, bundle_size)
-
-    if bundle_size % PAGE_SIZE != 0:
-        raise SystemExit("raw bundle is not an exact number of 8K pages")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -475,32 +541,46 @@ def main(argv: list[str]) -> int:
 
     packed_bundle = packed + bytes(packed_size - len(packed))
     bundle_banks = list(range(args.bundle_bank_base, compressed_end))
-    board3d = {}
-    if bool(args.board3d_assets) != bool(args.board3d_kernel):
-        raise SystemExit("3D resources and kernel must be supplied together")
+    computer = args.computer_image.read_bytes() if args.computer_image else b""
+    if computer and len(computer) != 2 * BANK_SIZE:
+        raise SystemExit("the CPU engine must fill two 16K banks")
+    if args.computer_think:
+        computer = next_think(computer, args.computer_think.read_bytes())
+    computer_banks = [COMPUTER_BANK, COMPUTER_BANK + 1] if computer else []
+    kpk = b""
+    kpk_banks: list[int] = []
+    if args.computer_kpk:
+        raw_kpk = args.computer_kpk.read_bytes()
+        if len(raw_kpk) != 3 * PAGE_SIZE:
+            raise SystemExit(
+                f"KPK bitbase must be {3 * PAGE_SIZE} bytes, got {len(raw_kpk)}"
+            )
+        kpk = raw_kpk.ljust(2 * BANK_SIZE, b"\0")
+        kpk_banks = [COMPUTER_KPK_BANK, COMPUTER_KPK_BANK + 1]
+    nn32 = b""
+    nn32_banks: list[int] = []
+    if args.computer_nn32:
+        nn32 = args.computer_nn32.read_bytes()
+        if len(nn32) != COMPUTER_NN32_BANKS * BANK_SIZE:
+            raise SystemExit(
+                f"NN32 runtime must be {COMPUTER_NN32_BANKS * BANK_SIZE} bytes, got {len(nn32)}"
+            )
+        nn32_banks = list(range(COMPUTER_NN32_BANK, COMPUTER_NN32_BANK + COMPUTER_NN32_BANKS))
     if args.board3d_assets:
-        assets = args.board3d_assets.read_bytes()
-        kernel = args.board3d_kernel.read_bytes()
-        if not 0 < len(assets) <= 5 * BANK_SIZE:
-            raise SystemExit("3D resources exceed five 16K banks")
-        if not 0 < len(kernel) <= 0x1E00:
-            raise SystemExit("3D kernel overlaps its private state at 0x5e00")
-        for name in ("next3d_regs", "next3d_call", "next3d_mmu"):
-            if symbol(symbols, name) < 0xA000:
-                raise SystemExit(f"{name} overlaps the 3D kernel's remapped MMU4")
-        cache_addr = symbol(symbols, "next3d_cache")
-        if not 0x2000 <= cache_addr <= 0x4000 - 128:
-            raise SystemExit("next3d_cache must fit inside the permanent MMU1 page")
-        for offset in range(0, len(assets), BANK_SIZE):
-            bank = BOARD3D_RESOURCE_BANK + offset // BANK_SIZE
-            board3d[bank] = assets[offset : offset + BANK_SIZE].ljust(BANK_SIZE, b"\0")
-        board3d[BOARD3D_KERNEL_BANK] = kernel.ljust(BANK_SIZE, b"\0")
-        claimed = set(main_present + bundle_banks) | set(
+        reserved = BOARD3D_FRAMEBUFFER_BANKS
+        claimed = set(main_present + bundle_banks + computer_banks + kpk_banks + nn32_banks) | set(
             range(args.raw_bank_base, raw_end)
         )
-        if claimed & (board3d.keys() | BOARD3D_FRAMEBUFFER_BANKS):
+        if claimed & (board3d.keys() | reserved) or reserved & board3d.keys():
             raise SystemExit("3D pages overlap live loader or bundle banks")
-    load_banks = main_present + bundle_banks + sorted(board3d)
+    load_banks = (
+        main_present
+        + bundle_banks
+        + sorted(board3d)
+        + computer_banks
+        + kpk_banks
+        + nn32_banks
+    )
     header = build_header(load_banks, pc, sp)
 
     with args.out.open("wb") as handle:
@@ -514,6 +594,9 @@ def main(argv: list[str]) -> int:
             handle.write(packed_bundle[offset : offset + BANK_SIZE])
         for bank in sorted(board3d):
             handle.write(board3d[bank])
+        handle.write(computer)
+        handle.write(kpk)
+        handle.write(nn32)
 
     banks = ",".join(str(bank) for bank in load_banks)
     sprite_msg = f"; sprites {len(sprite_patterns)}" if sprite_patterns else ""

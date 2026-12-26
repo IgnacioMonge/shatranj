@@ -48,9 +48,10 @@ uint8_t recovery_write_ovl_entry(void);
 
 /* STJ2 INFO (asm/spectrum/journal.asm, docs/save-format-stj2.md 3.3): GAME
    START, a remote RESTORE and any apply without staged INFO leave it empty
-   (LINK 0); the next checkpoint names the players by colour, the link and the
-   start date. The end of the game adds the result and reason once. SAVE
-   copies the block as it stands. */
+   (LINK 0 and no date); the next checkpoint names the players by colour, the
+   link and the start date. SAVE clears the LINK of a CPU game, whose date
+   then still marks it as started. The end of the game adds the result and
+   reason once. SAVE copies the block as it stands. */
 extern uint8_t spectrum_stj_info[NETCHESSZX_STJ_INFO_SIZE];
 /* After OVER the takeback timing backup holds the result notice pointer
    (spectrum/app/game_stats.h). */
@@ -59,11 +60,10 @@ extern uint8_t spectrum_stj_info[NETCHESSZX_STJ_INFO_SIZE];
     (*(const char *const *)(NETCHESSZX_LOWRAM_TURN_STATS_ADDR + TURN_STATS_UNDO))
 #endif
 
-/* CAPTURE with its INFO fill is hand-written Z80 on Classic and Next; the C
-   below (RECOVERY_INFO_ASM=0) is the reference and SpectraNext's code. */
+/* CAPTURE with its INFO fill is hand-written Z80; the C below
+   (RECOVERY_INFO_ASM=0) is the reference. */
 #ifndef RECOVERY_INFO_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define RECOVERY_INFO_ASM 1
 #else
 #define RECOVERY_INFO_ASM 0
@@ -101,6 +101,7 @@ typedef char recovery_capture_asm_contract[
     offsetof(netchesszx_save_meta_t, timers) == 5 &&
     sizeof(((netchesszx_save_meta_t *)0)->timers) == 6 &&
     sizeof(netchesszx_save_meta_t) == 11 &&
+    NETCHESSZX_SAVE_WIRE_B64_SIZE == 60 &&
     NETCHESSZX_SAVE_VIEW_FLIPPED == 1 && NETCHESSZX_SAVE_FLAG_GAME_OVER == 2 &&
     SPECTRUM_RECOVERY_LINK_PLAYED == NETCHESSZX_SAVE_FLAG_GAME_OVER << 3 &&
     SPECTRUM_OVL_CTX_RECOVERY_OUT_LO == 0 &&
@@ -109,6 +110,13 @@ typedef char recovery_capture_asm_contract[
     SPECTRUM_OVL_CTX_RECOVERY_BUF_HI == 3 &&
     SPECTRUM_OVL_CTX_RECOVERY_RESULT == 4 &&
     SPECTRUM_OVL_CTX_RECOVERY_LINK == 6 ? 1 : -1];
+#ifdef NETCHESSZX_SPECTRANEXT
+#define RCL_ASM_MATCH 1
+typedef char recovery_match_asm_contract[NETCHESSZX_STJ_LINK_MATCH == 3 ? 1 : -1];
+static __at(NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR) uint8_t recovery_link_match;
+#else
+#define RCL_ASM_MATCH 0
+#endif
 
 /* Link-time names for the fixed buffers of the C (no storage). */
 static __at(NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR +
@@ -153,8 +161,10 @@ static uint8_t recovery_capture_live_ovl(uint8_t flags, uint8_t *ctx) __naked
 #asm
     call _recovery_view_identity    ; L = local colour, H = transport
     push hl                         ; the local colour for the result
-    ld a,(_spectrum_stj_info + 20)  ; LINK 0: INFO not started
-    or a
+    ld a,(_spectrum_stj_info + 20)  ; LINK 0 and DATE 0: INFO not started
+    ld b,a
+    ld a,(_spectrum_stj_info + 24)  ; the low byte of a date holds its day
+    or b
     jr nz,rcl_result
     ld c,h
     ld a,l
@@ -171,78 +181,23 @@ rcl_names:
     call rcl_name                   ; DE = the link byte
     ld a,c
     dec a                           ; Z: MQTT
+IF RCL_ASM_MATCH
+    ld a,2                          ; MQTT
+    jr z,rcl_link
+    ld a,(_recovery_link_match)
+    or a
+    ld a,3                          ; MATCH
+    jr nz,rcl_link
+    ld a,1                          ; DIRECT
+ELSE
     ld a,1                          ; DIRECT
     jr nz,rcl_link
     inc a                           ; MQTT
+ENDIF
 rcl_link:
     ld (de),a
-; The start date: the FAT date of the clock moved by the midnights since.
-    call _spectrum_net_runtime_fat_date
-    push hl
-    call _spectrum_net_runtime_fat_day_delta
-    ex de,hl                        ; DE = day delta
-    pop hl                          ; HL = FAT date
-    ld a,l
-    and 0x1f
-    ld c,a                          ; C = day
-    jr z,rcl_date_zero
-    xor l                           ; month bits 2..0 at the top
-    srl h                           ; H = year, carry = month bit 3
-    rr a                            ; A = month << 4
-    jr z,rcl_date_zero
-    rrca
-    rrca
-    rrca
-    rrca
-    ld b,a                          ; B = month
-rcl_date_loop:
-    bit 7,d
-    jr nz,rcl_date_back
-    ld a,d
-    or e
-    jr z,rcl_date_done
-    inc c                           ; one day on
-    call rcl_month_days
-    cp c
-    jr nc,rcl_date_on
-    ld c,1
-    inc b
-    ld a,b
-    cp 13
-    jr c,rcl_date_on
-    ld b,c
-    inc h
-rcl_date_on:
-    dec de
-    jr rcl_date_loop
-rcl_date_back:                      ; one day back
-    dec c
-    jr nz,rcl_date_up
-    dec b
-    jr nz,rcl_date_last
-    ld b,12
-    dec h
-rcl_date_last:
-    call rcl_month_days
-    ld c,a
-rcl_date_up:
-    inc de
-    jr rcl_date_loop
-rcl_date_zero:                      ; A = 0: year, month and day 0 pack 0
-    ld b,a
-    ld c,a
-    ld h,a
-rcl_date_done:                      ; the month never passes 15
-    ld a,b
-    rrca
-    rrca
-    rrca
-    rrca
-    ld l,a
-    add hl,hl                       ; year << 9 | month << 5
-    ld a,l
-    or c
-    ld l,a
+; The start: the date of today, and the time of the clock when there is one.
+    call rcl_today
     ld (_spectrum_stj_info + 24),hl
     ld a,h
     or l
@@ -374,7 +329,10 @@ rcl_built:
     ld a,d
     or e
     jr z,rcl_write
-    xor a                           ; SAVE: RESULT 0, return 1
+    push hl                         ; SAVE: the stamp, RESULT 0, return 1
+    call rcl_stamp
+    pop hl
+    xor a
 rcl_status:
     ld bc,4                         ; RESULT
     add hl,bc
@@ -446,6 +404,147 @@ rcl_month_feb:
     ret nz
     inc a
     ret
+
+; HL = the FAT date of the clock moved by the midnights since, 0 for none.
+rcl_today:
+    call _spectrum_net_runtime_fat_date
+    push hl
+    call _spectrum_net_runtime_fat_day_delta
+    ex de,hl                        ; DE = day delta
+    pop hl                          ; HL = FAT date
+    ld a,l
+    and 0x1f
+    ld c,a                          ; C = day
+    jr z,rcl_date_zero
+    xor l                           ; month bits 2..0 at the top
+    srl h                           ; H = year, carry = month bit 3
+    rr a                            ; A = month << 4
+    jr z,rcl_date_zero
+    rrca
+    rrca
+    rrca
+    rrca
+    ld b,a                          ; B = month
+rcl_date_loop:
+    bit 7,d
+    jr nz,rcl_date_back
+    ld a,d
+    or e
+    jr z,rcl_date_done
+    inc c                           ; one day on
+    call rcl_month_days
+    cp c
+    jr nc,rcl_date_on
+    ld c,1
+    inc b
+    ld a,b
+    cp 13
+    jr c,rcl_date_on
+    ld b,c
+    inc h
+rcl_date_on:
+    dec de
+    jr rcl_date_loop
+rcl_date_back:                      ; one day back
+    dec c
+    jr nz,rcl_date_up
+    dec b
+    jr nz,rcl_date_last
+    ld b,12
+    dec h
+rcl_date_last:
+    call rcl_month_days
+    ld c,a
+rcl_date_up:
+    inc de
+    jr rcl_date_loop
+rcl_date_zero:                      ; A = 0: year, month and day 0 pack 0
+    ld b,a
+    ld c,a
+    ld h,a
+rcl_date_done:                      ; the month never passes 15
+    ld a,b
+    rrca
+    rrca
+    rrca
+    rrca
+    ld l,a
+    add hl,hl                       ; year << 9 | month << 5
+    ld a,l
+    or c
+    ld l,a
+    ret
+
+; The name stamp YMDHmm of a SAVE after its payload: DE = OUT.
+rcl_stamp:
+    ld hl,60
+    add hl,de
+    push hl
+    call rcl_today
+    ld a,h
+    sub 80                          ; (year - 2020) * 2 and month bit 3
+    cp 64
+    jr c,rcl_stamp_time
+    ld hl,0x5000                    ; none, or a year past 2051: 000000
+    push hl
+    ld h,l
+    jr rcl_stamp_put
+rcl_stamp_time:
+    push hl
+    call _spectrum_net_runtime_fat_time
+rcl_stamp_put:                      ; HL = time, then the date and OUT + 60
+    ex (sp),hl                      ; HL = date
+    pop bc
+    pop de
+    push bc
+    ld a,h
+    srl a
+    sub 40
+    call rcl_b32                    ; year
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,h
+    and 15
+    call rcl_b32                    ; month
+    ld a,l
+    rrca
+    rrca
+    rrca
+    call rcl_b32                    ; day
+    pop hl
+    ld a,h
+    rrca
+    rrca
+    rrca
+    and 31
+    call rcl_b32                    ; hour
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,h
+    and 63
+    ld b,0x2f
+rcl_stamp_tens:
+    inc b
+    sub 10
+    jr nc,rcl_stamp_tens
+    add a,0x3a
+    ex de,hl
+    ld (hl),b                       ; minute
+    inc hl
+    ld (hl),a
+    ret
+; A = 0..31 to (DE)+ as 0-9A-V.
+rcl_b32:
+    cp 10
+    jr c,rcl_b32_digit
+    add a,7
+rcl_b32_digit:
+    add a,0x30
+    ld (de),a
+    inc de
+    ret
 #endasm
 }
 #else
@@ -507,13 +606,48 @@ static uint16_t recovery_info_date(void)
     return (uint16_t)(((uint16_t)year << 9) | ((uint16_t)month << 5) | day);
 }
 
-/* Names by colour, link and start stamp, once per game (LINK 0 = unset). */
+static char recovery_b32(uint8_t value) NETCHESSZX_FASTCALL
+{
+    return (char)(value + (value < 10u ? '0' : 'A' - 10));
+}
+
+/* The name stamp YMDHmm a two-digit SAVE slot gets: year since 2020, month,
+   day and hour in base 32 and a decimal minute; 000000 without a clock or
+   past 2051. The clock sources check the month, hour and minute. */
+static void recovery_save_stamp(char *out) NETCHESSZX_FASTCALL
+{
+    uint16_t date = recovery_info_date();
+    uint16_t time = 0u;
+    uint8_t minute;
+    char tens = '0';
+
+    if (date >= 40u << 9 && date < 72u << 9) {
+        time = spectrum_net_runtime_fat_time();
+    } else {
+        date = 40u << 9;
+    }
+    minute = (uint8_t)((time >> 5) & 63u);
+    while (minute >= 10u) {
+        minute = (uint8_t)(minute - 10u);
+        ++tens;
+    }
+    out[0] = recovery_b32((uint8_t)((uint8_t)(date >> 9) - 40u));
+    out[1] = recovery_b32((uint8_t)((date >> 5) & 15u));
+    out[2] = recovery_b32((uint8_t)(date & 31u));
+    out[3] = recovery_b32((uint8_t)(time >> 11));
+    out[4] = tens;
+    out[5] = (char)('0' + minute);
+}
+
+/* Names by colour, link and start stamp, once per game (LINK 0 and DATE 0 =
+   unset; the low byte of a date holds its day). */
 static void recovery_info_start(void)
 {
     uint16_t date;
     uint8_t white;
 
-    if (spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] != 0u) {
+    if ((spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] |
+         spectrum_stj_info[NETCHESSZX_STJ_INFO_DATE]) != 0u) {
         return;
     }
     white = (uint8_t)netchesszx_local_is_white();
@@ -570,7 +704,7 @@ static void recovery_info_result(const char *text) NETCHESSZX_FASTCALL
 }
 
 /* OUT == 0 writes a checkpoint of the live position; otherwise its payload
-   goes to OUT (SAVE) and nothing is written. */
+   goes to OUT (SAVE) with the name stamp after it, and nothing is written. */
 static uint8_t recovery_capture_live_ovl(uint8_t flags, uint8_t *ctx)
 {
     spectrum_board_snapshot_t *snapshot = RECOVERY_LIVE_SNAPSHOT;
@@ -609,6 +743,7 @@ static uint8_t recovery_capture_live_ovl(uint8_t flags, uint8_t *ctx)
         return 0u;
     }
     if (b64_ptr != 0u) {
+        recovery_save_stamp(b64 + NETCHESSZX_SAVE_WIRE_B64_SIZE);
         ctx[SPECTRUM_OVL_CTX_RECOVERY_RESULT] = 0u;
         return 1u;
     }

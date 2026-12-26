@@ -48,11 +48,11 @@ def main():
         tape_blocks.append(tape[3:2 + size - 1])
         tape = tape[2 + size:]
     assert len(tape_blocks) == 6
-    assert tape_blocks[2][13:15] == (28160).to_bytes(2, "little")      # CODE header
+    assert tape_blocks[2][13:15] == (0x6CA0).to_bytes(2, "little")      # CODE header
     assert tape_blocks[4][13:15] == (16384).to_bytes(2, "little")      # SCREEN$ header
     assert tape_blocks[5] == (root / "assets/spectrum/installer.scr").read_bytes()
     assert tape_blocks[1][4:] == (
-        b'\xfd\xb0"28159":\xe7\xb0"0":\xef""\xaf:\xef""\xaa:\xf2\xb0"100":'
+        b'\xfd\xb0"27807":\xe7\xb0"0":\xef""\xaf:\xef""\xaa:\xf2\xb0"25":'
         b'\xf9\xc0\xb0"28672"\r'
     )
     print("Direct HTTP(S) package: matching assets, loading screen and inherited-mount "

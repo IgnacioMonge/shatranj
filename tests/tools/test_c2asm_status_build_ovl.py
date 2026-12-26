@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/status_ovl.c"
 GUARD = 3  # bytes logged on each side of the 54-byte line
@@ -33,6 +33,9 @@ op_case:
     call fetch
     ld (ctx), a
     ld (ctx_copy), a
+    and 7
+    add a, 12
+    ld (_netchesszx_cpu_level), a
     call fetch
     ld (_netchesszx_transport), a
     call fetch
@@ -48,6 +51,10 @@ op_case:
     ld hl, _netchesszx_mqtt_code
     call copy_text
     call fetch_word
+    push de
+    ld hl, PLAYER
+    call copy_text
+    pop de
     ld hl, PEER
     call copy_text
     call fetch_word
@@ -132,6 +139,7 @@ ctx: DEFB 0
 ctx_copy: DEFB 0
 ready: DEFB 0
 last_ip: DEFW 0
+_netchesszx_cpu_level: DEFB 0
 _netchesszx_transport: DEFB 0
 _netchesszx_session_role: DEFB 0
 _netchesszx_direct_port: DEFW 0
@@ -287,6 +295,7 @@ def records(log: bytes) -> list[tuple[bytes, bytes, int]]:
 def run(tmp: Path, name: str, module: str, where: dict[str, int], chunk: list[str]):
     harness = (
         f"LOG_ADDR EQU 0x{LOG_ADDR:04x}\nLINE_AT EQU 0x{where['line']:04x}\n"
+        f"PLAYER EQU 0x{where['player']:04x}\n"
         f"PEER EQU 0x{where['peer']:04x}\nGUARD EQU {GUARD}\nSPAN EQU {SPAN}\n"
         f"STACK_LOW EQU 0x{STACK_LOW:04x}\n"
         + INTERPRETER
@@ -315,12 +324,14 @@ def compare(asm: list, c: list, where: str) -> None:
         assert want[1][:2] == b"\x01\x00", (where, index)
 
 
-def check_reach(recs: list) -> None:
+def check_reach(recs: list, label: str) -> None:
     """The cases reach every tail, both kinds of cut and both calls."""
+    engine = b"CX+1.0" if label == "Next" else b"CX1.0"
     lines = [state[2 + GUARD :].split(b"\0")[0] for _, state, _ in recs]
     for text in (
         b"CONNECTION SETUP",
         b"GAME SETUP",
+        b"SHATRANJ (" + engine + b" LEVEL 1) VS STOCKFISH",
         b" - LISTENING",
         b" - CONNECTING",
         b" - WAITING",
@@ -354,6 +365,7 @@ def run_target(label: str, defines: tuple[str, ...]) -> None:
             for key, symbol in (
                 ("line", "_status_line_ovl"),
                 ("peer", "_smh_peer_name"),
+                ("player", "_smh_player_name"),
             )
         }
         want_all = []
@@ -363,7 +375,7 @@ def run_target(label: str, defines: tuple[str, ...]) -> None:
             want = run(tmp, f"c{start}", c, where, chunk)
             compare(got, want, f"{label} cases {start}+")
             want_all += want
-        check_reach(want_all)
+        check_reach(want_all, label)
         head, body = asm.split("_status_build_phase:", 1)
         code, data = body.split("spb_connection:", 1)
         want = [

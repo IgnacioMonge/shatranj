@@ -14,8 +14,8 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT
 
 SOURCE = "src/spectrum/app/net_runtime.c"
 BATCH = 600
@@ -130,13 +130,15 @@ MUTANTS = (
 def kernel() -> str:
     text = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
     args = text.split("netchesszx_load_stack_args2:\n", 1)[1].split("\n\n", 1)[0]
-    tick = text.split("_netchesszx_asm_timer_tick_one_second:\n", 1)[1]
-    tick = tick.split("\n\n", 1)[0]
-    assert "netchesszx_timer_tick_regs:" in tick
+    tick = text.split("netchesszx_timer_tick_regs:\n", 1)[1].split("\n\n", 1)[0]
     return (
         "netchesszx_load_stack_args2:\n"
         + args
+        # The C reference passes the three pointers on the stack.
         + "\n_netchesszx_asm_timer_tick_one_second:\n"
+        "    call netchesszx_load_stack_args2\n"
+        "    inc hl\n    ld a, (hl)\n    inc hl\n    ld h, (hl)\n    ld l, a\n"
+        "netchesszx_timer_tick_regs:\n"
         + tick
         + "\n"
     )

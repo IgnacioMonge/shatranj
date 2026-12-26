@@ -17,11 +17,11 @@ DEFC _net_uart_tx_failed = uart_tx_failed
 DEFC _net_uart_ready_fast = _net_uart_ready
 
 _net_uart_init:
+    di                          ; own IFF through both NextReg samples
     call uart_init
     ld hl, 4096
     ld (_net_uart_tx_budget), hl
     ; Session pacing is application policy, independent of the baud table.
-    di
     ld bc, NEXTREG_SELECT
     ld a, 0x05
     out (c), a
@@ -94,12 +94,7 @@ _net_uart_set_baud_230400:
 _net_uart_hard_reset:
     di
     im 1
-    ld bc, NEXTREG_SELECT
-    ld a, NEXTREG_RESET
-    out (c), a
-    ld bc, NEXTREG_DATA
-    ld a, 0x80
-    out (c), a
+    DEFB 0xed, 0x91, NEXTREG_RESET, 0x80
     ei
     ld b, 25
 next_uart_reset_hold:
@@ -107,12 +102,7 @@ next_uart_reset_hold:
     djnz next_uart_reset_hold
 
     di
-    ld bc, NEXTREG_SELECT
-    ld a, NEXTREG_RESET
-    out (c), a
-    ld bc, NEXTREG_DATA
-    xor a
-    out (c), a
+    DEFB 0xed, 0x91, NEXTREG_RESET, 0
     ei
     ld b, 180
 next_uart_reset_boot:

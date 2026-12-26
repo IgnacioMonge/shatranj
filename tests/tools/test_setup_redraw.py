@@ -17,11 +17,11 @@ MENU = ROOT / "asm/overlay/menu_config/entry_menu_config.asm"
 
 def harness(before, after, cursor, force, *, review=False, key=0, focus=0,
             initial_review=False, initial_flags=4, flags=4, initial_cursor=0,
-            oracle=False):
+            oracle=False, computer=False, initial_computer=False):
     source = (ROOT / "tests/spectrum/setup_menu_render_vector.asm").read_text()
     source = source.replace("jp test_current_contract", "jp bench_start", 1)
     start = source.index("_spectrum_info_line:\n")
-    end = source.index("\nIFDEF NETCHESSZX_CLASSIC_BOOT", start)
+    end = source.index("\n; Execute the production headers", start)
     source = source[:start] + """_spectrum_info_line:
     push hl
     ld hl, line_calls
@@ -51,7 +51,16 @@ def harness(before, after, cursor, force, *, review=False, key=0, focus=0,
     writer = writer[:writer.index("draw_text64_line_fill_attr:")] + writer[
         writer.index("draw_text64_line_pixels_prepared:"):]
     address = text[text.index("screen_at_tmp:"):text.index("draw_ikkle_text_abs_y:")]
+    primitives = (ROOT / "asm/ula/panel_primitives.inc").read_text()
+    real_font_scanline = primitives[primitives.index("font_scanline:"):
+                                    primitives.index("clear_text_row:")]
+    source = source.replace("font_scanline:\n    cp 33\n    ret nc\n    xor a\n    ret\n",
+                            real_font_scanline, 1)
+    assets = (ROOT / "assets/spectrum/ui_runtime_assets.asm").read_text()
+    font_lut = assets[assets.index("font_lut:"):assets.index("chat_icon_white:")]
+    font_packed = assets[assets.index("font_packed:"):assets.index("badge_pattern:")]
     source += "\n" + writer + address + '\nINCLUDE "asm/ula/address.inc"\n'
+    source += "\n" + font_lut + "\n" + font_packed + "\n"
     for label in ("text_ptr", "sprite_ptr"):
         source += f"{label}: DEFW 0\n"
     for label in ("tmp_row", "tmp_col", "tmp_char", "piece_scan", "tmp_attr"):
@@ -66,6 +75,7 @@ def harness(before, after, cursor, force, *, review=False, key=0, focus=0,
     if oracle:
         mode = "nop"
         before, initial_review, initial_flags = after, review, flags
+        initial_computer = computer
     source += f"""
 bench_start:
     ld sp, 0xff00
@@ -82,7 +92,7 @@ bench_start:
     ld (_netchesszx_review_flags), a
     ld hl, {before}
     ld (_setup_visible_mask), hl
-    ld hl, {before | (0x3000 if initial_review else 0)}
+    ld hl, {before | (0x3000 if initial_review else 0) | (0xc000 if initial_computer else 0)}
     ld (_setup_defined_mask), hl
     ld hl, {before}
     ld (_spectrum_overlay_context), hl
@@ -93,7 +103,7 @@ bench_start:
     call bench_time
     ld hl, {after}
     ld (_setup_visible_mask), hl
-    ld hl, {after | (0x3000 if review else 0)}
+    ld hl, {after | (0x3000 if review else 0) | (0xc000 if computer else 0)}
     ld (_setup_defined_mask), hl
     ld a, {cursor}
     ld (_setup_cursor), a
@@ -155,8 +165,9 @@ INCLUDE "asm/app/setup_rows_layout.inc"
 INCLUDE "asm/app/setup_rows.inc"
 PUBLIC _spectrum_next_3d_start_view
 _spectrum_next_3d_start_view: DEFB 0
-PUBLIC _netchesszx_audio_mute
+PUBLIC _netchesszx_audio_mute, _netchesszx_cpu_level
 _netchesszx_audio_mute: DEFB 0
+_netchesszx_cpu_level: DEFB 0
 """, encoding="ascii")
     binary = directory / "vector.bin"
     symbols = V.assemble_vector(V.required_tool("z80asm"), driver,
@@ -197,12 +208,18 @@ CASES = {
     "unfinished to REVIEW": (3, 0x05f3, 0, 0x05f1, dict(review=True)),
     "REVIEW to complete": (0x05f3, 0x0bff, 0, 0x0e0d, dict(initial_review=True)),
     "REVIEW to unfinished": (0x05f3, 3, 0, 0x05f1, dict(initial_review=True)),
+    "complete to COMPUTER": (0x0bff, 0x0ff1, 0, 0x040e, dict(computer=True)),
+    "REVIEW to COMPUTER": (0x05f3, 0x0ff1, 0, 0x0a02, dict(initial_review=True, computer=True)),
+    "COMPUTER to complete": (0x0ff1, 0x0bff, 0, 0x040e, dict(initial_computer=True)),
 }
 EXPECTED_CLEARS = {
     "complete to REVIEW": [9],
     "unfinished to REVIEW": [],
     "REVIEW to complete": [19],
     "REVIEW to unfinished": [7, 8, 11, 12, 13, 14, 15, 16, 19],
+    "complete to COMPUTER": [7],
+    "REVIEW to COMPUTER": [7],
+    "COMPUTER to complete": [19],
 }
 
 

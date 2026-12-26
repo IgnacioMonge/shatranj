@@ -8,8 +8,7 @@
    SpectraNext builds keep the C. The ASM calls the pgn_tokens.inc kernels.
    A test may predefine 0 for the C reference. */
 #ifndef PGN_LEX_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT) && PGN_ASM_KERNELS
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && PGN_ASM_KERNELS
 #define PGN_LEX_ASM 1
 #else
 #define PGN_LEX_ASM 0
@@ -43,6 +42,7 @@ ptd_chars:
 #endif
 /* Every constant the ASM spells; the inc/dec walks need the adjacency. */
 typedef char pgn_lex_asm_contract[
+    offsetof(netchesszx_pgn_parser_t, offset) == 0 &&
     offsetof(netchesszx_pgn_parser_t, len) == 148 &&
     offsetof(netchesszx_pgn_parser_t, tag_len) == 149 &&
     offsetof(netchesszx_pgn_parser_t, state) == 150 &&
@@ -60,6 +60,7 @@ typedef char pgn_lex_asm_contract[
     offsetof(netchesszx_pgn_parser_t, error) == 162 &&
     PGN_SCAN == 0 && PGN_TOKEN == 1 && PGN_BRACE == 2 && PGN_LINE == 3 &&
     PGN_NAG == 4 && PGN_TAG_NAME == 5 &&
+    PGN_BOM1 == 10 && PGN_BOM2 == 11 &&
     NETCHESSZX_PGN_NONE == 0 && NETCHESSZX_PGN_MOVE == 1 &&
     NETCHESSZX_PGN_RESULT == 2 && NETCHESSZX_PGN_NOTE == 4 &&
     NETCHESSZX_PGN_ERR_SYNTAX == -2 && NETCHESSZX_PGN_ERR_LIMIT == -3 &&
@@ -142,6 +143,8 @@ lx_byte_ok:
     dec a
     jr z,lx_nag
 lx_scan:
+    jp lx_bom_dispatch
+lx_scan_real:
     ld a,c
     cp 0x25
     ld a,b
@@ -415,6 +418,50 @@ lx_moved:
 lx_not_moved:
     pop hl
     jp lx_syntax
+lx_bom_dispatch:
+    ld a,(hl)
+    cp 10
+    jr z,lx_bom1
+    cp 11
+    jr z,lx_bom2
+    or a
+    jp nz,lx_scan_real
+    ld a,c
+    cp 0xef
+    jp nz,lx_scan_real
+    ld a,(de)
+    dec a
+    ld h,d
+    ld l,e
+    inc hl
+    or (hl)
+    inc hl
+    or (hl)
+    inc hl
+    or (hl)
+    jp nz,lx_scan_real
+    ld hl,150
+    add hl,de
+    ld (hl),10
+    ld l,0
+    ret
+lx_bom1:
+    ld a,c
+    cp 0xbb
+    jp nz,lx_syntax
+    inc (hl)
+    ld l,0
+    ret
+lx_bom2:
+    ld a,c
+    cp 0xbf
+    jp nz,lx_syntax
+    ld (hl),0
+    inc hl
+    inc hl
+    ld (hl),1
+    ld l,0
+    ret
 lx_delims:
     DEFM " "
     DEFB 9, 13, 10
@@ -422,6 +469,16 @@ lx_delims:
 #endasm
 }
 #else
+static uint8_t at_first_byte(const netchesszx_pgn_parser_t *p)
+{
+#ifdef NETCHESSZX_SDCC_IY
+    const uint8_t *raw = (const uint8_t *)(const void *)&p->offset;
+    return raw[0] == 1u && (uint8_t)(raw[1] | raw[2] | raw[3]) == 0u;
+#else
+    return p->offset == 1u;
+#endif
+}
+
 int8_t netchesszx_pgn_lex(netchesszx_pgn_parser_t *p, uint8_t byte)
 {
     int8_t event = NETCHESSZX_PGN_NONE;
@@ -438,6 +495,21 @@ int8_t netchesszx_pgn_lex(netchesszx_pgn_parser_t *p, uint8_t byte)
     p->line_start = (uint8_t)(byte == '\r' || byte == '\n');
     if (byte == 0u || (byte < 32u && !space(byte)) || byte == 127u) {
         return fail(p, NETCHESSZX_PGN_ERR_SYNTAX);
+    }
+    if (p->state == PGN_BOM1) {
+        if (byte != 0xbbu) {
+            return fail(p, NETCHESSZX_PGN_ERR_SYNTAX);
+        }
+        p->state = PGN_BOM2;
+        return NETCHESSZX_PGN_NONE;
+    }
+    if (p->state == PGN_BOM2) {
+        if (byte != 0xbfu) {
+            return fail(p, NETCHESSZX_PGN_ERR_SYNTAX);
+        }
+        p->state = PGN_SCAN;
+        p->line_start = 1u;
+        return NETCHESSZX_PGN_NONE;
     }
     if (p->state == PGN_BRACE || p->state == PGN_LINE) {
         if (p->state == PGN_BRACE ? byte == '}' : (byte == '\r' || byte == '\n')) {
@@ -494,6 +566,10 @@ int8_t netchesszx_pgn_lex(netchesszx_pgn_parser_t *p, uint8_t byte)
         if (event < 0) {
             return event;
         }
+    }
+    if (p->state == PGN_SCAN && byte == 0xefu && at_first_byte(p)) {
+        p->state = PGN_BOM1;
+        return NETCHESSZX_PGN_NONE;
     }
     if (space(byte)) {
         return event;

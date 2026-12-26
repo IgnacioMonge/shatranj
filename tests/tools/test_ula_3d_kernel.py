@@ -21,6 +21,7 @@ import ula_3d_assets as U  # noqa: E402
 from ula_3d_sheet import escultura_art, isometric_art  # noqa: E402
 from gen_ula_3d_kernel import (MENU_COLD_DAT_OFFSET, MENU_COLD_SLOT,  # noqa: E402
                                append_to_dat, assemble)
+from next_bundle_codec import decompress_classic_zx0  # noqa: E402
 from gen_overlay_defs import parse_map  # noqa: E402
 
 ORG = 0x2000
@@ -182,7 +183,8 @@ steps:
         self.assertEqual(self.image[:2], b"\x33\x44")
         self.assertEqual(self.image[2], 0xC3)
         self.assertLessEqual(self.symbols["c3d_code_end"], 0x3D00)
-        self.assertLessEqual(self.symbols["c3d_state_end"], ORG + 0x1E00)
+        self.assertLessEqual(self.symbols["c3d_state_end"], ORG + 0x1DF0)
+        self.assertEqual(self.image[0x1DF0:0x1E00], bytes(9) + bytes([15]) + bytes(6))
         self.assertLessEqual(self.symbols["c3d_dirty_list"] + 4 * 12, CACHE)
         self.assertGreaterEqual(self.symbols["c3d_line_tab"], CACHE + 129)
         self.assertLessEqual(self.symbols["c3d_line_tab"] + 2 * U.MAX_RECT_LINES, ORG + 8192)
@@ -194,6 +196,7 @@ steps:
             self.symbols = assemble(org, ADDRESSES, self.work / "cart.bin", self.assembler)
             self.image = (self.work / "cart.bin").read_bytes()
             self.assertLessEqual(self.symbols["c3d_state_end"], org + 0x1E00)
+            self.assertEqual(self.image[0x1DF0:0x1E00], bytes(16))
             for piece_set in (0, 1, 2):
                 state = State(START, piece_set=piece_set)
                 ram, cold = self.run_steps([(state, CHANGE)])
@@ -247,6 +250,7 @@ steps:
             with self.subTest(piece_set=piece_set):
                 state = State(START, piece_set=piece_set)
                 ram, cycles = self.run_steps([(state, FULL)], screen_fill=0xA5)
+                self.assertEqual(ram[0x3DF0:0x3E00], bytes(9) + bytes([15]) + bytes(6))
                 self.assert_screen(ram, state, f"start-{piece_set}", screen_fill=0xA5)
                 if piece_set == 0:
                     self.assertLessEqual(cycles, 536_000, "CALI full redraw budget")
@@ -569,11 +573,11 @@ steps:
 class AppendToDatTests(unittest.TestCase):
     """--menu-cold: MENU_CONFIG's linked cold block fills the zero DAT slot."""
 
-    def dat(self, assets, cold):
+    def dat(self, assets, cold, image=b"K" + bytes(8191)):
         with tempfile.TemporaryDirectory() as tmp:
             dat_in, dat_out = Path(tmp) / "in.dat", Path(tmp) / "out.dat"
             dat_in.write_bytes(assets)
-            append_to_dat(dat_in, b"K", len(assets), dat_out, b"", cold)
+            append_to_dat(dat_in, image, len(assets), dat_out, b"", cold)
             return dat_out.read_bytes()
 
     def test_cold_block_fills_its_slot(self):
@@ -583,7 +587,18 @@ class AppendToDatTests(unittest.TestCase):
         out = self.dat(assets, cold)
         self.assertEqual(out[start:start + len(cold)], cold)
         self.assertFalse(any(out[start + len(cold):end]))
-        self.assertEqual(out[:start] + out[end:], assets[:start] + bytes([0xAA]) + b"K")
+        self.assertEqual(out[:start] + out[end:len(assets)], assets[:start] + bytes([0xAA]))
+        slot = out[len(assets):]
+        self.assertEqual(len(slot), 3840)
+        size = int.from_bytes(slot[:2], "little")
+        self.assertFalse(any(slot[4:-size]))
+        self.assertEqual(decompress_classic_zx0(slot[-size:]), (b"K" + bytes(8191), size))
+
+    def test_rejects_truncated_or_oversized_3d_image(self):
+        with self.assertRaisesRegex(SystemExit, "8192"):
+            self.dat(b"", None, bytes(8191))
+        with self.assertRaisesRegex(SystemExit, "3840-byte slot"):
+            self.dat(b"", None, random.Random(1907).randbytes(8192))
 
     def test_rejects_used_slot_and_oversize_block(self):
         assets = bytes(MENU_COLD_DAT_OFFSET + MENU_COLD_SLOT)

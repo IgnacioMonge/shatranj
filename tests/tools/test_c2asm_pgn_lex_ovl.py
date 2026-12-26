@@ -22,13 +22,12 @@ from __future__ import annotations
 
 import random
 import re
-import subprocess
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import Vector, compile_module
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT, required_tool
+from c2asm_calls import LOG_A, helpers, measure_ticks
+from c2asm_vectors import SPXN_TARGETS, Vector, compile_module
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/common/chess/pgn.c"
 FUNCTION = "netchesszx_pgn_lex"
@@ -73,7 +72,9 @@ SYNTAX, LIMIT, RESULT, MULTIPLE, TRAILING, FINISHED = (
 )
 MOVE, RES, NOTE = 1, 2, 4
 
-HARNESS = """
+# The harness around the bytes it plays itself, which end at step_done or
+# log_diff: the parts the tag feed vector also uses.
+FEED_START = """
 SECTION code_user
 test_start:
     ld sp,0xff00
@@ -112,21 +113,8 @@ next_byte:
     jr nz,feed
     ld a,(PARSER + 161)
     or a
-    jr z,feed
-    ld a,c
-    cp 0x5d
-    jr z,tag_close
-    ld a,0xfb
-    call log_a
-    jp step_done
-tag_close:
-    ld a,0xfc
-    call log_a
-    xor a
-    ld (PARSER + 148),a
-    ld (PARSER + 150),a
-    ld (PARSER + 161),a
-    jp log_diff
+"""
+FEED_STEP = f"""
 feed:
     ld hl,WINDOW
     ld b,STACK_TOP - WINDOW
@@ -236,16 +224,7 @@ test_done:
 fail:
     ld (test_result),a
     jp test_done
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
+{LOG_A}
 ; Logs 0xFE, SP, a and the text of b, then runs the real compare. Keeps BC
 ; as the real one does (result_token counts in B across it).
 _spectrum_streq:
@@ -299,6 +278,23 @@ sp_probe: defw 0
 streq_sp: defw 0
 test_result: defb 255
 """
+HARNESS = f"""{FEED_START}
+    jr z,feed
+    ld a,c
+    cp 0x5d
+    jr z,tag_close
+    ld a,0xfb
+    call log_a
+    jp step_done
+tag_close:
+    ld a,0xfc
+    call log_a
+    xor a
+    ld (PARSER + 148),a
+    ld (PARSER + 150),a
+    ld (PARSER + 161),a
+    jp log_diff
+{FEED_STEP}"""
 
 # Calls t_func once per byte of t_corpus, timed by z88dk-ticks between
 # measure_call and measure_done; t_stub measures the loop itself.
@@ -363,9 +359,8 @@ def streq_text() -> str:
     return body.replace("_spectrum_streq:", "real_streq:", 1)
 
 
-def module_text(defines: tuple[str, ...], tmp: Path, tag: str) -> str:
-    """The module from its first function to its end, sections dropped."""
-    module = compile_module(SOURCE, tmp / f"pgn_{tag}.asm", (*defines, LEX_ONLY))
+def code_lines(module: str) -> str:
+    """From the first function to the end, sections dropped."""
     start = module.index("\n_annotation:\n") + 1
     skip = re.compile(r"\s*(;|(EXTERN|GLOBAL|PUBLIC|SECTION)\b)", re.IGNORECASE)
     return "\n".join(
@@ -373,20 +368,25 @@ def module_text(defines: tuple[str, ...], tmp: Path, tag: str) -> str:
     )
 
 
+def module_text(defines: tuple[str, ...], tmp: Path, tag: str) -> str:
+    """The module from its first function to its end, sections dropped."""
+    module = compile_module(SOURCE, tmp / f"pgn_{tag}.asm", (*defines, LEX_ONLY))
+    return code_lines(module)
+
+
 def function_text(module: str) -> str:
     return module.split(f"_{FUNCTION}:\n", 1)[1]
 
 
-def build(tmp: Path, name: str, module: str, harness: str = HARNESS) -> Vector:
+def link(tmp: Path, name: str, function: str, module: str, harness: str) -> Vector:
+    feeds = "case_data" in harness  # the timing harness has no cases
     equ = (
         f"REGION EQU {REGION}\nPARSER EQU region + {GUARD}\n"
         f"WINDOW EQU 0x{WINDOW:04x}\nSTACK_TOP EQU 0x{STACK_TOP:04x}\n"
-        f"FUNC EQU _{FUNCTION}\n"
+        f"FUNC EQU _{function}\n"
     )
     tail = (
-        f"\ncase_data: defs {CASE_CAP}\nresult_data: defs {LOG_CAP}\n"
-        if harness is HARNESS
-        else ""
+        f"\ncase_data: defs {CASE_CAP}\nresult_data: defs {LOG_CAP}\n" if feeds else ""
     )
     source = (
         equ
@@ -399,9 +399,13 @@ def build(tmp: Path, name: str, module: str, harness: str = HARNESS) -> Vector:
         + tail
     )
     vector = Vector(tmp, name, source, ["__SDCC_IX"])
-    if harness is HARNESS:
+    if feeds:
         assert vector.address("result_data") + LOG_CAP < WINDOW
     return vector
+
+
+def build(tmp: Path, name: str, module: str, harness: str = HARNESS) -> Vector:
+    return link(tmp, name, FUNCTION, module, harness)
 
 
 # --- The C, as a Python model ----------------------------------------------
@@ -411,10 +415,8 @@ def digit(byte: int) -> bool:
     return 0x30 <= byte <= 0x39
 
 
-class Model:
-    """netchesszx_pgn_lex (with token_end, result_token, annotation and
-    append) on the guarded region; parser is the Z80 address of the parser
-    (for the streq a pointers)."""
+class ParserModel:
+    """The guarded parser bytes and the logged compares."""
 
     def __init__(self, mem: bytearray, parser: int):
         self.mem, self.parser = mem, parser
@@ -432,15 +434,21 @@ class Model:
         self.put("error", error)
         return error
 
-    def same(self, literal: bytes) -> bool:
-        self.calls.append((self.parser + OFF["text"], literal + b"\0"))
-        a, b = self.at("text"), literal + b"\0"
+    def same(self, field: str, literal: bytes) -> bool:
+        self.calls.append((self.parser + OFF[field], literal + b"\0"))
+        a, b = self.at(field), literal + b"\0"
         for i in range(len(b)):
             if self.mem[a + i] != b[i]:
                 return False
             if not b[i]:
                 return True
         raise AssertionError("unreachable")
+
+
+class Model(ParserModel):
+    """netchesszx_pgn_lex (with token_end, result_token, annotation and
+    append) on the guarded region; parser is the Z80 address of the parser
+    (for the streq a pointers)."""
 
     def append(self, byte: int) -> int:
         n = self.get("len")
@@ -461,7 +469,7 @@ class Model:
     def token_end(self) -> int:
         result = 0
         for index, word in enumerate(WORDS):
-            if self.same(word):
+            if self.same("text", word):
                 result = index + 1
                 break
         self.put("state", 0)
@@ -526,6 +534,21 @@ class Model:
             self.seen.add("control")
             return self.fail(SYNTAX)
         state = self.get("state")
+        if state == 10:
+            if byte != 0xBB:
+                self.seen.add("bom1_bad")
+                return self.fail(SYNTAX)
+            self.seen.add("bom1_ok")
+            self.put("state", 11)
+            return 0
+        if state == 11:
+            if byte != 0xBF:
+                self.seen.add("bom2_bad")
+                return self.fail(SYNTAX)
+            self.seen.add("bom2_ok")
+            self.put("state", 0)
+            self.put("line", 1)
+            return 0
         if state in (2, 3):
             if byte == 0x7D if state == 2 else byte in (10, 13):
                 self.seen.add("close_brace" if state == 2 else "close_line")
@@ -577,6 +600,14 @@ class Model:
             event = self.token_end()
             if event >= 0x80:
                 return event
+        if (
+            self.get("state") == 0
+            and byte == 0xEF
+            and self.mem[GUARD : GUARD + 4] == b"\x01\x00\x00\x00"
+        ):
+            self.seen.add("bom_open")
+            self.put("state", 10)
+            return 0
         if byte in SPACE:
             self.seen.add("space")
             return event
@@ -655,6 +686,11 @@ BRANCHES = {
     *(f"carry{i}" for i in range(5)),
     "eol",
     "control",
+    "bom_open",
+    "bom1_ok",
+    "bom1_bad",
+    "bom2_ok",
+    "bom2_bad",
     "close_brace",
     "close_line",
     "cmd_end",
@@ -806,12 +842,9 @@ EDGES = (
 )
 
 
-def fresh(rng: random.Random) -> bytearray:
-    """A parser with garbage where the C may read; text holds a short
-    token, len <= 15, and no sticky error, finished or active tag."""
-    mem = bytearray(rng.randrange(256) for _ in range(REGION))
-    p = GUARD
-    offset = rng.choice(
+def random_offset(rng: random.Random) -> int:
+    """A parser offset, often about to carry."""
+    return rng.choice(
         (
             rng.randrange(1 << 32),
             rng.randrange(1 << 32) | 0xFF,
@@ -821,6 +854,14 @@ def fresh(rng: random.Random) -> bytearray:
             0,
         )
     )
+
+
+def fresh(rng: random.Random) -> bytearray:
+    """A parser with garbage where the C may read; text holds a short
+    token, len <= 15, and no sticky error, finished or active tag."""
+    mem = bytearray(rng.randrange(256) for _ in range(REGION))
+    p = GUARD
+    offset = random_offset(rng)
     mem[p : p + 4] = offset.to_bytes(4, "little")
     token = rng.choice(
         (
@@ -988,6 +1029,21 @@ def directed(rng: random.Random) -> list[tuple[bytes, bytes]]:
     # A tag opens over a stale tag_len.
     for tag_len in (0, 7, 0xFF):
         add(scan(rng, movetext=0, tag_len=tag_len), b"[")
+    # UTF-8 BOM at offset 0 (valid, after BOM %, rav=1, non-zero upper offset bytes, bad bytes).
+    add(init(rng), b"\xef\xbb\xbf%bom line\n1.e4 *")
+    add(init(rng), b"\xef\xbb\xbf1.e4 *")
+    add(scan(rng, state=0, rav=1), b"\xef")
+    for offset in (0, 1, 0x100, 0x10000, 0x1000000):
+        mem = init(rng)
+        mem[GUARD : GUARD + 4] = offset.to_bytes(4, "little")
+        add(mem, b"\xef")
+    for bad in (0x00, 0xBA, 0xBC, 0xBF):
+        add(scan(rng, state=10), bytes((bad,)))
+    for bad in (0xBB, 0xBE, 0xC0):
+        add(scan(rng, state=11), bytes((bad,)))
+    mem = scan(rng, state=5)
+    mem[GUARD : GUARD + 4] = bytes(4)
+    add(mem, b"\xef")
     # Every byte in the states that branch on it.
     for byte in range(256):
         one = bytes((byte,))
@@ -1033,7 +1089,7 @@ def expect(case: tuple[bytes, bytes], parser: int) -> list[tuple]:
             model.put("len", 0)
             model.put("state", 0)
             model.put("active", 0)
-            kind, calls, ret, seen = "close", [], None, {"tag_close"}
+            kind, calls, ret, seen = "played", [], None, {"tag_close"}
         else:
             ret, calls, seen = model.feed(byte)
             kind = "feed"
@@ -1081,7 +1137,7 @@ def parse(log: bytes, cases: list) -> list[list[tuple]]:
                 continue
             calls = []
             if log[pos] == 0xFC:
-                kind, ret, depth = "close", None, None
+                kind, ret, depth = "played", None, None
                 pos += 1
             else:
                 while log[pos] == 0xFE:
@@ -1151,6 +1207,49 @@ def check_model(case: tuple, steps: list, plan: list) -> set[str]:
         assert [x[1:] for x in got[1]] == calls, (case[1], step, got[1], calls)
         seen |= branch
     return seen
+
+
+def run_both(
+    tmp, target, cases, probe, plans, branches, mutants, vectors, module, build
+):
+    """Compare every case, check the C against the model and every branch
+    seen, then run the mutants of the function on the first probe cases.
+    module: the ASM module and the function in it."""
+    asm_vector, c_vector = vectors
+    asm_module, asm_fn = module
+    groups = batches(cases, plans)
+    probe_groups = [g for g in groups if g[0] < probe]
+    want = [run(c_vector, cases, g) for g in groups]
+    got = [run(asm_vector, cases, g) for g in groups]
+    seen: set[str] = set()
+    steps = 0
+    for group, w, g in zip(groups, want, got):
+        compare(g, w, f"{target} batch {group[0]}")
+        for index, c_steps in zip(group, w):
+            seen |= check_model(cases[index], c_steps, plans[index])
+            steps += len(c_steps)
+    assert seen == branches, (target, branches - seen, seen - branches)
+    caught = 0
+    for n, (pattern, repl) in enumerate(mutants):
+        assert len(re.findall(pattern, asm_fn)) == 1, (target, pattern)
+        mutated = asm_module.replace(asm_fn, re.sub(pattern, repl, asm_fn))
+        assert mutated != asm_module, (target, pattern)
+        # Built outside the try: a mutant that does not assemble aborts.
+        vector = build(tmp, f"mutant{n}_{target}", mutated)
+        try:
+            for index, group in enumerate(probe_groups):
+                compare(run(vector, cases, group), want[index], "mutant")
+        except AssertionError:
+            caught += 1
+            continue
+        raise AssertionError(f"{target}: mutant {pattern!r} survived")
+    return got, want, steps, caught
+
+
+def deepest_feed(chunks: list) -> int:
+    return max(
+        s[3] for chunk in chunks for case in chunk for s in case if s[3] is not None
+    )
 
 
 # --- Mutants -----------------------------------------------------------------
@@ -1260,7 +1359,10 @@ MUTANTS = (
     (r"(cp\s+)0x5b(\s+jr\s+z,lx_tag)", r"\g<1>0x5c\2"),
     (r"(cp\s+)0x24", r"\g<1>0x25"),
     (r"(ld\s+hl,)148", r"\g<1>147"),
-    (r"ld\s+\(hl\),0(\s+inc\s+hl\s+inc\s+hl\s+ld\s+\(hl\),1)", r"ld (hl),2\1"),
+    (
+        r"ld\s+\(hl\),0(\s+inc\s+hl\s+inc\s+hl\s+ld\s+\(hl\),1\s+jr\s+lx_append)",
+        r"ld (hl),2\1",
+    ),
     (r"(ld\s+\(hl\),)1(\s+jr\s+lx_append)", r"\g<1>2\2"),
     (r"(lx_dot:\s+ld\s+hl,)159", r"\g<1>158"),
     (
@@ -1301,6 +1403,25 @@ MUTANTS = (
     (r'(DEFM\s+)"\{\};\(\)\[\]\$\*\."', r'\1"{};()[]$*,"'),
     (r'(DEFM\s+)" "', r'\1"!"'),
     (r"(DEFB\s+9,\s*13,\s*)10", r"\g<1>11"),
+    (r"(lx_bom_dispatch:\s+ld\s+a,\(hl\)\s+cp\s+)10", r"\g<1>12"),
+    (r"(cp\s+10\s+jr\s+)z(,lx_bom1)", r"\g<1>nz\2"),
+    (r"(cp\s+)11(\s+jr\s+z,lx_bom2)", r"\g<1>12\2"),
+    (r"(cp\s+11\s+jr\s+)z(,lx_bom2)", r"\g<1>nz\2"),
+    (r"(cp\s+11\s+jr\s+z,lx_bom2\s+or\s+a\s+jp\s+)nz", r"\g<1>z"),
+    (r"(ld\s+a,c\s+cp\s+)0xef", r"\g<1>0xee"),
+    (r"(cp\s+0xef\s+jp\s+)nz", r"\g<1>z"),
+    (r"(ld\s+a,\(de\)\s+)dec\s+a", r"\1nop"),
+    (r"(or\s+\(hl\)\s+jp\s+)nz(,lx_scan_real)", r"\g<1>z\2"),
+    (r"(lx_bom1:\s+ld\s+a,c\s+cp\s+)0xbb", r"\g<1>0xbc"),
+    (r"(cp\s+0xbb\s+jp\s+)nz(,lx_syntax)", r"\g<1>z\2"),
+    (r"(lx_bom2:\s+ld\s+a,c\s+cp\s+)0xbf", r"\g<1>0xbe"),
+    (r"(cp\s+0xbf\s+jp\s+)nz(,lx_syntax)", r"\g<1>z\2"),
+    (
+        r"ld\s+\(hl\),0(\s+inc\s+hl\s+inc\s+hl\s+ld\s+\(hl\),1\s+ld\s+l,0)",
+        r"ld (hl),1\1",
+    ),
+    (r"(inc\s+hl\s+inc\s+hl\s+ld\s+\(hl\),)1(\s+ld\s+l,0)", r"\g<1>0\2"),
+    (r"(ld\s+hl,150\s+add\s+hl,de\s+ld\s+\(hl\),)10", r"\g<1>11"),
 )
 
 
@@ -1319,36 +1440,7 @@ def ticks(vector: Vector, mem: bytes, stream: bytes, stub: bool = False) -> int:
     patch("t_left", len(stream).to_bytes(2, "little"))
     if stub:
         patch("t_func", vector.address("t_stub").to_bytes(2, "little"))
-    binary = vector.binary.with_name(vector.binary.stem + "_ticks.bin")
-    binary.write_bytes(image)
-    run = subprocess.run(
-        [
-            required_tool("z88dk-ticks"),
-            "-mz80",
-            "-l",
-            "0x8000",
-            "-pc",
-            f"{vector.address('test_start'):04x}",
-            "-start",
-            f"{vector.address('measure_call'):04x}",
-            "-end",
-            f"{vector.address('measure_done'):04x}",
-            "-counter",
-            "100000000",
-            "-output",
-            str(binary.with_suffix(".ram")),
-            str(binary),
-        ],
-        cwd=binary.parent,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    match = re.search(r"(?:Ticks:\s*)?(\d+)\s*$", run.stdout + run.stderr)
-    assert match is not None, f"missing T-state count: {run.stdout}{run.stderr}"
-    return int(match.group(1))
+    return measure_ticks(vector, image, "test_start", 100_000_000)[0]
 
 
 # Movetext only (the timing loop plays no tag feed), one result at the end.
@@ -1378,6 +1470,7 @@ BUDGET = "-Cs--max-allocs-per-node50000"
 OVERLAY_TARGETS = (
     ("Classic", (BUDGET, "-DNETCHESSZX_HIGH_SCRATCH")),
     ("Next", (BUDGET, "-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING")),
+    *((label, (BUDGET, *defines)) for label, _, defines in SPXN_TARGETS),
 )
 
 
@@ -1412,32 +1505,18 @@ def main() -> None:
             parser = c_vector.address("region") + GUARD
             assert asm_vector.address("region") + GUARD == parser
             plans = [expect(case, parser) for case in cases]
-            groups = batches(cases, plans)
-            probe_groups = [g for g in groups if g[0] < probe]
-            want = [run(c_vector, cases, g) for g in groups]
-            got = [run(asm_vector, cases, g) for g in groups]
-            seen: set[str] = set()
-            steps = 0
-            for group, w, g in zip(groups, want, got):
-                compare(g, w, f"{target} batch {group[0]}")
-                for index, c_steps in zip(group, w):
-                    seen |= check_model(cases[index], c_steps, plans[index])
-                    steps += len(c_steps)
-            assert seen == BRANCHES, (target, BRANCHES - seen, seen - BRANCHES)
-            caught = 0
-            for n, (pattern, repl) in enumerate(MUTANTS):
-                assert len(re.findall(pattern, asm_fn)) == 1, (target, pattern)
-                mutated = asm_module.replace(asm_fn, re.sub(pattern, repl, asm_fn))
-                assert mutated != asm_module, (target, pattern)
-                # Built outside the try: a mutant that does not assemble aborts.
-                vector = build(tmp, f"mutant{n}_{target}", mutated)
-                try:
-                    for index, group in enumerate(probe_groups):
-                        compare(run(vector, cases, group), want[index], "mutant")
-                except AssertionError:
-                    caught += 1
-                    continue
-                raise AssertionError(f"{target}: mutant {pattern!r} survived")
+            got, want, steps, caught = run_both(
+                tmp,
+                target,
+                cases,
+                probe,
+                plans,
+                BRANCHES,
+                MUTANTS,
+                (asm_vector, c_vector),
+                (asm_module, asm_fn),
+                build,
+            )
             asm_size = asm_vector.address("module_end") - asm_vector.address(
                 f"_{FUNCTION}"
             )
@@ -1450,20 +1529,7 @@ def main() -> None:
                 for v in (asm_vector, c_vector)
             ]
             assert asm_size + 150 <= c_size and modules[0] + 150 <= modules[1]
-            asm_depth = max(
-                s[3]
-                for chunk in got
-                for case in chunk
-                for s in case
-                if s[3] is not None
-            )
-            c_depth = max(
-                s[3]
-                for chunk in want
-                for case in chunk
-                for s in case
-                if s[3] is not None
-            )
+            asm_depth, c_depth = deepest_feed(got), deepest_feed(want)
             print(
                 f"[OK] {target} PGN_TEXT {FUNCTION}: ASM = C on {len(cases)} streams, "
                 f"{steps} bytes, {len(BRANCHES)} branches, stack no deeper (ASM "

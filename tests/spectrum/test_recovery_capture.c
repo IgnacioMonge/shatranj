@@ -81,7 +81,33 @@ static uint16_t test_info_word(uint8_t at)
                       (spectrum_stj_info[at + 1u] << 8));
 }
 
-/* docs/save-format-stj2.md 3.3: an empty INFO (LINK 0) is filled once from
+/* A SAVE's name stamp: YMDHmm from today's date and the clock. */
+static int check_save_stamp(void)
+{
+    char stamp[7] = "";
+
+    test_fat_date = TEST_FAT_DATE(2026u, 11u, 30u);
+    test_fat_time = (uint16_t)((16u << 11) | (5u << 5));
+    test_day_delta = 1;
+    recovery_save_stamp(stamp);
+    if (strcmp(stamp, "6C1G05") != 0) {
+        return fail("a SAVE stamp is not YMDHmm");
+    }
+    test_fat_date = TEST_FAT_DATE(2052u, 1u, 1u);
+    test_day_delta = 0;
+    recovery_save_stamp(stamp);
+    if (strcmp(stamp, "000000") != 0) {
+        return fail("a year past 2051 is not stamped 000000");
+    }
+    test_fat_date = 0u;
+    recovery_save_stamp(stamp);
+    if (strcmp(stamp, "000000") != 0) {
+        return fail("a SAVE without a clock is not stamped 000000");
+    }
+    return 0;
+}
+
+/* docs/save-format-stj2.md 3.3: an empty INFO (no LINK, no DATE) is filled once from
    the session; the result is added once at OVER. */
 static int check_info_fill(uint8_t *ctx)
 {
@@ -115,6 +141,16 @@ static int check_info_fill(uint8_t *ctx)
         test_info_word(NETCHESSZX_STJ_INFO_DATE) !=
             TEST_FAT_DATE(2026u, 12u, 1u)) {
         return fail("INFO changes after the first checkpoint");
+    }
+    /* SAVE clears the LINK of a CPU game; its date still marks the start. */
+    spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] = 0u;
+    test_fat_time = (uint16_t)((17u << 11) | (40u << 5));
+    if (!recovery_capture_live_ovl(NETCHESSZX_SAVE_FLAG_ACTIVE, ctx) ||
+        spectrum_stj_info[NETCHESSZX_STJ_INFO_LINK] != 0u ||
+        memcmp(spectrum_stj_info + NETCHESSZX_STJ_INFO_WHITE, white_pepe, 10u) ||
+        test_info_word(NETCHESSZX_STJ_INFO_TIME) !=
+            ((16u << 11) | (5u << 5))) {
+        return fail("a later SAVE moves the start of a CPU game");
     }
     /* Black (local) gives mate: 0-1 by checkmate. */
     netchesszx_session_state.game_over = 1u;
@@ -307,9 +343,9 @@ int main(void)
     }
     memcpy(test_cells, source.cells, sizeof test_cells);
     if (!spectrum_saveload_erase("MANUAL.NCZS") ||
-        test_overlay != SPECTRUM_OVL_SAVELOAD ||
-        test_entry != SPECTRUM_SAVELOAD_ERASE) {
-        return fail("erase routes to SAVELOAD despite sharing entry 2");
+        test_overlay != SPECTRUM_OVL_JOURNAL ||
+        test_entry != SPECTRUM_OVL_JOURNAL_ERASE) {
+        return fail("erase routes to JOURNAL despite sharing entry 2");
     }
     if (!spectrum_recovery_capture(ctx[SPECTRUM_OVL_CTX_RECOVERY_FLAGS],
                                    test_saved) ||
@@ -378,7 +414,7 @@ int main(void)
         test_entry != SPECTRUM_OVL_RECOVERY_RETIRE) {
         return fail("retire routes to RECOVERY RETIRE");
     }
-    if (check_info_fill(ctx)) {
+    if (check_save_stamp() || check_info_fill(ctx)) {
         return 1;
     }
     puts("Recovery CAPTURE codec/context vector and STJ2 INFO ok");

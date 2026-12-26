@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+uint8_t netchesszx_session_peer_ready_state; /* event.c owns it */
+
 static void check(int condition, const char *message)
 {
     if (!condition) {

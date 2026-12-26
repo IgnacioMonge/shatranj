@@ -22,6 +22,7 @@ PUBLIC tmp_scan
 PUBLIC piece_scan
 PUBLIC _spectrum_audio_cue
 PUBLIC _netchesszx_local_color
+PUBLIC _setup_restart_requested
 
 EXTERN _gui_log_add_chat_ovl_entry
 EXTERN _gui_log_copy_move
@@ -46,6 +47,14 @@ test_start:
     ld sp, 0xff00
     ld hl, test_events
     ld (test_event_ptr), hl
+    ld a, 4
+    ld (_setup_restart_requested), a
+    ld hl, test_context
+    call _gui_log_add_chat_ovl_entry
+    ld a, (_chat_line_count)
+    or a
+    jp nz, test_done
+    ld (_setup_restart_requested), a
     ld hl, test_chat_cases
 test_case:
     ld a, (hl)
@@ -194,6 +203,7 @@ render_skip_clear: DEFB 0
 piece_scan: DEFB 0
 _chat_line_count: DEFB 0
 _netchesszx_local_color: DEFB 0  ; White: the peer is 'B'
+_setup_restart_requested: DEFB 0
 test_context: DEFB 0, 0, 0, 0x77, 0
 test_event_ptr: DEFW 0
 test_result: DEFB 0xff

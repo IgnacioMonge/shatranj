@@ -10,25 +10,20 @@ start:
     ld bc, 8
     ldir
     ld hl, 0
-    push hl
     call _spectrum_overlay_exec
     call check_success
     ; Invalid entry index and out-of-slot entry address must recover too.
     ld hl, 0x0200
-    push hl
     call _spectrum_overlay_exec_cached
     call check_failure
     ld hl, 0x0100
-    push hl
     call _spectrum_overlay_exec_cached
     call check_failure
     ; Failed load must not leave the dispatcher active.
     ld hl, 2
-    push hl
     call _spectrum_overlay_exec
     call check_failure
     ld hl, 0
-    push hl
     call _spectrum_overlay_exec_cached
     call check_success
     push ix
@@ -84,14 +79,12 @@ outer_entry:
     ld (outer_loads), a
     ; Both entry points must reject before changing ids, cache or doing I/O.
     ld hl, 0x0101
-    push hl
     call _spectrum_overlay_exec_cached
     call check_failure
     ld a, i
     jp pe, fail
     ei
     ld hl, 0x0101
-    push hl
     call _spectrum_overlay_exec
     call check_failure
     ld a, i

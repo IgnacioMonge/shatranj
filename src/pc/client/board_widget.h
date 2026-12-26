@@ -124,6 +124,7 @@ private:
     void paintBackground3d(const Board3d::View &view);
     const Board3d::Layer &pieceLayer() const;
     bool squareAt3d(const QPoint &pos, int &row, int &col) const;
+    void activateSquareAt3d(const QPoint &pos);
     void activateSquare(int row, int col);
     void buildGameStatsPanel();
     void buildPromotionPicker();
@@ -133,10 +134,12 @@ private:
     void cancelPromotion();
     char displayedPiece(int row, int col) const;
     void invalidatePieceReveal();
-    int boardRowForDisplay(int displayRow) const;
-    int boardColForDisplay(int displayCol) const;
-    int displayRowForBoard(int boardRow) const;
-    int displayColForBoard(int boardCol) const;
+    // Turning the board is its own inverse, for rows and columns alike.
+    int turned(int index) const { return whiteAtBottom_ ? index : 7 - index; }
+    int boardRowForDisplay(int displayRow) const { return turned(displayRow); }
+    int boardColForDisplay(int displayCol) const { return turned(displayCol); }
+    int displayRowForBoard(int boardRow) const { return turned(boardRow); }
+    int displayColForBoard(int boardCol) const { return turned(boardCol); }
     void refreshCoordinates();
     void refreshSelectionFootprint(const SelectionState &previous);
     void setSquareStyle(int displayRow, int displayCol, const QString &style);
@@ -144,7 +147,6 @@ private:
     bool isFeedbackSquare(int row, int col) const;
     void revealSquarePair(int rowA, int colA, int rowB, int colB);
     void advancePieceReveal();
-    void animatePiecePairs(int stepMs, int pauseMs, bool hideFirst);
     void advancePieceFlash();
     void advanceDestinationFeedback();
 
@@ -189,8 +191,6 @@ private:
     int feedbackRow_ = -1;
     int feedbackCol_ = -1;
     int revealStep_ = 0;
-    int revealStepMs_ = 0;
-    int revealPauseMs_ = 0;
     int morphMid_ = 0;
     int flashStep_ = 0;
     int flashRow_ = -1;

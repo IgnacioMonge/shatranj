@@ -28,9 +28,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import Vector, compile_module
+from c2asm_vectors import SPXN_TARGETS, Vector, compile_module
 from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT, required_tool
+from asm_harness import ROOT, required_tool
 
 SOURCE = ROOT / "src/common/chess/pgn_san.c"
 FUNC = "_netchesszx_pgn_parse_san"
@@ -905,6 +905,7 @@ BUDGET = "-Cs--max-allocs-per-node50000"
 OVERLAY_TARGETS = (
     ("Classic", (BUDGET, "-DNETCHESSZX_HIGH_SCRATCH")),
     ("Next", (BUDGET, "-DNETCHESSZX_NEXT", "-DNETCHESSZX_NEXT_BANKING")),
+    *((label, (BUDGET, *defines)) for label, _, defines in SPXN_TARGETS),
 )
 
 

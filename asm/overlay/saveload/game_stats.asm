@@ -5,6 +5,7 @@ INCLUDE "asm/app/overlay_layout.inc"
 INCLUDE "asm/app/turn_stats_layout.inc"
 
 PUBLIC _game_stats_append
+PUBLIC _game_stats_note
 EXTERN _spectrum_game_stats
 EXTERN _spectrum_journal_pend
 EXTERN _netchesszx_session_state
@@ -38,13 +39,9 @@ gs_move:
     bit 6, a                   ; a previous SAVELOAD page-in lost a sample
     jr z, gs_record
 gs_pending_sample:
-    and 0x40
-    rlca
-    rlca                       ; 0x40 -> PARTIAL (0x01)
-    ld c, a
     ld hl, (_netchesszx_session_state)
     dec hl
-    call gs_reset
+    call gs_start
 gs_record:
     ld hl, (_netchesszx_session_state)
     dec hl
@@ -159,6 +156,19 @@ gs_extreme_next:
     inc hl
     ret
 
+; A note is about to consume the armed switch: the stats of the previous game
+; go now, because the next move will not see it.
+_game_stats_note:
+    ld a, (_spectrum_journal_pend)
+    or a
+    ret p
+    ld hl, (_netchesszx_session_state)
+; HL=base ply, A=the armed switch.
+gs_start:
+    and 0x40
+    rlca
+    rlca                       ; 0x40 -> PARTIAL (0x01)
+    ld c, a
 ; HL=base ply, C=initial flags: 0 or PARTIAL. One fill clears both
 ; adjacent slots before setting the core's timing metadata.
 gs_reset:

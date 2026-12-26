@@ -57,6 +57,8 @@ typedef char direct_asm_kernel_contract[
 #else
 #define DIRECT_OVL_HAS_LINK 1
 #endif
+/* A part checked alone leaves the other part's host stand-ins unused. */
+#define DIRECT_HOST_VAR __attribute__((unused)) static
 
 #define WAIT_LONG 2000u
 #define DIRECT_KEY_CANCEL 0x8au
@@ -78,7 +80,7 @@ extern uint8_t direct_link_closed;
 extern void net_wait_frame(void);
 
 #ifdef NETCHESSZX_HOST_TEST
-static char spxn_direct_spill[SPECTRUM_NET_PAYLOAD_MAX + 1u];
+DIRECT_HOST_VAR char spxn_direct_spill[SPECTRUM_NET_PAYLOAD_MAX + 1u];
 extern uint8_t spxn_direct_pending_cursor;
 extern uint8_t spxn_direct_pending_length;
 extern uint8_t spxn_direct_pending_scratch[];
@@ -371,8 +373,8 @@ static uint8_t spxn_direct_listen_ovl(void)
    DE reaches SOCKET as D=0xff, where the firmware takes E as the socket's
    protocol selector. */
 #ifdef NETCHESSZX_HOST_TEST
-static char direct_match_host_arg[NETCHESSZX_MATCH_HOST_SIZE];
-static uint8_t direct_ip4_arg[4];
+DIRECT_HOST_VAR char direct_match_host_arg[NETCHESSZX_MATCH_HOST_SIZE];
+DIRECT_HOST_VAR uint8_t direct_ip4_arg[4];
 #define DIRECT_MATCH_HOST_ARG direct_match_host_arg
 #define DIRECT_IP4_ARG direct_ip4_arg
 #define DIRECT_MATCH_HOST_COPY strcpy
@@ -388,7 +390,7 @@ static uint8_t direct_ip4_arg[4];
 /* Two serial strings share the scratch once ROM CONNECT no longer needs the
    service name and address. */
 #ifdef NETCHESSZX_HOST_TEST
-static char direct_serial_arg[2u * SPXINFO_STRING_SIZE];
+DIRECT_HOST_VAR char direct_serial_arg[2u * SPXINFO_STRING_SIZE];
 #define DIRECT_SERIAL_ARG direct_serial_arg
 #else
 #define DIRECT_SERIAL_ARG ((char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
@@ -400,9 +402,9 @@ typedef char direct_serial_args_fit[
 /* MATCH host lobby state survives between wait batches in low RAM. */
 #ifdef NETCHESSZX_HOST_TEST
 static uint8_t match_phase;
-static uint8_t match_ticks;
-static uint8_t match_socket;
-static char match_saved_name[NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE];
+DIRECT_HOST_VAR uint8_t match_ticks;
+DIRECT_HOST_VAR uint8_t match_socket;
+DIRECT_HOST_VAR char match_saved_name[NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE];
 #define MATCH_PHASE match_phase
 #define MATCH_TICKS match_ticks
 #define MATCH_SOCKET match_socket
@@ -446,7 +448,7 @@ static int16_t match_poll(void)
 /* Completed MATCH replies are read into the overlay scratch, which the ROM
    arguments above no longer need once the lobby is open. */
 #ifdef NETCHESSZX_HOST_TEST
-static struct spxmatch_snapshot match_snapshot;
+DIRECT_HOST_VAR struct spxmatch_snapshot match_snapshot;
 #define MATCH_SNAPSHOT (&match_snapshot)
 #else
 #define MATCH_SNAPSHOT ((struct spxmatch_snapshot *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
@@ -2884,7 +2886,8 @@ dzp_newline:
 
 #endif
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    (!defined(NETCHESSZX_SPECTRANEXT) || defined(DIRECT_OVL_DATA))
 #include "spectrum/session/direct_handshake_ovl.c"
 
 /* ctx[0..1] = payload, ctx[2] = 0 HELLO or 1 GAME START. */

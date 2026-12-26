@@ -7,18 +7,17 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 
 
-RULES = (ROOT / "tools/netchesszx_bool_copt",
-         ROOT / "tools/netchesszx_overlay_copt")
+RULES = ROOT / "tools/netchesszx_copt"
 MARKER = "; peephole netchess-bool-diamond-"
 
 
-def optimize(source: str, rules: Path = RULES[0]) -> str:
-    run = subprocess.run([required_tool("z88dk-copt"), str(rules)],
+def optimize(source: str) -> str:
+    run = subprocess.run([required_tool("z88dk-copt"), str(RULES)],
                          input=source, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
     assert not run.stderr, run.stderr
@@ -43,8 +42,7 @@ def compiler_probe(tmp: Path) -> None:
              "-compiler=sdcc", "-Cs--no-reg-params", "--opt-code-size",
              "--fomit-frame-pointer", "-Cs--max-allocs-per-node50000"]
     output = []
-    for name, custom in (("raw", []), *((rules.stem, [f"-custom-copt-rules={rules}"])
-                                      for rules in RULES)):
+    for name, custom in (("raw", []), ("folded", [f"-custom-copt-rules={RULES}"])):
         asm = tmp / f"{name}.asm"
         run = subprocess.run([*flags, *custom, "-S", str(source), "-o", str(asm)],
                              cwd=tmp, capture_output=True, text=True)
@@ -52,11 +50,10 @@ def compiler_probe(tmp: Path) -> None:
         output.append(asm.read_text())
     assert MARKER not in output[0]
     assert "\txor\ta, a\n" in output[0], output[0]
-    for rules, folded in zip(RULES, output[1:]):
-        assert folded.count(MARKER + "nz") == 2, folded
-        assert folded.count(MARKER + "z") == 1, folded
-        assert optimize(output[0], rules) == folded
-    assert output[1] == output[2]
+    folded = output[1]
+    assert folded.count(MARKER + "nz") == 2, folded
+    assert folded.count(MARKER + "z") == 1, folded
+    assert optimize(output[0]) == folded
 
 
 def main() -> None:
@@ -68,28 +65,24 @@ def main() -> None:
             + "\tret\n" for c in ("NZ", "Z"))
         folded = optimize(original.replace("original_", "folded_"))
         assert folded.count(MARKER) == 2
-        # Equal generated code lets both rule files share the exhaustive vectors.
-        assert optimize(original.replace("original_", "folded_"), RULES[1]) == folded
         # The DE-clobbering push-frame helper is gone: a pushed frame argument
         # becomes a call to the HL-only load helper followed by the same push.
         frame_arg = "\tld\tl,(ix+4)\n\tld\th,(ix+5)\n\tpush\thl\n"
-        for rules in RULES:
-            out = optimize(frame_arg, rules)
-            assert "call\t_netchesszx_asm_ld_hl_ix4" in out
-            assert out.endswith("\tpush\thl\n")
-            assert "push_frame_arg" not in out
+        out = optimize(frame_arg)
+        assert "call\t_netchesszx_asm_ld_hl_ix4" in out
+        assert out.endswith("\tpush\thl\n")
+        assert "push_frame_arg" not in out
         # Any other adjacent IX-frame HL load becomes CALL + the signed offset.
-        for rules in RULES:
-            for low, high in (("+10", "+11"), ("-6", "-5"), ("-128", "-127"),
-                              ("+126", "+127")):
-                out = optimize(f"\tld\tl,(ix{low})\n\tld\th,(ix{high})\n", rules)
-                assert out.startswith("\tEXTERN\t_netchesszx_asm_ld_hl_ix_d\n"
-                                      "\tcall\t_netchesszx_asm_ld_hl_ix_d\n"
-                                      f"\tdefb\t{low}\n"), out
-            for kept in ("\tld\tl,(ix+10)\n\tld\th,(ix+12)\n",
-                         "\tld\th,(ix+11)\n\tld\tl,(ix+10)\n",
-                         "\tld\tl,(iy+10)\n\tld\th,(iy+11)\n"):
-                assert optimize(kept, rules) == kept, (rules, kept)
+        for low, high in (("+10", "+11"), ("-6", "-5"), ("-128", "-127"),
+                          ("+126", "+127")):
+            out = optimize(f"\tld\tl,(ix{low})\n\tld\th,(ix{high})\n")
+            assert out.startswith("\tEXTERN\t_netchesszx_asm_ld_hl_ix_d\n"
+                                  "\tcall\t_netchesszx_asm_ld_hl_ix_d\n"
+                                  f"\tdefb\t{low}\n"), out
+        for kept in ("\tld\tl,(ix+10)\n\tld\th,(ix+12)\n",
+                     "\tld\th,(ix+11)\n\tld\tl,(ix+10)\n",
+                     "\tld\tl,(iy+10)\n\tld\th,(iy+11)\n"):
+            assert optimize(kept) == kept, kept
         # Execute the helper for every signed d: HL equals the inline load and
         # AF (255 distinct F values), BC, DE, IX and SP come back unchanged.
         kernels = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
@@ -166,8 +159,7 @@ frame:
                             probe.replace("l_guard_zero:", "l_guard_zero:\nentry:"),
                             probe.replace("\tjr\tl_guard_end", "entry:\n\tjr\tl_guard_end"),
                             '\tdefm "' + probe.replace("\n", "\\n") + '"\n'):
-                for rules in RULES:
-                    assert optimize(guarded, rules) == guarded, (rules, guarded)
+                assert optimize(guarded) == guarded, guarded
 
         checks = []
         for condition in ("NZ", "Z"):
@@ -227,7 +219,6 @@ test_result:
                  + diamond("forward", "NZ") + "forward_end:\nbackward_start:\n"
                  "\tdefs\t119\n" + diamond("backward", "Z")
                  + "\tjr\tbackward_start\n")
-        assert optimize(spans, RULES[1]) == optimize(spans)
         sizes = []
         for name, content in (("before", spans), ("after", optimize(spans))):
             asm = tmp / f"{name}.asm"
@@ -236,7 +227,7 @@ test_result:
             assemble_vector(required_tool("z80asm"), asm, [], binary)
             sizes.append(binary.stat().st_size)
         assert sizes[0] - sizes[1] == 4, sizes
-    print("Resident/overlay boolean COPT passed: 3 real SDCC hits each (2 NZ, 1 Z); "
+    print("Resident/overlay boolean COPT passed: 3 real SDCC hits (2 NZ, 1 Z); "
           "393216 shared AF/entry comparisons; "
           "JR displacement limits; 2 bytes saved per diamond; "
           "IX-frame HL helper exact for d = -128..126")

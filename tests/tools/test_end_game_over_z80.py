@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 
 
 FIELDS = (

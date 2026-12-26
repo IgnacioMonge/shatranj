@@ -29,6 +29,31 @@ void spectrum_mqtt_broker_keepalive_reset(
     keepalive->idle_ticks = 0u;
     keepalive->misses = 0u;
 }
+const char mqtt_will_topic_prefix[] = "netchesszx/v1/";
+uint16_t mqtt_connect_packet_ovl(void) { return 0u; }
+uint8_t spectrum_mqtt_type(const uint8_t *packet, uint8_t len)
+{
+    return (len == 0u) ? 0u : (uint8_t)(packet[0] >> 4);
+}
+int16_t spectrum_mqtt_parse_publish(const uint8_t *packet,
+                                    uint8_t len,
+                                    char *payload,
+                                    uint8_t payload_cap,
+                                    uint16_t *packet_id,
+                                    uint8_t *flags)
+{
+    (void)packet;
+    (void)len;
+    (void)payload;
+    (void)payload_cap;
+    if (packet_id != 0) {
+        *packet_id = 0u;
+    }
+    if (flags != 0) {
+        *flags = 0u;
+    }
+    return -1;
+}
 
 uint8_t netchesszx_session_role;
 uint8_t netchesszx_transport;
@@ -76,6 +101,8 @@ static uint8_t detect_calls;
 static uint8_t status_calls;
 static uint8_t probe_order;
 static uint8_t preflight_exec_calls;
+static uint8_t status_no_ip;
+static uint16_t frame_waits;
 uint8_t netchesszx_host_nextreg_peripheral_1;
 static int16_t poll_script[SCRIPT_MAX];
 static uint8_t poll_script_len;
@@ -288,6 +315,11 @@ int16_t spxn_detect(void)
     return 1;
 }
 
+void spectrum_frame_wait(void)
+{
+    ++frame_waits;
+}
+
 int16_t spxn_status(struct spxn_status *out)
 {
     ++status_calls;
@@ -296,6 +328,11 @@ int16_t spxn_status(struct spxn_status *out)
     }
     check(probe_order == 1u, "Spectranext detects before status");
     probe_order = 2u;
+    if (status_no_ip != 0u) {
+        --status_no_ip;
+        memset(out->ip4host, 0, 4u);
+        return SPXN_OK;
+    }
     out->ip4host[0] = 192u;
     out->ip4host[1] = 168u;
     out->ip4host[2] = 1u;
@@ -1221,21 +1258,51 @@ static void test_preflight_status(void)
     check(spectrum_net_preflight_run(1u) == SPECTRUM_LINK_PREFLIGHT_OK &&
               net_uart_direct_idle_ticks == 180u,
           "preflight maps Spectranext 60 Hz timing");
+    /* No address yet on a cold start: 8 queries, 1 s apart, then no link. */
+    status_calls = 0u;
+    status_no_ip = 3u;
+    check(spectrum_net_preflight_run(0u) == SPECTRUM_LINK_PREFLIGHT_OK &&
+              status_calls == 4u && frame_waits == 150u,
+          "preflight waits for the cartridge's address");
+    status_calls = 0u;
+    status_no_ip = 8u;
+    check(spectrum_net_preflight_run(0u) == SPECTRUM_LINK_PREFLIGHT_RETRYING &&
+              status_calls == 8u && frame_waits == 500u,
+          "preflight gives up after 8 queries without an address");
+    status_calls = 0u;
+    status_no_ip = 1u;
+    check(spectrum_net_preflight_run(1u) == SPECTRUM_LINK_PREFLIGHT_RETRYING &&
+              status_calls == 1u && frame_waits == 500u,
+          "a warm return asks once and does not wait");
 }
 
 /* The room's second letter names the broker the connect resolves. */
 static void test_mqtt_room_letter_picks_broker(void)
 {
+    int16_t saved_connect = connect_result;
+
+    connect_result = SPXN_EROM;
     strcpy(netchesszx_mqtt_code, "ND0000");
+    resolved_host = 0;
     check(strcmp(mqtt_broker_host_ovl(), "test.mosquitto.org") == 0,
           "room letter D resolves test.mosquitto.org");
+    check(mqtt_connect_transport_start_ovl() == 0u &&
+              resolved_host == (const char *)mqtt_packet_ovl &&
+              strcmp(resolved_host, "test.mosquitto.org") == 0,
+          "room letter D stages broker hostname out of Page B");
     netchesszx_mqtt_code[1] = 'E';
+    resolved_host = 0;
     check(strcmp(mqtt_broker_host_ovl(), "broker.emqx.io") == 0,
           "room letter E resolves broker.emqx.io");
+    check(mqtt_connect_transport_start_ovl() == 0u &&
+              resolved_host == (const char *)mqtt_packet_ovl &&
+              strcmp(resolved_host, "broker.emqx.io") == 0,
+          "room letter E stages broker hostname out of Page B");
     netchesszx_mqtt_code[1] = 'C';
     check(mqtt_broker_host_ovl() == netchesszx_mqtt_host,
           "room letter C resolves the build's MQTT_HOST");
     strcpy(netchesszx_mqtt_code, "NC0000");
+    connect_result = saved_connect;
 }
 
 static void test_mqtt_oversized_discard_above_buffer_capacity(void)

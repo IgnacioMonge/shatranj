@@ -64,19 +64,22 @@ ENDIF
     cp 0x49
     jp nz, test_fail
     ld a, (test_reads)
-    cp ovl_atlas_page_count + 3 ; header + three chunks + remaining small pages
+    cp ovl_atlas_page_count + 7 ; header, two full pages, remaining small pages
     jp nz, test_fail
     ld a, (0x2008)
-    cp 2
+    cp ovl_atlas_page_count + 4 ; the final page's four chunks
     jp nz, test_fail
-    ld a, (0x25DE)
-    cp 3
+    ld a, (0x247E)
+    cp ovl_atlas_page_count + 5
     jp nz, test_fail
-    ld a, (0x2BBC)
-    cp 4
+    ld a, (0x28FC)
+    cp ovl_atlas_page_count + 6
+    jp nz, test_fail
+    ld a, (0x2D7A)
+    cp ovl_atlas_page_count + 7
     jp nz, test_fail
     ld a, (0x2FFF)
-    cp 4
+    cp ovl_atlas_page_count + 7
     jp nz, test_fail
     ; Each logical page keeps its physical page in load order.
     ld a, (_spxn_overlay_page_table)
@@ -95,7 +98,6 @@ ENDIF
     ld bc, test_overlay_end - test_overlay
     ldir
     ld hl, ovl_atlas_count - 1
-    push hl
     call _spectrum_overlay_exec
     ld de, 0x1234
     or a
@@ -112,7 +114,6 @@ ENDIF
     ; Net dispatcher retains its documented normal-flow unconditional EI.
     di
     ld hl, ovl_atlas_count - 1
-    push hl
     call _spectrum_overlay_exec_cached
     ld a, i
     jp po, test_fail
@@ -167,7 +168,29 @@ ENDIF
     ld a, (ovl_spxn_pages_ready)
     or a
     jp nz, test_fail
-    ; A page length outside 1..4096 releases the pages already loaded.
+    ; The final page fails to allocate, then to load.
+    ld a, 6
+    ld (test_mode), a
+    push ix
+    call ovl_spxn_preload_all
+    pop ix
+    jp nc, test_fail
+    ld a, (test_frees)
+    cp ovl_atlas_page_count - 1
+    jp nz, test_fail
+    ld a, 7
+    ld (test_mode), a
+    push ix
+    call ovl_spxn_preload_all
+    pop ix
+    jp nc, test_fail
+    ld a, (test_frees)
+    cp ovl_atlas_page_count
+    jp nz, test_fail
+    ld a, (ovl_spxn_pages_ready)
+    or a
+    jp nz, test_fail
+    ; A page length outside 0..4096 releases the pages already loaded.
     ld a, 5
     ld (test_mode), a
     push ix ; assets_load owns IX across this private preload call.
@@ -179,6 +202,22 @@ ENDIF
     jp nz, test_fail
     ld a, (ovl_spxn_pages_ready)
     or a
+    jp nz, test_fail
+    ; A zero-length page still reserves its physical page and skips reading.
+    ld a, 8
+    ld (test_mode), a
+    push ix
+    call ovl_spxn_preload_all
+    pop ix
+    jp c, test_fail
+    ld a, (test_reserves)
+    cp ovl_atlas_page_count
+    jp nz, test_fail
+    ld a, (test_reads)
+    cp ovl_atlas_page_count + 6
+    jp nz, test_fail
+    ld a, (ovl_spxn_pages_ready)
+    cp 1
     jp nz, test_fail
     call assert_restored
     ld a, 1
@@ -211,7 +250,6 @@ test_fail:
     jp 0
 
 expect_rejected:
-    push hl
     call _spectrum_overlay_exec_cached
     ld a, h
     or l
@@ -240,6 +278,16 @@ assert_restored:
     jp nz, test_fail
     ld a, i
     jp po, test_fail
+    ret
+
+; The boot asks STUDY for the CX5 bridge last, with the caller's IX and IY back.
+mock_computer_install:
+    ld de, 0x0216                       ; STUDY, SPECTRUM_OVL_STUDY_COMPUTER
+    or a
+    sbc hl, de
+    jp nz, test_fail
+    call assert_restored
+    ld hl, 1
     ret
 
 test_overlay:
@@ -280,7 +328,6 @@ test_entry:
     ld hl, 0x1234
     ret
 expect_nested:
-    push hl
     call _spectrum_overlay_exec_cached
     ld a, h
     or l
@@ -383,11 +430,19 @@ mock_reserve:
     ld a, (test_reserves)
     ld b, a
     ld a, (test_mode)
+    cp 6
+    jr nz, reserve_mode_2
+    ld a, b
+    cp ovl_atlas_page_count - 1
+    jr z, reserve_fail
+    jr reserve_no_fail
+reserve_mode_2:
     cp 2
     jr nz, reserve_no_fail
     ld a, b
     cp 2
     jr nz, reserve_no_fail
+reserve_fail:
     scf
     ret
 reserve_no_fail:
@@ -443,8 +498,15 @@ model_read:
     ld (_overlay_scratch_base + ovl_atlas_fingerprint_offset + 3), a
 header_mode_5:
     cp 5
-    jr nz, read_count
+    jr nz, header_mode_8
     ld a, 0x10                  ; page 1 claims 0x1008 bytes
+    ld (_overlay_scratch_base + ovl_atlas_page_len_offset + 3), a
+    jr read_count
+header_mode_8:
+    cp 8
+    jr nz, read_count
+    xor a
+    ld (_overlay_scratch_base + ovl_atlas_page_len_offset + 2), a
     ld (_overlay_scratch_base + ovl_atlas_page_len_offset + 3), a
     jr read_count
 read_payload:
@@ -463,6 +525,14 @@ read_fill:
 read_count:
     ld hl, (_esx_count)
     ld a, (test_mode)
+    cp 7
+    jr nz, read_mode_4
+    ld a, (test_reserves)
+    cp ovl_atlas_page_count
+    jr nz, read_done
+    dec hl
+    jr read_done
+read_mode_4:
     cp 4
     jr nz, read_done
     ld a, (test_reads)
@@ -538,7 +608,8 @@ IFDEF REAL_SEAM
 ; The production resident seam (xfs_loader_spectranext.asm) against a ROM model
 ; of one launch mount plus slot 0. OPEN/READ/LSEEK/VCLOSE/SETMOUNTPOINT calls
 ; are logged as events: S, O<file>, L<fd+'0'>, R<fd+'0'> (only with log_reads),
-; C<fd+'0'>, and F for the SPECTRANEXT build-version probe (operation 15).
+; C<fd+'0'>, D<fd+'0'> for CLOSEDIR, and F for the SPECTRANEXT build-version
+; probe (operation 15).
 ; Every startup probes the firmware again (it clears the loader BSS); every
 ; scenario starts clean and flags its own failure.
 _spxn_regs EQU 0x7100
@@ -548,6 +619,7 @@ ROMM_OPEN EQU 0x3EB1
 ROMM_READ EQU 0x3EC9
 ROMM_LSEEK EQU 0x3ECF
 ROMM_VCLOSE EQU 0x3ED2
+ROMM_CLOSEDIR EQU 0x3EDB
 ROMM_SETMOUNT EQU 0x3EE7
 ROMM_SPECTRANEXT EQU 0x3EF0
 LAUNCH_MOUNT EQU 2
@@ -565,6 +637,8 @@ _spxn_rom_ixcall:
     jp z, rom_lseek
     cp ROMM_VCLOSE & 0xFF
     jp z, rom_vclose
+    cp ROMM_CLOSEDIR & 0xFF
+    jp z, rom_closedir
     cp ROMM_SPECTRANEXT & 0xFF
     jp z, rom_firmware
     cp ROMM_SETMOUNT & 0xFF
@@ -675,6 +749,17 @@ rom_firmware:
     jp nz, rom_fail
     jp rom_ok
 
+rom_closedir:
+    ld a, 'D'
+    call log_byte
+    ld a, (_spxn_regs)
+    add a, '0'
+    call log_byte
+    ld a, (test_closedir_failure)
+    or a
+    jp nz, rom_fail
+    jp rom_ok
+
 rom_vclose:
     ld a, 'C'
     call log_byte
@@ -780,6 +865,7 @@ sc_model_reset:
     ld (ff_open), a
     ld (force_fd), a
     ld (test_close_failure), a
+    ld (test_closedir_failure), a
     ld (log_reads), a
     ld (test_mode), a
     ret
@@ -951,9 +1037,7 @@ real_scenarios:
     call sc_log_is
     call sc_retained_only
 
-    ; 6: a resident open while the DAT is borrowed detaches it without VCLOSE
-    ; (overlay xfs_compat copies do not share _spxn_dat_id, so borrowers must
-    ; release via resident _esx_fclose / ovl_close_overlay_file before exit).
+    ; 6: an open while the DAT is borrowed detaches it without VCLOSE.
     ld a, 6
     ld b, LAUNCH_MOUNT
     call sc_startup
@@ -964,6 +1048,125 @@ real_scenarios:
     call _esx_fopen
     call _esx_fclose
     ld hl, scn6_log
+    call sc_log_is
+    call sc_retained_only
+
+    ; 11: what the overlay adapters call. A directory closes with CLOSEDIR,
+    ; also when its handle equals the retained id, and xfs_open passes the
+    ; mode and flags of a create through to slot 0.
+    ld a, 11
+    ld b, LAUNCH_MOUNT
+    call sc_startup
+    call sc_clear_log
+    ld hl, 0x0201               ; KIND_DIR, fd 1
+    ld (active_fd), hl
+    call _esx_fclose
+    ld a, l
+    or a
+    call nz, mark_fail
+    ld hl, active_kind
+    xor a
+    call sc_byte_is
+    ld hl, cfg_path
+    ld de, 0x1234
+    ld bc, 0x5678
+    ld a, 2
+    call xfs_open
+    ld hl, (_spxn_regs + 3)
+    ld de, 0x1234
+    or a
+    sbc hl, de
+    call nz, mark_fail
+    ld hl, (_spxn_regs + 1)
+    ld de, 0x5678
+    or a
+    sbc hl, de
+    call nz, mark_fail
+    ld hl, active_mode
+    ld a, 2
+    call sc_byte_is
+    call _esx_fclose
+    ld hl, scn11_log
+    call sc_log_is
+    call sc_retained_only
+
+    ; 12: a failed VCLOSE consumes the descriptor and clears active state.
+    ld a, 12
+    ld b, LAUNCH_MOUNT
+    call sc_startup
+    call sc_clear_log
+    ld hl, cfg_path
+    ld de, 1
+    ld bc, 0
+    ld a, 1
+    call xfs_open
+    ld a, 1
+    ld (test_close_failure), a
+    ld hl, cfg_path
+    ld de, 1
+    ld bc, 0
+    ld a, 1
+    call xfs_open
+    ld hl, _esx_handle
+    xor a
+    call sc_byte_is
+    ld hl, active_kind
+    xor a
+    call sc_byte_is
+    ld hl, active_fd
+    xor a
+    call sc_byte_is
+    ld hl, active_mode
+    xor a
+    call sc_byte_is
+    ld a, 1
+    ld (log_reads), a
+    call _esx_fread
+    ld hl, (_esx_result)
+    ld a, h
+    or l
+    call nz, mark_fail
+    ld hl, scn12_log
+    call sc_log_is
+    xor a
+    ld (log_reads), a
+    ld (test_close_failure), a
+    ld a, 3
+    ld (fds_open), a
+    call sc_retained_only
+
+    ; 13: a failed CLOSEDIR preserves directory ownership for retry.
+    ld a, 13
+    ld b, LAUNCH_MOUNT
+    call sc_startup
+    call sc_clear_log
+    ld hl, 0x0201               ; KIND_DIR, fd 1
+    ld (active_fd), hl
+    ld a, 1
+    ld (test_closedir_failure), a
+    call _esx_fclose
+    ld a, l
+    cp 0xFF
+    call nz, mark_fail
+    ld hl, active_kind
+    ld a, 2
+    call sc_byte_is
+    ld hl, active_fd
+    ld a, 1
+    call sc_byte_is
+    xor a
+    ld (test_closedir_failure), a
+    call _esx_fclose
+    ld a, l
+    or a
+    call nz, mark_fail
+    ld hl, active_kind
+    xor a
+    call sc_byte_is
+    ld hl, active_fd
+    xor a
+    call sc_byte_is
+    ld hl, scn13_log
     call sc_log_is
     call sc_retained_only
 
@@ -1079,7 +1282,7 @@ firmware_done:
     call sc_byte_is
 
     ld hl, fail_flags
-    ld b, 11
+    ld b, 14
     xor a
 real_collect:
     or (hl)
@@ -1111,6 +1314,13 @@ scn9_log: defm "C1"
     defb 0
 scn10_log: defm "F"
     defb 0
+scn11_log: defm "D1SOxC2"
+    defb 0
+scn12_log: defm "SOxC2"
+    defb 0
+scn13_log: defm "D1D1"
+    defb 0
+test_closedir_failure: defb 0
 cfg_path: defm "/CFG/SHATRANJ.CFG"
     defb 0
 log_ptr: defw 0

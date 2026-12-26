@@ -6,7 +6,6 @@
 #include "spectrum/session/outgoing.h"
 #include "spectrum/session/state.h"
 #include "spectrum/transport/link.h"
-#include "spectrum/transport/keepalive_protocol.h"
 
 /* netchesszx_session_poll() is hand-written Z80 on the SDCC targets. Its C
    is the host-test path and the reference that

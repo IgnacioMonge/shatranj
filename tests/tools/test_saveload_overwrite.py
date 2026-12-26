@@ -70,7 +70,7 @@ old_name: defm "{old}"
     defb 0
 new_name: defm "{new}"
     defb 0
-{model()}
+{model().replace("0169201", old[:2] + "69201") if old.startswith("C") else model()}
 {chr(10).join(data)}
 """
     harness = tmp / f"{label}.asm"
@@ -199,6 +199,11 @@ def main() -> None:
                                 present,
                                 next_target=nxt, **kw)
             assert run("new_stamp") == {"files": {1: 34}, "result": 1, "ctx": 0}
+            for slot in ("C1", "C9", "CA"):
+                old = slot + "692010"
+                result = run("cpu_" + slot, old=old, new=slot + "692011",
+                             present={0: 17, 3: 34, 6: intent(old)})
+                assert result == {"files": {1: 34}, "result": 1, "ctx": 0}, result
             assert run("same_stamp", new="01692010")["files"] == {0: 34}
             assert run("unknown_clock", new="01000000")["files"] == {0: 34}
             assert run("regressed_clock", new="01682010")["files"] == {0: 34}

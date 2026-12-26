@@ -19,23 +19,38 @@ the log. Last, the compiled step and module sizes are reported.
 
 from __future__ import annotations
 
-import os
 import random
 import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_c2asm_session_control_res import instrument
+from c2asm_calls import (
+    CASE_FILL,
+    CASE_GLOBALS,
+    CASE_POKES,
+    CASE_SENTINELS,
+    CASE_TOUCHED,
+    CHANGE_REGS,
+    COVER,
+    COVER_SIZE,
+    DUMP_COVER,
+    ENTRY_DEPTH,
+    HASH_A,
+    HASH_STR,
+    WS_HASH,
+    assemble_object,
+    check_markers,
+    instrument,
+    object_symbols,
+    run_scripts,
+    script_batches,
+)
+from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module
 from test_c2asm_study_ui_ovl import TARGETS, helpers
-from test_spectrum_asm_vectors import ROOT, required_tool
+from asm_harness import ROOT
 
 WS = 0x5CB6  # NETCHESSZX_LOWRAM_MOVE_LOG_ADDR, the study arena
 WS_SIZE = 640  # every spectrum_study_t field and input[255], on every target
-COVER = 0xF000  # marker table; the log must end below it
-COVER_SIZE = 1024
 STEP_FIELDS = (176, 48)  # source_offset .. marked, logged raw
 RECORD = 1 + 2 + 1 + 1 + 1 + 2 + STEP_FIELDS[1] + 1 + 1
 SCRIPT_BUDGET = 6000
@@ -84,90 +99,26 @@ def late_offsets(defines: tuple[str, ...]) -> dict[str, int]:
 
 # --- Harness -----------------------------------------------------------------
 
-HARNESS = r"""
+HARNESS = f"""
 op_table:
     DEFW op_poke, op_fill, op_case, op_dump
 
 ; DEFB seed; pokes DEFW offset | len << 10 and len bytes; DEFW 0; the
 ; GLOBALS bytes: one step call.
 op_case:
-    call fetch
-    ld e, a
-    ld hl, WS
-    ld bc, WS_SIZE
-case_fill:
-    ld (hl), e
-    ld a, e
-    add a, a
-    add a, a
-    add a, e
-    add a, 0x35
-    ld e, a
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, case_fill
-case_poke:
-    call fetch_word
-    ld a, d
-    or e
-    jr z, case_globals
-    ld a, d
-    rrca
-    rrca
-    and 0x3f
-    ld b, a
-    ld a, d
-    and 3
-    ld d, a
-    ld hl, WS
-    add hl, de
-case_byte:
-    push hl
-    call fetch
-    pop hl
-    ld (hl), a
-    inc hl
-    djnz case_byte
-    jr case_poke
-case_globals:
-    ld hl, globals
-    ld b, GLOBALS_SIZE
-case_global:
-    push hl
-    call fetch
-    pop hl
-    ld (hl), a
-    inc hl
-    djnz case_global
-    ld hl, 0
-    ld (call_hash), hl
+{CASE_FILL}
+{CASE_POKES}
+{CASE_GLOBALS}
     xor a
     ld (call_count), a
     ld (frames), a
     ld (polls), a
     ld (deepest), a
     ld (key_index), a
-    ld hl, 0xfe00
-    ld de, 0xfe01
-    ld bc, 0xff
-    ld (hl), 0xa5
-    ldir
+{CASE_SENTINELS}
     ld hl, WS
     call ENTRY
-    ld a, l
-    ld (step_l), a
-    ld hl, 0xfe00
-case_depth:
-    ld a, (hl)
-    cp 0xa5
-    jr nz, case_log
-    inc l
-    jr nz, case_depth
-case_log:
-    xor a
-    sub l
+{CASE_TOUCHED}
     ld (touched), a
     ld a, (step_l)
     call log_a
@@ -189,50 +140,8 @@ case_log:
     ld a, (touched)
     call log_a
     jp next_op
-
-; The marker table, after the batch's cases.
-op_dump:
-    ld hl, COVER
-    ld c, COVER_SIZE / 256
-dump_loop:
-    ld b, 0
-    call log_block
-    dec c
-    jr nz, dump_loop
-    jp next_op
-
-; HL = hash of the workspace.
-ws_hash:
-    ld hl, WS
-    ld bc, WS_SIZE
-; HL = start, BC = count: HL = the bytes hashed (h * 33 + byte).
-hash_block:
-    ld de, 0
-hash_block_loop:
-    ld a, (hl)
-    push hl
-    ex de, hl
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ex de, hl
-    pop hl
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, hash_block_loop
-    ex de, hl
-    ret
-
+{DUMP_COVER}
+{WS_HASH}
 ; A = call id. Count the call, keep the deepest callee entry (two above
 ; this helper's SP) and fold the id and the workspace hash into call_hash.
 ; BC, DE and HL survive.
@@ -244,17 +153,7 @@ stub_enter:
     ld hl, call_count
     inc (hl)
     call hash_a
-    ld hl, 0xfefe
-    ld de, (sp_probe)
-    or a
-    sbc hl, de
-    ld a, (deepest)
-    cp l
-    jr nc, stub_deep
-    ld a, l
-    ld (deepest), a
-stub_deep:
-    call ws_hash
+{ENTRY_DEPTH}
     ld a, l
     call hash_a
     ld a, h
@@ -263,40 +162,8 @@ stub_deep:
     pop de
     pop hl
     ret
-
-; Fold A into call_hash; BC, DE and HL survive.
-hash_a:
-    push de
-    push hl
-    ld hl, (call_hash)
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld (call_hash), hl
-    pop hl
-    pop de
-    ret
-
-; Fold the text at HL with its NUL (64 bytes at most).
-hash_str:
-    ld b, 64
-hash_str_loop:
-    ld a, (hl)
-    call hash_a
-    or a
-    ret z
-    inc hl
-    djnz hash_str_loop
-    ret
-
+{HASH_A}
+{HASH_STR}
 ; Fold B stack bytes from SP + 4 (above the stub's return) and complement
 ; them: the callee owns its argument slots.
 hash_args:
@@ -310,21 +177,7 @@ hash_args_loop:
     inc hl
     djnz hash_args_loop
     ret
-
-; A callee may change AF, BC, DE and HL: every stub returns them changed.
-scramble:
-    ld a, 0x5a
-; Return A in L.
-ret_l:
-    ld l, a
-    ld h, 0xc3
-keep_hl:
-    ld bc, 0x9e37
-    ld de, 0x79b9
-    ld a, 0x96
-    scf
-    ret
-
+{CHANGE_REGS}
 _spectrum_render_status:
     ld a, 0x21
     jr stub_text
@@ -445,7 +298,7 @@ def harness(
     return equates + INTERPRETER + HARNESS + extra_stubs + "globals:\n" + globals_text
 
 
-OP_CASE, OP_DUMP = 3, 4
+OP_CASE = 3
 
 
 class Case:
@@ -475,30 +328,6 @@ class Case:
         return bytes(out)
 
 
-def batches(cases: list[Case]) -> list[list[Case]]:
-    out, current, size = [], [], 0
-    for case in cases:
-        length = len(case.script())
-        if current and (size + length > SCRIPT_BUDGET or len(current) >= BATCH_MAX):
-            out.append(current)
-            current, size = [], 0
-        current.append(case)
-        size += length
-    if current:
-        out.append(current)
-    return out
-
-
-def script_text(batch: list[Case], dump: bool) -> str:
-    data = b"".join(case.script() for case in batch)
-    if dump:
-        data += bytes((OP_DUMP,))
-    lines = ["script:"]
-    for at in range(0, len(data), 32):
-        lines.append("    DEFB " + ", ".join(str(b) for b in data[at : at + 32]))
-    return "\n".join(lines) + "\n    DEFB 0\n"
-
-
 # --- Module surgery ----------------------------------------------------------
 
 
@@ -523,23 +352,7 @@ def cover_module(module: str, name: str, first: int) -> tuple[str, list[int], in
 
 def module_sizes(module: str, name: str, tmp: Path) -> tuple[int, int]:
     """(step code bytes, module code + rodata bytes) from the object."""
-    asm = tmp / "size_probe.asm"
-    asm.write_text(module, encoding="ascii")
-    obj = tmp / "size_probe.o"
-    run = subprocess.run(
-        [required_tool("z80asm"), f"-o={obj}", str(asm)],
-        cwd=tmp,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    nm = subprocess.run(
-        [required_tool("z88dk-z80nm"), "-a", str(obj)],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+    nm = object_symbols(assemble_object(tmp, "size_probe", module))
     sections = {m[0]: int(m[1]) for m in re.findall(r"Section (\w+): (\d+) bytes", nm)}
     code = {
         m[1]: int(m[0], 16)
@@ -569,39 +382,10 @@ def run_batches(
     dump: bool,
 ) -> tuple[list[bytes], bytearray]:
     """Run every case; return per-case records and the OR of the cover dumps."""
-    groups = batches(cases)
-    extra = (helpers(),)
-    entry = (re.search(r"^ENTRY EQU (\w+)$", text, re.MULTILINE).group(1),)
-
-    def run(index: int) -> bytes:
-        own = tmp / f"{tag}.{index}"
-        own.mkdir()
-        log = link_and_run(
-            own,
-            tag,
-            module,
-            text + script_text(groups[index], dump),
-            public,
-            entry,
-            extra,
-        )
-        assert LOG_ADDR + len(log) <= COVER, "log reaches the cover table"
-        return log
-
-    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        logs = list(pool.map(run, range(len(groups))))
-    records, hit = [], bytearray(COVER_SIZE)
-    for group, log in zip(groups, logs):
-        body = log[: RECORD * len(group)]
-        assert len(log) == RECORD * len(group) + (COVER_SIZE if dump else 0), (
-            tag,
-            len(log),
-        )
-        records += [body[i : i + RECORD] for i in range(0, len(body), RECORD)]
-        if dump:
-            for i, value in enumerate(log[len(body) :]):
-                hit[i] |= value
-    return records, hit
+    groups = script_batches([c.script() for c in cases], SCRIPT_BUDGET, BATCH_MAX)
+    entry = re.search(r"^ENTRY EQU (\w+)$", text, re.MULTILINE).group(1)
+    link = (public, (entry,), (helpers(),))
+    return run_scripts(tmp, tag, module, text, link, groups, RECORD, dump)
 
 
 def compare(label: str, cases: list[Case], asm: list[bytes], ref: list[bytes]) -> None:
@@ -616,20 +400,6 @@ def compare(label: str, cases: list[Case], asm: list[bytes], ref: list[bytes]) -
 def depths(records: list[bytes]) -> tuple[int, int]:
     """(deepest callee entry, deepest byte touched) over the records."""
     return max(r[-2] for r in records), max(r[-1] or 256 for r in records)
-
-
-def seen(hit: bytearray, index: int) -> bool:
-    return hit[2 * index] != 0 or hit[2 * index + 1] != 0
-
-
-def missed_lines(text: str, missed: list[int]) -> list[str]:
-    lines = text.split("\n")
-    found = []
-    for i, line in enumerate(lines):
-        match = re.search(rf"0x{COVER:04x}\+(\d+)", line)
-        if match and int(match.group(1)) // 2 in missed:
-            found.append(lines[i - 1].strip())
-    return found
 
 
 def check_target(
@@ -671,12 +441,7 @@ def check_target(
                 hit[i] |= value
         compare(label + " cover", cases, covered["asm"], covered["c"])
         for kind, live, cover in (("ASM", asm_live, asm_cover), ("C", c_live, c_cover)):
-            missed = [i for i in live if not seen(hit, i)]
-            assert not missed, (
-                label,
-                f"{kind} markers missed",
-                missed_lines(cover, missed),
-            )
+            check_markers(label, kind, hit, cover, live)
         killed = []
         for name_, pattern, replacement in mutants:
             assert modules["asm"].count(pattern) >= 1, (label, name_, "pattern missing")
@@ -845,7 +610,9 @@ def phase1_cases(rng: random.Random) -> list[Case]:
                 case = step(rng, 1, crc_ret=crc if good_crc else crc ^ 1)
                 case.poke(IO_LEN, io_len).poke(IO, head)
                 out.append(case)
-    for magic in (b"STJ2\x01", b"STJ1\x02", b"STJ3\x02", b"stj2\x02", b"STJ2\x02"):
+    magics = (b"STJ2\x01", b"STJ1\x02", b"STJ3\x02", b"stj2\x02", b"STJ2\x02")
+    # Versions 0 and 3 with their own digit: only the version bound rejects them.
+    for magic in magics + (b"STJ3\x03", b"STJ0\x00", b"STJ\xff\xff", b"SXJ2\x02"):
         head = bytearray(stj_header(2, 1))
         head[:5] = magic
         out.append(step(rng, 1, crc_ret=0x4242).poke(IO_LEN, 108).poke(IO, bytes(head)))
@@ -1064,6 +831,31 @@ MUTANTS: tuple[tuple[str, str, str], ...] = (
         "\tpop\thl\n\tld\te,(hl)\n\tinc\thl\n\tld\td,(hl)",
         "\tpop\thl\n\tinc\thl\n\tld\te,(hl)\n\tld\td,(hl)",
     ),
+    # header_check(), inline at rs_header.
+    ("header magic", "\tcp\t'J'", "\tcp\t'K'"),
+    ("header version", "\tdec\ta\n\tcp\t2\n", "\tdec\ta\n\tcp\t3\n"),
+    ("header digit", "\tadd\ta,'0'", "\tadd\ta,'1'"),
+    ("header stj1 size", "\tld\tb,76", "\tld\tb,77"),
+    ("header io_len", "\tld\ta,c\n\tcp\tb\n", "\tld\ta,c\n\tcp\t76\n"),
+    ("header flags", "\tand\t0xfe", "\tand\t0xfc"),
+    (
+        "header crc cleared",
+        "\tld\th,a\n\tld\tl,a\n",
+        "\tld\th,a\n\tld\tl,1\n",
+    ),
+    (
+        "header count limit",
+        "\tld\ta,(_spectrum_study_ws + 185)",
+        "\tld\ta,(_spectrum_study_ws + 184)",
+    ),
+    ("header error", "\tdec\ta\n\tand\t5", "\tdec\ta\n\tand\t4"),
+    ("header info", "\tld\tc,32", "\tld\tc,31"),
+    (
+        "header offset high",
+        "\tld\tl,h\n\tld\t(_spectrum_study_ws + 178),hl",
+        "\tld\tl,a\n\tld\t(_spectrum_study_ws + 178),hl",
+    ),
+    ("header expected", "\tld\thl,(_spectrum_study_ws + 277)", "\tld\thl,(_spectrum_study_ws + 275)"),
 )
 
 

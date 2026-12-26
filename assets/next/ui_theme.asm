@@ -1,7 +1,7 @@
 ; Next-only replacements in the existing 889-byte runtime UI DAT.
 ; Consumed by tools/gen_assets.py; not linked as an additional payload.
 banner_info_top_msg:
-    DEFB "ONLINE CHESS FOR SPECTRUM NEXT", 0
+    DEFB "CHESS GAME FOR SPECTRUM NEXT", 0
 board_theme_mark_inks:
     DEFB 2, 2, 1, 0, 0
 board_theme_light_attrs:

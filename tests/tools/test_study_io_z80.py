@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import ROOT, assemble_vector, required_tool, symbol_address
+from asm_harness import ROOT, assemble_vector, required_tool, symbol_address
 
 HARNESS = """
 SECTION code_user
@@ -165,7 +165,7 @@ def main():
                 assert (word("saved_sp"), word("saved_ix"), word("saved_iy")) == \
                     (0xFF00, 0x1234, 0x5C3A), case
                 if opcode == 0x9A:
-                    assert ram[address("raw_a")] == ord('*'), case
+                    assert ram[address("raw_a")] == (ord('$') if next_target else ord('*')), case
                     assert ram[address("raw_bc") + 1] == 3, "update must not truncate"
                     assert word("raw_ix") == word("raw_hl") == address("filename"), case
                 else:

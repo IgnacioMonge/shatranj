@@ -45,26 +45,24 @@ void spectrum_gui_hide_menu(void) { menu_visible = 0u; }
 uint8_t spectrum_gui_handle_menu_key(uint8_t k)
 {
     const spectrum_study_menu_t *menu = menu_descriptor;
-    uint8_t i, callback = 0u;
+    uint8_t tab = menu->tabs[menu_focus];
+    uint8_t count = (uint8_t)(tab & 7u);
     CHECK(menu == &spectrum_study_menu);
     if (k == SPECTRUM_GUI_KEY_MENU) {
         menu_visible ^= 1u;
     } else if (menu_visible) {
         if (k == 0x83u || k == 0x84u) {
-            menu_focus = (uint8_t)((menu_focus + (k == 0x84u ? 1u : 5u)) % 6u);
+            menu_focus = (uint8_t)((menu_focus +
+                (k == 0x84u ? 1u : (uint8_t)(menu->count - 1u))) % menu->count);
             menu_item = 0u;
         } else if (k == 0x81u || k == 0x82u) {
-            if (menu->sub_count[menu_focus]) {
+            if (count) {
                 menu_item = (uint8_t)((menu_item + (k == 0x82u ? 1u :
-                    menu->sub_count[menu_focus] - 1u)) %
-                    menu->sub_count[menu_focus]);
+                    count - 1u)) % count);
             }
         } else if (k == 13u || k == 32u) {
-            for (i = 0u; i < menu_focus; ++i) {
-                callback += menu->sub_count[i] ? menu->sub_count[i] : 1u;
-            }
             spectrum_gui_hide_menu();
-            menu->callbacks[callback + menu_item]();
+            menu->callbacks[(tab >> 3u) + menu_item]();
         }
     }
     return 0u;
@@ -473,10 +471,6 @@ void spectrum_render_status(const char *text)
         ++progress_paints;
         snprintf(progress_last, sizeof(progress_last), "%s", text);
     }
-}
-void spectrum_render_status_error(const char *text)
-{
-    spectrum_render_status(text);
 }
 void spectrum_gui_set_status(const char *text) { spectrum_render_status(text); status_padded = 1u; }
 static char notice_text[64];
@@ -1633,7 +1627,7 @@ static const char *play_action_label(void)
 static const char *notat_action_label(void)
 {
     return spectrum_study_menu.sub_labels +
-           5u * (2u + spectrum_study_menu.sub_count[2] - 1u);
+           5u * (2u + (spectrum_study_menu.tabs[2] & 7u) - 1u);
 }
 
 /* Setup's NOTES or INFO keeps the game's CHAT area: the same 42 plies page
@@ -2203,10 +2197,11 @@ static void choose_menu(uint8_t tab, uint8_t item)
     command(SPECTRUM_GUI_KEY_MENU);
     CHECK(menu_visible && workspace.menu_open);
     /* The tab stays PLAY; its first action names what a pick does. */
-    CHECK(spectrum_study_menu.count == 4u);
+    CHECK(spectrum_study_menu.count == 5u);
     CHECK(strcmp(spectrum_study_menu.labels + 5u, "PLAY ") == 0);
     CHECK(strcmp(spectrum_study_menu.labels + 17u, "HELP") == 0);
-    CHECK(spectrum_study_menu.sub_count[1] == 2u);
+    CHECK(strcmp(spectrum_study_menu.labels + 22u, "EXIT") == 0);
+    CHECK(spectrum_study_menu.tabs[1] == STUDY_MENU_TAB(0u, 2u));
     CHECK(memcmp(play_action_label(),
                  workspace.playing ? "STOP GOTO " : "STARTGOTO ", 10u) == 0);
     /* The notation item names the notation a pick switches to. */
@@ -2227,7 +2222,7 @@ static void test_review_menu(void)
     unsigned repaints;
 #endif
 
-    uint8_t notat_item = (uint8_t)(spectrum_study_menu.sub_count[2] - 1u);
+    uint8_t notat_item = (uint8_t)((spectrum_study_menu.tabs[2] & 7u) - 1u);
 
     strcpy((char *)source, "[Event \"menu\"] 1.e4 e5 2.Nf3 *");
     source_len = (uint16_t)strlen((char *)source);
@@ -2251,7 +2246,7 @@ static void test_review_menu(void)
     choose_menu(2u, 1u); /* ASSET: outside STUDY */
     CHECK(sets == before + 1u && workspace.cursor == 1u);
 #ifdef NETCHESSZX_BOARD_3D
-    CHECK(spectrum_study_menu.sub_count[2] == 5u &&
+    CHECK(spectrum_study_menu.tabs[2] == STUDY_MENU_TAB(2u, 5u) &&
           memcmp(spectrum_study_menu.sub_labels + 25u, "VIEW ", 5u) == 0);
     before = views;
     repaints = restores;
@@ -2259,7 +2254,7 @@ static void test_review_menu(void)
     CHECK(views == before + 1u && restores == repaints + 1u);
     CHECK(workspace.cursor == 1u && workspace.request == STUDY_UI);
 #else
-    CHECK(spectrum_study_menu.sub_count[2] == 4u);
+    CHECK(spectrum_study_menu.tabs[2] == STUDY_MENU_TAB(2u, 4u));
 #endif
     CHECK(memcmp(spectrum_board_cells(), position.cells, 64u) == 0);
     CHECK(source_reads == reads);
@@ -2305,6 +2300,10 @@ static void test_review_menu(void)
     /* Real coordinator: FILE returns a flag for reopening REVIEW GAMES. */
     run_coordinator("TEST.PGN", "\220\015", 0u);
     CHECK((last_run & 9u) == 9u && !cache_exists);
+    CHECK(menu_descriptor == taboption_menu && !menu_visible);
+    /* EXIT tab leaves back to Setup (without opening REVIEW GAMES). */
+    run_coordinator("TEST.PGN", "\220\203\015", 0u);
+    CHECK((last_run & 9u) == 1u && !cache_exists);
     CHECK(menu_descriptor == taboption_menu && !menu_visible);
     /* PLAY runs to the end, then BREAK exits. */
     run_coordinator("TEST.PGN", "\220\204\015\001\033", 0u);

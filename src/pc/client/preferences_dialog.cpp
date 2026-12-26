@@ -122,7 +122,7 @@ QWidget *PreferencesDialog::buildBoardTab(const ClientPreferences &prefs)
     for (const QString &set : PieceRenderer::pieceSets()) {
         pieces_->addItem(set, set);
     }
-    pieces_->setCurrentIndex(qMax(0, pieces_->findData(prefs.pieceSet)));
+    pieces_->setCurrentIndex(qMax(0, pieces_->findData(PieceRenderer::pieceSet())));
 
     hints_ = new QCheckBox(QStringLiteral("Highlight legal moves"), page);
     hints_->setChecked(prefs.showHints);

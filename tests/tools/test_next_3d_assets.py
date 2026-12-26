@@ -18,7 +18,7 @@ import make_next_3d_assets as assets
 import gen_next_3d_runtime as runtime
 from next_bundle_codec import decompress_classic_zx0
 
-ZX0 = "z88dk-zx0"
+TRAMAZX = str(ROOT / "build/nex/board3d/tramazx.exe")
 
 
 class Next3DAssetsTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class Next3DAssetsTests(unittest.TestCase):
         cls.output = Path(cls.temp.name) / "first"
         cls.budget_error = None
         try:
-            assets.generate(cls.output, ZX0)
+            assets.generate(cls.output, TRAMAZX)
         except ValueError as error:
             if "artwork preserved" not in str(error):
                 raise
@@ -42,7 +42,7 @@ class Next3DAssetsTests(unittest.TestCase):
     def test_deterministic_generation(self):
         second = Path(self.temp.name) / "second"
         try:
-            assets.generate(second, ZX0)
+            assets.generate(second, TRAMAZX)
         except ValueError as error:
             self.assertEqual(str(error), self.budget_error)
         self.assertEqual(
@@ -103,13 +103,30 @@ class Next3DAssetsTests(unittest.TestCase):
                 )
         self.assertEqual(self.layout["coordinate_color"], 14)
 
+    def test_rejects_corrupt_dictionary_before_compressing(self):
+        folder = Path(self.temp.name)
+        (folder / "max1632.dict").write_bytes(bytes(assets.DICT_BYTES))
+        with patch.object(assets, "SOURCE", folder):
+            with self.assertRaisesRegex(assets.CodecError, "invalid TramaZX Max dictionary"):
+                assets.generate(folder / "bad", TRAMAZX)
+
     def test_all_frames_roundtrip_and_table(self):
         frames = self.layout["frames"]
         self.assertEqual(len(frames), 3 * 96)
-        self.assertEqual(len({frame["offset"] for frame in frames}), 240)
+        streams = {frame["offset"]: frame["packed_bytes"] for frame in frames}
+        self.assertEqual(len(streams), 240)
+        self.assertEqual(sum(streams.values()), 38167)
+        self.assertEqual(self.layout["total_bytes"], 61804)
+        end = 0
+        for offset, size in sorted(streams.items()):
+            self.assertGreaterEqual(offset, end)
+            end = offset + size
         self.assertEqual(tuple(self.layout["piece_sets"]), assets.PIECE_SETS)
         table = (self.output / "next_3d_table.bin").read_bytes()
         atlas = (self.output / "next_3d_frames.bin").read_bytes()
+        dictionary = (self.output / "next_3d_dictionary.bin").read_bytes()
+        self.assertEqual(len(dictionary), assets.DICT_BYTES)
+        self.assertEqual(self.layout["frame_end"], assets.FRAME_END)
         self.assertEqual(len(table), len(frames) * 7)
         opaque_black = False
         for i, frame in enumerate(frames):
@@ -141,7 +158,10 @@ class Next3DAssetsTests(unittest.TestCase):
             packed_size = frame["packed_bytes"]
             frames_offset = self.layout["sections"]["frames"]["offset"]
             self.assertLessEqual((frames_offset + offset) % 8192 + packed_size, 8192)
-            data, end = decompress_classic_zx0(atlas, offset, offset + packed_size)
+            data, end = decompress_classic_zx0(
+                atlas, offset, offset + packed_size, max_output=size,
+                prefix=dictionary, short_end=assets.FRAME_END,
+            )
             self.assertEqual(end, offset + packed_size)
             self.assertEqual(len(data), size)
             restored = assets.decode_frame(data, columns, height)
@@ -235,12 +255,12 @@ class Next3DAssetsTests(unittest.TestCase):
         self.assertIsNone(self.budget_error)
         with patch.object(assets, "BUDGET_BYTES", len(combined) - 1):
             with self.assertRaisesRegex(ValueError, "artwork preserved"):
-                assets.generate(Path(self.temp.name) / "over-budget", ZX0)
+                assets.generate(Path(self.temp.name) / "over-budget", TRAMAZX)
 
     def test_runtime_tables_and_no_banner(self):
         inputs = Path(self.temp.name) / "runtime-inputs"
         inputs.mkdir()
-        for name in ("next_3d.bin", "next_3d_layout.json"):
+        for name in ("next_3d.bin", "next_3d_layout.json", "next_3d_dictionary.bin"):
             (inputs / name).write_bytes((self.output / name).read_bytes())
         output = Path(self.temp.name) / "runtime"
         runtime.generate(inputs, output)
@@ -251,6 +271,8 @@ class Next3DAssetsTests(unittest.TestCase):
         self.assertNotIn("banner", tables)
         for name in (
             "b3_frames:",
+            "b3_geometry:",
+            "b3_dictionary:",
             "b3_centers:",
             "b3_grid_x:",
             "b3_grid_y:",
@@ -284,7 +306,7 @@ class Next3DAssetsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--zx0", default=ZX0)
+    parser.add_argument("--tramazx", default=TRAMAZX)
     args, unittest_args = parser.parse_known_args()
-    ZX0 = args.zx0
+    TRAMAZX = args.tramazx
     unittest.main(argv=[sys.argv[0], *unittest_args])

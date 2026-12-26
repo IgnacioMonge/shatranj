@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from itertools import product
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -47,15 +48,23 @@ LOCAL_OVERLAY_NAMES = {
     "gui_log_ovl": "gui_log",
     "input_edit_ovl": "input_edit",
     "menu_config_ovl": "menu_config",
-    "menu_logic_ovl": "menu_logic",
     "mqtt_connect_ovl": "mqtt_connect",
     "mqtt_tx_ovl": "mqtt_tx",
     "recovery_ovl": "recovery",
+    "recovery_clock_ovl": "recovery",
     "restore_ovl": "restore",
-    "saveload_ovl": "saveload",
     "setup_ovl": "setup",
     "status_ovl": "status",
     "time_ovl": "time",
+}
+# Sources whose overlay is not their folder or file name
+# (tools/build_overlays.py); a shared one is checked against each overlay.
+SHARED_OVERLAY_SOURCES = {
+    "asm/overlay/edit/edit_buf.asm": ("setup", "time_config"),
+    "asm/overlay/storage/overwrite.asm": ("pgn_text",),
+    "src/spectrum/overlay/review_notes_ovl.c": ("board",),
+    "src/spectrum/overlay/spxn_link_ovl.c": ("direct",),
+    "src/spectrum/overlay/spxn_connect_ovl.c": ("direct", "mqtt_connect"),
 }
 INCLUDED_OVERLAY_SOURCES = {
     Path(source).as_posix(): spec.name.lower()
@@ -64,7 +73,7 @@ INCLUDED_OVERLAY_SOURCES = {
     if source.endswith(("_ovl.c", ".inc"))
 }
 
-ASM_EXTERN_RE = re.compile(r"^\s*EXTERN\s+([A-Za-z_][A-Za-z0-9_@.]*)")
+ASM_EXTERN_RE = re.compile(r"^\s*EXTERN\s+(.+)", re.IGNORECASE)
 ASM_DEFC_RE = re.compile(
     r"^\s*DEFC\s+(_spectrum_board_view_[A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_@.]*)"
 )
@@ -82,6 +91,12 @@ C_DEFINE_RE = re.compile(
     r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?:\([^\n]*?\))?[ \t]*([^\n]*)",
     re.MULTILINE,
 )
+# Resident code that an overlay carries and copies out: it runs after the
+# overlay has returned, so the overlay capabilities do not apply to it.
+STAGED_RESIDENT_SOURCES = {
+    "asm/spectrum/computer_spxn_run.inc",
+    "src/spectrum/study/study_run_asm.inc",
+}
 BANNED_SYMBOLS = {
     "spectrum_board_cells": "board snapshot pointer must not be imported by overlays",
     "_spectrum_board_cells": "board snapshot pointer must not be imported by overlays",
@@ -213,12 +228,15 @@ def classify(symbol: str) -> str:
     return "resident"
 
 
-def overlay_for_path(path: Path) -> str | None:
+def overlays_for_path(path: Path) -> tuple[str, ...]:
     rel = path.as_posix()
+    if rel in SHARED_OVERLAY_SOURCES:
+        return SHARED_OVERLAY_SOURCES[rel]
     if rel in INCLUDED_OVERLAY_SOURCES:
-        return INCLUDED_OVERLAY_SOURCES[rel]
+        return (INCLUDED_OVERLAY_SOURCES[rel],)
     if rel.startswith("src/spectrum/overlay/") and path.suffix == ".c":
-        return LOCAL_OVERLAY_NAMES.get(path.stem)
+        name = LOCAL_OVERLAY_NAMES.get(path.stem)
+        return (name,) if name else ()
     parts = path.parts
     if len(parts) >= 3 and parts[0] == "asm" and parts[1] == "overlay":
         group = parts[2]
@@ -246,6 +264,7 @@ def overlay_for_path(path: Path) -> str | None:
             "menu_logic",
             "mqtt_connect",
             "mqtt_tx",
+            "recovery",
             "setup",
             "time",
             "time_config",
@@ -254,8 +273,8 @@ def overlay_for_path(path: Path) -> str | None:
             "restore",
             "saveload",
         }:
-            return group
-    return None
+            return (group,)
+    return ()
 
 
 def iter_sources(root: Path) -> list[Path]:
@@ -339,9 +358,11 @@ def scan_asm_symbols(path: Path) -> set[str]:
     for raw_line in text.splitlines():
         line = raw_line.split(";", 1)[0]
         match = ASM_EXTERN_RE.match(line)
-        if match and (match.group(1) in ASM_KNOWN or
-                      canonical_symbol(match.group(1)) in BANNED_SYMBOLS):
-            symbols.add(match.group(1))
+        if not match:
+            continue
+        for symbol in (name.strip() for name in match.group(1).split(",")):
+            if symbol in ASM_KNOWN or canonical_symbol(symbol) in BANNED_SYMBOLS:
+                symbols.add(symbol)
     return symbols
 
 
@@ -405,20 +426,21 @@ def main(argv: list[str]) -> int:
 
     for path in iter_sources(root):
         rel = path.relative_to(root)
-        overlay = overlay_for_path(rel)
-        if overlay is None:
-            if rel.as_posix().startswith("src/spectrum/session/"):
-                unassigned.append(rel.as_posix())
+        names = overlays_for_path(rel)
+        if not names:
+            unassigned.append(rel.as_posix())
             continue
-        overlay_policy = overlays.get(overlay, {})
-        allowed_caps = set(overlay_policy.get("allowed_caps", []))
-        debt_caps = set(overlay_policy.get("debt_caps", {}).keys())
-        allowed_symbols = set(overlay_policy.get("allowed_symbols", []))
-        debt_symbols = set(overlay_policy.get("debt_symbols", {}).keys())
         sources = local_sources(path, root)
         c_symbols = scan_c_sources(sources)
-        for source, assembly in sources:
+        for overlay, (source, assembly) in product(names, sources):
+            overlay_policy = overlays.get(overlay, {})
+            allowed_caps = set(overlay_policy.get("allowed_caps", []))
+            debt_caps = set(overlay_policy.get("debt_caps", {}).keys())
+            allowed_symbols = set(overlay_policy.get("allowed_symbols", []))
+            debt_symbols = set(overlay_policy.get("debt_symbols", {}).keys())
             rel = source.relative_to(root)
+            if rel.as_posix() in STAGED_RESIDENT_SOURCES:
+                continue
             symbols = scan_asm_symbols(source) if assembly else c_symbols[source]
             for symbol in sorted(symbols):
                 if (overlay, source, symbol) in checked:

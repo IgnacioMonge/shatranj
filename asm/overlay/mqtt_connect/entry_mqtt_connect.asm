@@ -10,6 +10,10 @@ IFDEF NETCHESSZX_NEXT
 EXTERN _mqtt_classify_presence_ovl
 EXTERN _mqtt_host_flags_ovl
 ENDIF
+IFDEF NETCHESSZX_SPECTRANEXT
+EXTERN _mqtt_classify_presence_ovl
+EXTERN _mqtt_host_flags_ovl
+ENDIF
 ; Must equal the linked _overlay_scratch_base; check_lowmem_layout.py proves it.
 INCLUDE "asm/app/overlay_layout.inc"
 mqtt_packet_ovl EQU OVL_SCRATCH
@@ -17,6 +21,7 @@ EXTERN _netchesszx_mqtt_code
 EXTERN _netchesszx_local_color
 EXTERN _netchesszx_mqtt_session_id
 EXTERN _spectrum_append_u16
+EXTERN _netchesszx_asm_mqtt_strlen8
 EXTERN _spectrum_overlay_context
 
 mqtt_client_id_fixed EQU 7
@@ -32,11 +37,13 @@ mqtt_connect_flags EQU 0
     DW _mqtt_host_flags_ovl
 
 IFNDEF NETCHESSZX_NEXT
-; Classic and SpectraNext keep the presence code resident.
+IFNDEF NETCHESSZX_SPECTRANEXT
+; Classic keeps the presence code resident.
 _mqtt_classify_presence_ovl:
 _mqtt_host_flags_ovl:
     ld l, 0
     ret
+ENDIF
 ENDIF
 
 mqtt_conn_fixed_header:
@@ -48,15 +55,8 @@ mqtt_conn_fixed_header:
 
 _mqtt_connect_packet_ovl:
     ld hl, _netchesszx_mqtt_code
-    ld b, 0
-mqtt_code_len_loop:
-    ld a, (hl)
-    inc hl
-    or a
-    jr z, mqtt_code_len_done
-    inc b
-    jr mqtt_code_len_loop
-mqtt_code_len_done:
+    call _netchesszx_asm_mqtt_strlen8
+    ld b, l
     ld a, (_netchesszx_local_color)
     or a
     ld c, 'W'
@@ -86,12 +86,8 @@ mqtt_client_id_begin:
     ld a, 'X'
     ld (de), a
     inc de
-    push bc
     ld hl, _netchesszx_mqtt_code
-    ld c, b
-    ld b, 0
-    ldir
-    pop bc
+    call mqtt_conn_copy_z
     ld a, (_spectrum_overlay_context + mqtt_connect_flags)
     and mqtt_connect_will
     xor mqtt_connect_will
@@ -130,12 +126,8 @@ mqtt_client_id_end:
     inc de
     ld hl, _mqtt_will_topic_prefix
     call mqtt_conn_copy_z
-    push bc
     ld hl, _netchesszx_mqtt_code
-    ld c, b
-    ld b, 0
-    ldir
-    pop bc
+    call mqtt_conn_copy_z
     ld hl, mqtt_will_topic_tail
     call mqtt_conn_copy_z
     ld a, c
@@ -147,17 +139,18 @@ mqtt_client_id_end:
     inc de
     push de
     inc de
-    ld hl, mqtt_will_payload
-    call mqtt_conn_copy_z
-    ld a, c
-    ld (de), a
-    inc de
-    ld a, ' '
-    ld (de), a
-    inc de
-    ld hl, (_netchesszx_mqtt_session_id)
-    push hl
+    ex de, hl
+    ld (hl), 'F'
+    inc hl
+    ld (hl), ' '
+    inc hl
+    ld (hl), c
+    inc hl
+    ld (hl), ' '
+    inc hl
+    ld de, (_netchesszx_mqtt_session_id)
     push de
+    push hl
     call _spectrum_append_u16
     ex de, hl
     pop hl
@@ -201,5 +194,3 @@ _mqtt_will_topic_prefix:
     DEFB "netchesszx/v1/", 0
 mqtt_will_topic_tail:
     DEFB "/pres_", 0
-mqtt_will_payload:
-    DEFB "F ", 0

@@ -172,11 +172,254 @@ static void test_invalid_and_local_tx_semantics(void)
     check(memcmp(rx, "PING", sizeof(rx)) == 0, "rx input remains caller-owned");
 }
 
+typedef struct MqttFixture {
+    SessionState state;
+    SessionWorkspace workspace;
+    uint8_t tx[SESSION_PAYLOAD_MAX + 1u];
+    SessionAction actions[SESSION_ACTION_CAPACITY];
+    uint8_t count;
+} MqttFixture;
+
+static uint8_t mqtt_run(MqttFixture *f, const SessionEvent *event)
+{
+    memset(f->actions, 0, sizeof(f->actions));
+    f->count = session_step(&f->state, event, &f->workspace, f->tx,
+                            sizeof(f->tx), f->actions,
+                            SESSION_ACTION_CAPACITY);
+    return f->count;
+}
+
+static uint8_t mqtt_has_action(const MqttFixture *f, uint8_t type, uint8_t id)
+{
+    uint8_t i;
+
+    for (i = 0u; i < f->count; ++i) {
+        if (f->actions[i].type != type) {
+            continue;
+        }
+        if ((type == SESSION_ACT_TIMER_SET &&
+             f->actions[i].data.timer_set.timer_id == id) ||
+            (type == SESSION_ACT_TIMER_CANCEL &&
+             f->actions[i].data.timer_cancel.timer_id == id) ||
+            type == SESSION_ACT_SEND ||
+            type == SESSION_ACT_REQUEST_DECISION) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+static void mqtt_expect_send(const MqttFixture *f, const char *text,
+                             const char *label)
+{
+    uint8_t i;
+
+    for (i = 0u; i < f->count; ++i) {
+        if (f->actions[i].type == SESSION_ACT_SEND) {
+            check(f->actions[i].data.send.length == strlen(text) &&
+                      memcmp(f->actions[i].data.send.payload, text,
+                             strlen(text)) == 0,
+                  label);
+            return;
+        }
+    }
+    check(0, label);
+}
+
+static void mqtt_tx_ok(MqttFixture *f)
+{
+    SessionEvent ev;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TX_RESULT;
+    ev.data.tx.tx_id = f->state.pending_tx_id;
+    ev.data.tx.result = SESSION_TX_OK;
+    mqtt_run(f, &ev);
+}
+
+static void mqtt_rx(MqttFixture *f, uint8_t route, const char *text)
+{
+    SessionEvent ev;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_RX;
+    ev.data.rx.payload = (const uint8_t *)text;
+    ev.data.rx.length = (uint8_t)strlen(text);
+    ev.data.rx.route = route;
+    ev.data.rx.flags = SESSION_RX_LIVE;
+    ev.data.rx.link_id = 1u;
+    mqtt_run(f, &ev);
+}
+
+static void mqtt_ready_guest(MqttFixture *f)
+{
+    SessionConfig config;
+    SessionEvent ev;
+
+    memset(f, 0, sizeof(*f));
+    config.transport = SESSION_TRANSPORT_MQTT;
+    config.role = SESSION_ROLE_GUEST;
+    config.host_color = SESSION_COLOR_UNKNOWN;
+    config.session_id = 0u;
+    check(session_init(&f->state, &config), "mqtt guest init");
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LINK_UP;
+    ev.data.link.link_id = 1u;
+    mqtt_run(f, &ev);
+    mqtt_rx(f, SESSION_ROUTE_META, "H W 77");
+    mqtt_expect_send(f, "O B 77", "guest claims opposite seat");
+    mqtt_tx_ok(f);
+    mqtt_expect_send(f, "J 77", "guest announces join");
+    mqtt_tx_ok(f);
+    check(f->state.phase == SESSION_PHASE_READY &&
+              (f->state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) != 0u,
+          "guest enters READY with join control timer");
+}
+
+static void test_mqtt_session_core_fixes(void)
+{
+    MqttFixture f;
+    SessionEvent ev;
+    char restore[SESSION_RESTORE_BYTES + 1u];
+    char chunk[36];
+    uint8_t retry;
+
+    /* S-4: READY guest receiving RQ pauses JOIN re-announce timer and restores it on RN. */
+    mqtt_ready_guest(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "RQ");
+    check(mqtt_has_action(&f, SESSION_ACT_REQUEST_DECISION, 0u) &&
+              mqtt_has_action(&f, SESSION_ACT_TIMER_CANCEL, SESSION_TIMER_CONTROL) &&
+              (f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) == 0u,
+          "S-4: RQ cancels guest READY JOIN timer while prompt is open");
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TIMEOUT;
+    ev.data.timeout.timer_id = SESSION_TIMER_CONTROL;
+    check(mqtt_run(&f, &ev) == 0u &&
+              f.state.pending_control == SESSION_REQUEST_RESTORE,
+          "S-4: prompt stays open without self-rejection");
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_USER_DECISION;
+    ev.data.user.request_id = f.state.pending_request_id;
+    ev.data.user.decision = SESSION_DECISION_REJECT;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "RN", "S-4: explicit reject sends RN");
+    mqtt_tx_ok(&f);
+    check(f.state.phase == SESSION_PHASE_READY &&
+              (f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) != 0u,
+          "S-4: READY JOIN timer rearms after RN TX completes");
+
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "RQ");
+    check((f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) == 0u,
+          "S-4: second RQ clears READY JOIN timer");
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "RN");
+    check(f.state.phase == SESSION_PHASE_READY &&
+              (f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) != 0u,
+          "S-4: READY JOIN timer rearms after remote cancel RN");
+
+    /* S-11 & S-12: active guest session checks chat liveness and duplicate RA TX. */
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "GAME START");
+    mqtt_expect_send(&f, "ACK GAME START", "guest acks game start");
+    mqtt_tx_ok(&f);
+    check(f.state.phase == SESSION_PHASE_ACTIVE, "guest becomes active");
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_DRAW;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "DRAW", "guest sends draw");
+    mqtt_tx_ok(&f);
+    for (retry = 0u; retry < SESSION_DIRECT_REPLY_RETRIES; ++retry) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_TIMEOUT;
+        ev.data.timeout.timer_id = SESSION_TIMER_CONTROL;
+        mqtt_run(&f, &ev);
+        mqtt_tx_ok(&f);
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_TIMEOUT;
+    ev.data.timeout.timer_id = SESSION_TIMER_CONTROL;
+    mqtt_run(&f, &ev);
+    check((f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_CONTROL)) == 0u,
+          "S-11: control retries stopped during human wait");
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_CHAT;
+    ev.data.local.payload = (const uint8_t *)"ping";
+    ev.data.local.length = 4u;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "CHAT ping", "S-11: chat accepted while waiting on draw");
+    check((f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_LIVENESS)) == 0u,
+          "S-11: chat TX cancels liveness until TX completes");
+    mqtt_tx_ok(&f);
+    check(mqtt_has_action(&f, SESSION_ACT_TIMER_SET, SESSION_TIMER_LIVENESS) &&
+              (f.state.timer_mask & (uint8_t)(1u << SESSION_TIMER_LIVENESS)) != 0u,
+          "S-11: chat TX rearms liveness when control timer is stopped");
+
+    /* Also check S-12 on fresh READY->ACTIVE restore */
+    mqtt_ready_guest(&f);
+    memset(restore, 'A', SESSION_RESTORE_BYTES);
+    restore[SESSION_RESTORE_BYTES] = '\0';
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "RQ");
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_USER_DECISION;
+    ev.data.user.request_id = f.state.pending_request_id;
+    ev.data.user.decision = SESSION_DECISION_ACCEPT;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "RY", "S-12: guest sends RY");
+    mqtt_tx_ok(&f);
+    memcpy(chunk, "RS00 ", 5u);
+    memcpy(chunk + 5u, restore, 30u);
+    chunk[35] = '\0';
+    mqtt_rx(&f, SESSION_ROUTE_GAME, chunk);
+    memcpy(chunk, "RS01 ", 5u);
+    memcpy(chunk + 5u, restore + 30u, 30u);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, chunk);
+    {
+        uint8_t phase_byte = SESSION_PHASE_ACTIVE;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_GAME_RESULT;
+        ev.data.game.delivery_id = f.state.pending_request_id;
+        ev.data.game.result = SESSION_GAME_ACCEPTED;
+        ev.data.game.value = 1u;
+        ev.data.game.detail = &phase_byte;
+        ev.data.game.detail_length = 1u;
+        mqtt_run(&f, &ev);
+    }
+    mqtt_expect_send(&f, "RA", "S-12: restore acceptance sends RA");
+    mqtt_tx_ok(&f);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_MOVE;
+    ev.data.local.payload = (const uint8_t *)"e2e4";
+    ev.data.local.length = 4u;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "MOVE 2 e2e4", "S-12: guest sends local move");
+    mqtt_tx_ok(&f);
+
+    memcpy(chunk, "RS00 ", 5u);
+    memcpy(chunk + 5u, restore, 30u);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, chunk);
+    mqtt_expect_send(&f, "RA", "S-12: duplicate chunk resends RA");
+    mqtt_tx_ok(&f);
+    check(f.state.pending_control == SESSION_REQUEST_MOVE &&
+              f.state.pending_value == 2u,
+          "S-12: duplicate RA completion preserves pending move");
+    mqtt_rx(&f, SESSION_ROUTE_CONTROL, "ACK 2 e2e4");
+    check(f.state.pending_control == 0u && f.state.current_ply == 2u,
+          "S-12: peer ACK clears preserved move");
+}
+
 int main(void)
 {
     test_init_and_reset();
     test_link_down_order_and_capacity();
     test_invalid_and_local_tx_semantics();
+    test_mqtt_session_core_fixes();
 
     printf("session core sizes: config=%lu state=%lu event=%lu action=%lu workspace=%lu\n",
            (unsigned long)sizeof(SessionConfig),

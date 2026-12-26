@@ -8,29 +8,13 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 
+using StockfishRelease::isAllowedUrl;
+using StockfishRelease::kMaxArchiveBytes;
+
 namespace {
 
 constexpr qint64 kMaxReleaseJsonBytes = 2 * 1024 * 1024;
-constexpr qint64 kMaxArchiveBytes = 256LL * 1024 * 1024;
 constexpr int kTarTimeoutMs = 60000;
-
-bool isAllowedHost(const QUrl &url, bool allowApi)
-{
-    if (!url.isValid() || url.scheme() != QStringLiteral("https") ||
-        !url.userInfo().isEmpty()) {
-        return false;
-    }
-    const QString host = url.host().toLower();
-    if (host == QLatin1String("github.com")) {
-        return true;
-    }
-    if (allowApi && host == QLatin1String("api.github.com")) {
-        return true;
-    }
-    constexpr char kUserContent[] = ".githubusercontent.com";
-    return host.endsWith(QLatin1String(kUserContent)) &&
-           host.size() > static_cast<qsizetype>(sizeof(kUserContent) - 1);
-}
 
 QString enginesRoot()
 {
@@ -152,7 +136,7 @@ void EngineInstaller::checkLatest()
     QObject::connect(reply, &QNetworkReply::redirected, this,
                      [this, reply](const QUrl &target) {
         if (reply != reply_) return;
-        if (!isAllowedHost(target, true)) {
+        if (!isAllowedUrl(target, true)) {
             fail(QStringLiteral("blocked unsafe redirect to %1").arg(target.toString()));
         }
     });
@@ -205,7 +189,7 @@ void EngineInstaller::install(const StockfishAsset &asset)
 {
     cancel();
     asset_ = asset;
-    if (!isAllowedHost(asset.url, false) ||
+    if (!isAllowedUrl(asset.url, false) ||
         asset.size <= 0 || asset.size > kMaxArchiveBytes ||
         !StockfishRelease::safePathComponent(asset.tag) ||
         !StockfishRelease::safePathComponent(asset.name)) {
@@ -231,7 +215,7 @@ void EngineInstaller::install(const StockfishAsset &asset)
     QObject::connect(reply, &QNetworkReply::redirected, this,
                      [this, reply](const QUrl &target) {
         if (reply != reply_) return;
-        if (!isAllowedHost(target, false)) {
+        if (!isAllowedUrl(target, false)) {
             fail(QStringLiteral("blocked unsafe redirect to %1").arg(target.toString()));
         }
     });

@@ -26,6 +26,7 @@ PUBLIC rcv_keep
 PUBLIC rcv_seq0
 PUBLIC rcv_seq1
 PUBLIC rcv_read
+PUBLIC rcv_read_exact
 
 EXTERN _esx_fopen
 EXTERN _esx_fread
@@ -129,19 +130,10 @@ ENDIF
     jr rcv_scan_io
 rcv_scan_open:
     ld hl, RCV_TMP
-IFDEF NETCHESSZX_SPECTRANEXT
-    ld bc, RCV_SIZE + 1         ; one READ binds the size: XFS carries at EOF
-ELSE
     ld bc, RCV_SIZE
-ENDIF
-    call rcv_read
+    call rcv_read_exact
     jr c, rcv_scan_io_close
-    ld hl, (_esx_result)
-    ld de, RCV_SIZE
-    or a
-    sbc hl, de
     jr nz, rcv_scan_invalid_close
-IFNDEF NETCHESSZX_SPECTRANEXT
     ld hl, RCV_EOF
     ld bc, 1
     call rcv_read
@@ -150,7 +142,6 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     ld a, h
     or l
     jr nz, rcv_scan_invalid_close
-ENDIF
     call rcv_close
     jr nz, rcv_scan_io
     ld de, RCV_TMP
@@ -183,6 +174,40 @@ rcv_scan_io_close:
     call rcv_close
 rcv_scan_io:
     ld a, 2
+    ret
+
+; HL = buffer, BC = count (1..255). Reads exactly BC bytes across short reads.
+; Returns Z on full read, NZ+C on I/O error, NZ+NC on premature EOF.
+rcv_read_exact:
+    ld a, c
+    or a
+    ret z
+    push hl
+    push bc
+    call rcv_read
+    pop bc
+    pop hl
+    jr c, rcv_re_io
+    ld de, (_esx_result)
+    ld a, d
+    or e
+    jr z, rcv_re_eof
+    ld a, d
+    or a
+    jr nz, rcv_re_io
+    ld a, c
+    sub e
+    jr c, rcv_re_io
+    add hl, de
+    ld c, a
+    jr rcv_read_exact
+rcv_re_eof:
+    xor a
+    inc a                       ; NZ, NC
+    ret
+rcv_re_io:
+    or 1                        ; NZ
+    scf                         ; Carry = I/O error
     ret
 
 ; HL = buffer, BC = count. C on an I/O error; _esx_result = bytes read.

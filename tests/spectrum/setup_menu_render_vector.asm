@@ -1,3 +1,6 @@
+; Place the resident text routines in the main image before MENU_CONFIG
+; opens its separately loaded mc_cold section.
+SECTION code_home
 SECTION code_user
 
 PUBLIC test_start
@@ -6,7 +9,6 @@ test_dat_light_attrs EQU 0x6001 + 737
 PUBLIC test_done
 PUBLIC test_result
 PUBLIC _spectrum_info_line
-IFDEF NETCHESSZX_CLASSIC_BOOT
 PUBLIC clear_right_panel_rows
 PUBLIC clear_right_text_row
 PUBLIC _spectrum_info_clear_tail
@@ -14,15 +16,16 @@ PUBLIC draw_ikkle_inline
 PUBLIC draw_right_hline
 PUBLIC game_setup_msg
 PUBLIC session_setup_msg
+; Next calls its resident headers.
+PUBLIC _spectrum_info_show_setup
+PUBLIC _spectrum_info_show_game_setup
+IFDEF NETCHESSZX_CLASSIC_BOOT
 ; MENU_CONFIG's cold block: the runner copies the linked section into
 ; test_mc_cold_image, which both stand-ins below serve.
 PUBLIC ovl_dat_read
 PUBLIC ovl_bank_copy
 PUBLIC ovl_piece_cache_ready
 INCLUDE "asm/esxdos/classic_bank_layout.inc"
-ELSE
-PUBLIC _spectrum_info_show_setup
-PUBLIC _spectrum_info_show_game_setup
 ENDIF
 PUBLIC _setup_focus_choice
 PUBLIC _setup_focus_board_theme
@@ -68,8 +71,6 @@ IFDEF NETCHESSZX_ULA_3D
 EXTERN _spectrum_next_3d_start_view
 ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
-PUBLIC clear_right_text_row
-PUBLIC _spectrum_info_clear_tail
 PUBLIC _spectrum_gui_notify_persistent
 INCLUDE "asm/app/link_match_layout.inc"
 ENDIF
@@ -2183,6 +2184,15 @@ test_link_notice_contract:
     ld a, (test_notice_calls)
     cp 1
     jp nz, test_bad_nav
+    ; GAME: CPU shows THINK in that row: no MATCH notice.
+    ld hl, _setup_defined_mask + 1
+    set 6, (hl)
+    call _menu_config_paint_attrs_ovl_entry
+    ld hl, _setup_defined_mask + 1
+    res 6, (hl)
+    ld a, (test_notice_calls)
+    cp 1
+    jp nz, test_bad_nav
     ld a, LINK_FOCUS_MQTT
     ld (LINK_FOCUS), a
     call _menu_config_paint_attrs_ovl_entry
@@ -2609,13 +2619,11 @@ test_line_unlogged:
     inc (hl)
     ret
 
-IFDEF NETCHESSZX_CLASSIC_BOOT
 ; Execute the production headers, checking each inline descriptor and hline.
 clear_right_panel_rows:
     ld hl, setup_calls
     inc (hl)
     ret
-ENDIF
 
 ; The resident panel clears (asm/ula/panel_entries.inc and
 ; panel_primitives.inc): L = first line - 6 .. the notice; A = one line's
@@ -2673,7 +2681,6 @@ test_clear_row_pixels:
     ldir
     ret
 
-IFDEF NETCHESSZX_CLASSIC_BOOT
 draw_ikkle_inline:
     pop hl
     ld a, (hl)
@@ -2721,7 +2728,7 @@ draw_right_hline:
 test_header_hline: DEFB 0
 game_setup_msg: DEFB 0
 session_setup_msg: DEFB 0
-ELSE
+
 _spectrum_info_show_setup:
     ld hl, setup_calls
     inc (hl)
@@ -2731,7 +2738,6 @@ _spectrum_info_show_game_setup:
     ld hl, game_setup_calls
     inc (hl)
     ret
-ENDIF
 
 test_marker_left_on:
     ld de, test_marker_left_pixels

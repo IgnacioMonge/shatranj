@@ -1,9 +1,8 @@
+#include "spectrum/session/event.h"
 #include "spectrum/session/mqtt.h"
 
-#include "spectrum/config/session.h"
-
-/* Classic firmware: session/event.c runs side_relation in its MQTT
-   presence Z80 (same guard). */
+/* Classic firmware: session/event.c runs these in its MQTT presence Z80
+   (same guard). Next and SpectraNext: MQTT_CONNECT does. */
 #ifndef MQTT_PRESENCE_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
     !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_NEXT) && \
@@ -15,27 +14,27 @@
 #endif
 
 #if !(defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-      defined(NETCHESSZX_NEXT)) && !MQTT_PRESENCE_ASM
+      (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))) && \
+    !MQTT_PRESENCE_ASM
+#include "spectrum/session/mqtt_presence_ovl.c"
+
 uint8_t netchesszx_session_mqtt_side_relation(const char *payload, char verb)
 {
-    char side;
-    uint16_t session_id;
-    uint8_t has_session_id;
-    uint8_t relation;
+    return mqtt_presence_side_relation(payload, verb);
+}
 
-    if (!netchess_mqtt_session_parse_side(payload,
-                                          verb,
-                                          &side,
-                                          &session_id,
-                                          &has_session_id)) {
-        return 0u;
-    }
-    relation = side == netchesszx_local_side_char()
-        ? NETCHESSZX_SESSION_MQTT_SIDE_LOCAL
-        : NETCHESSZX_SESSION_MQTT_SIDE_REMOTE;
-    if (has_session_id && session_id == netchesszx_mqtt_session_id) {
-        relation |= NETCHESSZX_SESSION_MQTT_SIDE_CURRENT;
-    }
-    return relation;
+netchesszx_session_event_t netchesszx_session_mqtt_classify(const char *payload,
+                                                            uint8_t retained,
+                                                            uint8_t is_host)
+{
+    return mqtt_presence_classify(payload, retained, is_host);
+}
+
+uint8_t netchesszx_session_mqtt_host_flags(const char *payload,
+                                           uint8_t game_active,
+                                           uint8_t retained,
+                                           uint8_t *bad_color)
+{
+    return mqtt_presence_host_flags(payload, game_active, retained, bad_color);
 }
 #endif

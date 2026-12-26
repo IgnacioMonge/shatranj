@@ -2,6 +2,18 @@
   "description": "Explicit resident variable imports used by cold overlays. New extern state in src/spectrum/overlay/*.c must be added here deliberately; extern functions are checked by overlay capabilities instead.",
   "allowed_extern_state": [
     {
+      "path": "src/spectrum/overlay/fileui_ovl.c",
+      "symbol": "setup_restart_requested",
+      "owner": "app",
+      "reason": "FILEUI uses the CPU bit to isolate the ten archive slots from network LOAD and SAVE."
+    },
+    {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "setup_restart_requested",
+      "owner": "app",
+      "reason": "GUI_LOG reads the CPU bit to select ANALYSIS, which takes the CHAT panel."
+    },
+    {
       "path": "src/spectrum/overlay/gui_log_ovl.c",
       "symbol": "board_coords_dirty",
       "owner": "gui",
@@ -242,42 +254,6 @@
       "reason": "GUI_LOG animate_board skips the 2D reveal when the 3D board view is active."
     },
     {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_choice",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay owns cold setup menu mutation."
-    },
-    {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_focus_choice",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay owns cold setup menu mutation."
-    },
-    {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_focus_board_theme",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay owns cold setup menu mutation."
-    },
-    {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_cursor",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay owns cold setup menu mutation."
-    },
-    {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_edit_row",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay owns cold setup menu mutation."
-    },
-    {
-      "path": "src/spectrum/overlay/menu_logic_ovl.c",
-      "symbol": "setup_port_text",
-      "owner": "app/setup",
-      "reason": "MENU_LOGIC overlay edits resident setup port text."
-    },
-    {
       "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
       "symbol": "last_ip",
       "owner": "transport/esp-at",
@@ -362,6 +338,12 @@
       "reason": "MQTT_TX overlay updates resident MQTT packet id."
     },
     {
+      "path": "src/spectrum/overlay/mqtt_tx_ovl.c",
+      "symbol": "setup_restart_requested",
+      "owner": "app",
+      "reason": "Next MQTT_TX reads SETUP_LINK_OFFLINE_BIT to probe local RTC offline without sending SNTP AT commands."
+    },
+    {
       "path": "src/spectrum/overlay/input_edit_ovl.c",
       "symbol": "local_input_len",
       "owner": "app/input-edit",
@@ -396,30 +378,6 @@
       "symbol": "spectrum_gui_about_visible_state",
       "owner": "ui/gui",
       "reason": "INPUT_EDIT paints the input row itself and must not draw over the About pages."
-    },
-    {
-      "path": "src/spectrum/overlay/saveload_ovl.c",
-      "symbol": "esx_handle",
-      "owner": "saveload/esxdos",
-      "reason": "SAVELOAD overlay links esxDOS file I/O state from its overlay-local asm object."
-    },
-    {
-      "path": "src/spectrum/overlay/saveload_ovl.c",
-      "symbol": "esx_buf",
-      "owner": "saveload/esxdos",
-      "reason": "SAVELOAD overlay links esxDOS file I/O state from its overlay-local asm object."
-    },
-    {
-      "path": "src/spectrum/overlay/saveload_ovl.c",
-      "symbol": "esx_count",
-      "owner": "saveload/esxdos",
-      "reason": "SAVELOAD overlay links esxDOS file I/O state from its overlay-local asm object."
-    },
-    {
-      "path": "src/spectrum/overlay/saveload_ovl.c",
-      "symbol": "esx_result",
-      "owner": "saveload/esxdos",
-      "reason": "SAVELOAD overlay links esxDOS file I/O state from its overlay-local asm object."
     },
     {
       "path": "src/spectrum/overlay/config_ovl.c",

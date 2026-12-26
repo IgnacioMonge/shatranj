@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the resident spectrum_board_is_legal_move (board.c) on a Z80 against a
 C model, with the production move parser and a recording coords stub; also
-check the board_apply_trusted overlay context handoff."""
+check the trusted move's overlay context handoff."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
+from asm_harness import ROOT, required_tool, sdcc_ix_helpers
 
 
 def lowram(name: str) -> int:
@@ -79,14 +79,11 @@ _spectrum_board_is_legal_move_coords:
     ret
 
 _spectrum_overlay_exec:
+    ld (exec_args),hl
     ld hl,{CONTEXT}
     ld de,exec_context
     ld bc,8
     ldir
-    pop hl
-    pop de
-    push hl
-    ld (exec_args),de
     ld hl,exec_calls
     inc (hl)
     ld l,0x77
@@ -214,18 +211,17 @@ def run_target(label: str, defines: tuple[str, ...]) -> int:
             "src/spectrum/board/board.c",
             (
                 "spectrum_board_is_legal_move",
-                "board_apply_trusted",
                 "spectrum_board_apply_trusted_move_with_undo",
             ),
             defines,
             tmp,
         )
-        assert "(ix" not in board_c.split("_board_apply_trusted:")[0], board_c
+        assert "(ix" not in board_c.split("_spectrum_board_apply_trusted_move_with_undo:")[0], board_c
         parser = kernel(
             "_netchesszx_asm_move_parse_coords", "_netchesszx_asm_move_syntax_ok"
         )
         # Custom COPT frame loads call the shrink_kernels.asm helpers.
-        parser += "PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d\n" + kernel(
+        parser += "PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d\n" + kernel(
             "_netchesszx_asm_ld_hl_ix4", "_netchesszx_asm_leave_ix")
         vector = Vector(
             tmp,
@@ -256,7 +252,7 @@ def run_target(label: str, defines: tuple[str, ...]) -> int:
                 )
             assert ram.byte("return_value") == (result if want else 0), where
             assert ram.abi() == (0xFF00, 0x1234, 0x5C3A), (where, ram.abi())
-            # board_apply_trusted: parsed squares between the two pointers.
+            # The trusted move: parsed squares between the two pointers.
             coords = parse((move + b"\0").ljust(8, b"\xaa"))
             assert ram.byte("exec_calls") == (coords is not None), where
             if coords is not None:

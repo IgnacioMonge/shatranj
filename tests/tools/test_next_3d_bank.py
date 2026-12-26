@@ -5,7 +5,10 @@ No firmware build or external emulator is required; generated assets are reused.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,20 +47,35 @@ class BankTests(unittest.TestCase):
         if hasattr(cls, "temporary"):
             cls.temporary.cleanup()
 
-    def run_asm(self, body, data=b"", count=1, cycles=4000000, timed=None):
-        (self.work / "payload.bin").write_bytes(data)
-        source = self.work / "vector.asm"
+    def native_cycles(self, vectors):
+        """Time independent vectors in parallel; assembling takes most of each."""
+
+        def cycles(vector):
+            worker = copy.copy(self)
+            with tempfile.TemporaryDirectory(dir=self.work) as folder:
+                worker.run_asm(
+                    *vector, count=0, timed=("timed", "timed_done"), folder=Path(folder)
+                )
+            return worker.last_cycles, worker.last_symbols
+
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            return list(pool.map(cycles, vectors))
+
+    def run_asm(
+        self, body, data=b"", count=1, cycles=4000000, timed=None, folder=None
+    ):
+        folder = folder or self.work
+        (folder / "payload.bin").write_bytes(data)
+        source = folder / "vector.asm"
         source.write_text(
             "ORG 0x4000\n"
             + self.kernel
             + """
-    ASSERT b3_end < 0x5e00
     ; z80asm's $ is section-relative; test code must stay above borrowed MMUs.
     DEFS 0x6000-$
 test_start:
     di
     ld sp, 0xff00
-    DEFB 0xed,0x91,0x54,81
 """
             + body
             + """
@@ -69,7 +87,7 @@ payload:
     BINARY "payload.bin"
 """
         )
-        binary = self.work / "vector.bin"
+        binary = folder / "vector.bin"
         assembled = subprocess.run(
             [
                 self.assembler,
@@ -80,15 +98,16 @@ payload:
                 f"-o={binary}",
                 str(source),
             ],
-            cwd=self.work,
+            cwd=folder,
             capture_output=True,
             text=True,
         )
         self.assertEqual(assembled.returncode, 0, assembled.stdout + assembled.stderr)
         symbols = parse_map(binary.with_suffix(".map"))
-        self.assertLess(symbols["b3_end"], 0x5E00)
+        self.assertEqual(symbols["B3_SCRATCH"], symbols["b3_end"])
+        self.assertLessEqual(symbols["b3_end"] + 1024, symbols["b3_snapshots"])
         self.assertLessEqual(symbols["payload"] + len(data), 0xF000)
-        output = self.work / "vector.ram"
+        output = folder / "vector.ram"
         command = [
             self.ticks,
             "-mz80n",
@@ -159,6 +178,12 @@ payload:
     def test_cache_marks_and_snapshot_are_independent(self):
         actual = self.run_asm(
             """
+    ; A second RESET must invalidate dirty snapshots and their flags.
+    ld hl, b3_snapshots
+    ld de, b3_snapshots+1
+    ld bc, 0x6000-b3_snapshots-1
+    ld (hl), 0xa5
+    ldir
     xor a
     ld c, 0
     call b3_entry
@@ -725,12 +750,13 @@ clear_coordinate_page:
         expected += bytes((0xEE, 0))
         self.assertEqual(self.run_asm(body, data, count=len(expected)), expected)
 
-    def test_marks_follow_square_edges_and_cursor_wins_selected(self):
+    def test_marks_follow_square_edges_and_selected_wins_cursor(self):
         for square in range(64):
             with self.subTest(square=square):
-                self.assert_mark_outline(square)
+                self.assert_mark_outline(square, 7, 0xBB)
+        self.assert_mark_outline(27, 3, 0xFF)
 
-    def assert_mark_outline(self, square):
+    def assert_mark_outline(self, square, marks, ink):
         geometry = Screen()
         row, col = divmod(square, 8)
         points = [
@@ -754,7 +780,7 @@ clear_coordinate_page:
             sx, sy = 1 if x < ex else -1, 1 if y < ey else -1
             error = dx - dy
             while True:
-                pixels[x, y] = 0xFF
+                pixels[x, y] = ink
                 if (x, y) == end:
                     break
                 twice = error * 2
@@ -783,7 +809,7 @@ clear_mark_page:
     ld (b3_back), a
     ld a, {square}
     ld (b3_index), a
-    ld a, 7
+    ld a, {marks}
     ld (B3_SNAPSHOT+64+{square}), a
     call b3_marks
     ld a, {square}
@@ -811,11 +837,47 @@ copy_mark_row:
 """
         self.assertEqual(self.run_asm(body, count=len(expected)), expected)
 
-    def test_every_zx0_frame_and_nibble_mask_on_real_banked_asm(self):
+    def test_short_reader_bounds_and_registers(self):
+        import z80
+
+        self.run_asm("    nop\n")
+        symbols = self.last_symbols
+        kernel = (self.work / "vector.bin").read_bytes()
+        dest = symbols["B3_SCRATCH"]
+        dictionary = (ASSETS / "next_3d_dictionary.bin").read_bytes()
+        self.assertEqual(symbols["b3_dictionary"] + len(dictionary), dest)
+        self.assertEqual(kernel[dest - 0x4000 - len(dictionary):dest - 0x4000], dictionary)
+        frames = {f["offset"]: f for f in self.layout["frames"]}
+        self.assertEqual(len(frames), 240)
+        for offset, frame in frames.items():
+            pos = self.layout["sections"]["frames"]["offset"] + offset
+            src = pos % 8192
+            data = self.resources[pos:pos + frame["packed_bytes"]]
+            image, _, _ = frame_image(
+                frame["source_rank"], frame["kind"], frame["white"], frame["piece_set"]
+            )
+            expected = encode_frame(image)
+            cpu = z80.Z80Machine()
+            cpu.memory[:] = b"\xa5" * 65536
+            cpu.set_memory_block(0x4000, kernel[:dest - 0x4000])
+            cpu.set_memory_block(src, data)
+            cpu.pc, cpu.sp = symbols["b3_dzx0_standard"], 0xff00
+            cpu.hl, cpu.de, cpu.ix, cpu.iy = src, dest, 0x1234, 0x5c3a
+            cpu.set_memory_block(cpu.sp, b"\x00\x60")
+            cpu.set_breakpoint(0x6000)
+            guard = bytearray(cpu.memory)
+            guard[dest:dest + len(expected)] = expected
+            cpu.ticks_to_stop = 90000
+            cpu.run()
+            self.assertEqual((cpu.pc, cpu.sp, cpu.ix, cpu.iy), (0x6000, 0xff02, 0x1234, 0x5c3a))
+            self.assertFalse(cpu.iff1 or cpu.iff2 or cpu.f & 1)
+            self.assertEqual((cpu.hl, cpu.de), (src + len(data), dest + len(expected)))
+            guard[0xfefc:0xff00] = cpu.memory[0xfefc:0xff00]  # offset and one CALL
+            self.assertTrue(cpu.memory == guard, f"frame {offset} changed memory outside its output")
+
+    def test_every_compact_frame_and_nibble_mask_on_real_banked_asm(self):
         for frame in self.layout["frames"]:
             piece_set = frame["piece_set"]
-            if piece_set != "cali" and (frame["rank"] not in (0, 3, 4, 7) or frame["kind"] != "Q"):
-                continue
             with self.subTest(
                 piece_set=piece_set, rank=frame["rank"], kind=frame["kind"], white=frame["white"]
             ):
@@ -1257,7 +1319,7 @@ scene_done:
                 )
 
     def test_worst_native_call_stays_within_uart_service_budget(self):
-        timings = {"piece_full": [], "piece_clipped": [], "marks": []}
+        kinds, vectors = [], []
         geometry = Screen()
         for frame in self.layout["frames"]:
             offset = self.layout["sections"]["frames"]["offset"] + frame["offset"]
@@ -1306,10 +1368,8 @@ timed:
     call b3_entry
 timed_done:
 """
-                self.run_asm(body, data, count=0, timed=("timed", "timed_done"))
-                timings["piece_clipped" if partial else "piece_full"].append(
-                    self.last_cycles
-                )
+                kinds.append("piece_clipped" if partial else "piece_full")
+                vectors.append((body, data))
         for square in range(64):
             body = f"""
     ld a, 18
@@ -1335,14 +1395,17 @@ timed:
     call b3_entry
 timed_done:
 """
-            self.run_asm(body, count=0, timed=("timed", "timed_done"))
-            timings["marks"].append(self.last_cycles)
-        maxima = {kind: max(values) for kind, values in timings.items()}
+            kinds.append("marks")
+            vectors.append((body,))
+        results = self.native_cycles(vectors)
+        maxima = {}
+        for kind, (cycles, symbols) in zip(kinds, results):
+            maxima[kind] = max(maxima.get(kind, 0), cycles)
         print(
             "\nNext 3D worst native call T:",
             maxima,
             "kernel bytes:",
-            self.last_symbols["b3_end"] - 0x4000,
+            symbols["b3_end"] - 0x4000,
         )
         self.assertLessEqual(
             max(maxima.values()), 145600, "UART service gap exceeds 5.2 ms at 28 MHz"

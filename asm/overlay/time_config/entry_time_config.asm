@@ -3,9 +3,6 @@ SECTION code_user
 INCLUDE "ui_layout.inc"
 INCLUDE "asm/app/board3d_caps.inc"
 
-IFDEF NETCHESSZX_NEXT_BANKING
-INCLUDE "asm/next/extension_bank_layout.asm"
-ENDIF
 IFDEF NETCHESSZX_BOARD_3D
 EXTERN _spectrum_next_3d_start_view
 ENDIF
@@ -16,6 +13,7 @@ PUBLIC _time_config_init_ovl_entry
 PUBLIC _time_config_commit_ovl_entry
 
 EXTERN _spectrum_info_line
+EXTERN _setup_restart_requested
 EXTERN _spectrum_gui_edit_bind
 EXTERN _spectrum_gui_edit_key
 EXTERN _spectrum_gui_edit_hide
@@ -81,7 +79,11 @@ ACTION_TIMEZONE EQU 5
 ACTION_REVIEW   EQU 6
 ACTION_HELP     EQU 7
 NOTICE_SELECT   EQU 1
+NOTICE_BAD_ROOM EQU 4               ; BAD_IP is 3
+NOTICE_BAD_PORT EQU 5
 NOTICE_BAD_TZ   EQU 6
+ROW_LINK2       EQU 2
+ROW_PORT        EQU 3               ; DIRECT's PORT or MQTT's broker
 ROW_TIME        EQU 4
 ROW_COLOR       EQU 5
 ROW_NOTATION    EQU 6
@@ -95,6 +97,7 @@ MASK_ALL        EQU 0x0fff
 ; prints them as TIME's row; EVERY's text is in the endpoint backup, its
 ; value after the 6-byte "EVERY" label.
 REVIEW_CHOSEN   EQU 4
+COMPUTER_CHOSEN EQU 6               ; GAME: CPU
 REVIEW_AUTO     EQU 0x04
 REVIEW_EVERY_BIAS EQU 3
 REVIEW_EVERY_VALUE EQU _setup_edit_backup + 6
@@ -102,7 +105,6 @@ REVIEW_EVERY_COL EQU NETCHESSZX_INFO_TEXT_COL + 20
 INIT_CLEAN      EQU 0x01
 INIT_COMPLETE   EQU 0x02
 TIME_RTC        EQU 127
-TC_PROBE_KEY       EQU 0xff
 INCLUDE "asm/app/player_name_layout.inc"
 IFDEF NETCHESSZX_SPECTRANEXT
 INCLUDE "asm/app/link_match_layout.inc"
@@ -110,16 +112,6 @@ EXTERN _spxn_xfs_firmware_probe
 ; Firmware build version reply, in the overlay scratch.
 TC_FW_VERSION   EQU OVL_SCRATCH
 ENDIF
-ZXUNOADDR       EQU 0xfc3b
-M_GETDATE       EQU 0x8e
-M_DRVAPI        EQU 0x92
-I2CREG          EQU 0xf8
-I2CADDR_W       EQU 0xa2
-I2CADDR_R       EQU 0xa3
-SCL0SDA0        EQU 0
-SCL0SDA1        EQU 1
-SCL1SDA0        EQU 2
-SCL1SDA1        EQU 3
 
     DEFB 4
     DW _time_config_ui_ovl_entry
@@ -129,12 +121,6 @@ SCL1SDA1        EQU 3
 
 _time_config_init_ovl_entry:
     ld a, (CTX_KEY)
-IFNDEF NETCHESSZX_NEXT_BANKING
-    ; Only Classic's clock_sync_run sends this key: Next reads its RTC in
-    ; MQTT_TX (next_rtc_sync_time).
-    cp TC_PROBE_KEY
-    jp z, tc_probe
-ENDIF
     ld (tc_init_flags), a
     ; Every Setup precedes a connection: rebuild the "MNAME " prefix of the
     ; advisory line (low RAM holds no image data) and start with no peer.
@@ -272,13 +258,25 @@ ENDIF
     ld a, (_netchesszx_board_theme_index)
     ld (_setup_focus_board_theme), a
     ld (_setup_game_focus), a
-    ld hl, 0
+    ld hl, MASK_ALL
     ld a, (tc_init_flags)
     bit 1, a
-    jr z, tc_init_defined
-    ld hl, MASK_ALL
-tc_init_defined:
-    bit 2, a                    ; REVIEW SAVE keeps unfinished network answers.
+    jr nz, tc_init_defined_complete
+IFDEF NETCHESSZX_SPECTRANEXT
+    ; A saved JOIN+MATCH dropped to DIRECT has no stored IP: leave rows 2-3
+    ; undefined so SAVE/START guide the user to the IP field.
+    ld a, (_setup_choice)
+    or a
+    jr z, tc_init_defined_store
+    ld l, (MASK_ALL & 0xff) & 0xf3
+ENDIF
+    jr tc_init_defined_store
+tc_init_defined_complete:
+    ld hl, MASK_ALL | 0xc000    ; CPU chosen and focused after computer_play.
+    bit 3, a
+    jr nz, tc_init_defined_store
+    ld h, MASK_ALL >> 8
+    bit 2, a                    ; REVIEW/CPU SAVE keeps endpoint validity bits.
     jr z, tc_init_defined_review
     ld hl, (CTX_FORCE_LO)
 tc_init_defined_review:
@@ -289,7 +287,26 @@ tc_init_defined_review:
     or 0x30
     ld h, a
 tc_init_defined_store:
+    ; No link (bit 1 of setup_restart_requested): GAME offers REVIEW and CPU
+    ; only, so CPU, answered and focused, stands in for CREATE or JOIN.
+    ld a, (_setup_restart_requested)
+    and 2
+    jr z, tc_init_defined_linked
+    ld a, h
+    and 0x50
+    jr nz, tc_init_defined_linked
+    ld a, h
+    or 0xc0
+    ld h, a
+    set 0, l
+tc_init_defined_linked:
     ld (_setup_defined_mask), hl
+    bit 6, h
+    jr z, tc_init_color_ready
+    ld a, (_netchesszx_local_color)
+    ld (_setup_choice + 2), a
+    ld (_setup_focus_choice + 2), a
+tc_init_color_ready:
     ld hl, 0
     ld (_setup_visible_mask), hl
     ld a, (tc_init_flags)
@@ -302,8 +319,15 @@ tc_init_cursor:
     ld (_setup_room_editing), a
     ld a, 2
     ld (_setup_edit_row), a
+    ; Clean (EDIT/START, focus START) only when both COMPLETE and CLEAN are
+    ; set: boot error 5 (IO) has bit 0 set without bit 1.
     ld a, (tc_init_flags)
-    and INIT_CLEAN
+    and INIT_COMPLETE | INIT_CLEAN
+    cp INIT_COMPLETE | INIT_CLEAN
+    ld a, 0
+    jr nz, tc_init_dirty_set
+    inc a
+tc_init_dirty_set:
     inc a
     ld (_setup_action_focus), a
     dec a
@@ -324,6 +348,15 @@ tc_init_cursor:
 
 _time_config_commit_ovl_entry:
 INCLUDE "asm/session/identity_setup.inc"
+    ; CONFIG overwrites the defined mask: GAME: CPU goes to SAVE as bit 3 of
+    ; the review flags (NETCHESSZX_REVIEW_CPU), which no review reads.
+    ld hl, _netchesszx_review_flags
+    res 3, (hl)
+    ld a, (_setup_defined_mask + 1)
+    bit COMPUTER_CHOSEN, a
+    jr z, tc_commit_options
+    set 3, (hl)
+tc_commit_options:
     ld a, (_setup_choice + 3)
     ld (_netchesszx_notation), a
     ld a, (_setup_choice + 4)
@@ -469,11 +502,11 @@ tc_edit_key:
     cp '-'
     jr z, tc_edit_sign
     cp KEY_CANCEL
-    jp z, tc_edit_cancel
+    jr z, tc_edit_cancel
     cp 8
     jr z, tc_edit_apply
     call tc_is_select
-    jp z, tc_edit_confirm
+    jr z, tc_edit_confirm
     cp KEY_LEFT
     jr c, tc_edit_char
     cp KEY_END + 1
@@ -592,7 +625,7 @@ tc_action_select:
     or a
     jr z, tc_action_edit
     ld a, ACTION_SAVE
-    jr tc_action_set
+    jr tc_action_network
 tc_action_help:
     ld a, ACTION_HELP
     jr tc_action_set
@@ -607,8 +640,48 @@ tc_action_start:
     ld hl, _setup_defined_mask + 1
     ld a, ACTION_START
     bit REVIEW_CHOSEN, (hl)
-    jr z, tc_action_set
+    jr z, tc_action_network
     ld a, ACTION_REVIEW
+    jr tc_action_set
+
+; A = SAVE or START. CREATE and JOIN need their endpoint (rows 2 and 3): the
+; cursor goes to the missing one instead. REVIEW and CPU use no network.
+tc_action_network:
+    ld c, a
+    ld hl, (_setup_defined_mask)
+    ld a, h
+    and (1 << REVIEW_CHOSEN) | (1 << COMPUTER_CHOSEN)
+    jr nz, tc_action_ready
+    ld a, l
+    ld hl, (_setup_choice)      ; L = ROLE, H = TRANSPORT
+    inc h
+    dec h
+    ld b, NOTICE_BAD_ROOM
+    jr nz, tc_action_missing
+    dec b                       ; BAD_IP
+    inc l
+    dec l
+    jr nz, tc_action_missing
+    or 1 << ROW_LINK2           ; CREATE+DIRECT's IP is fixed.
+tc_action_missing:
+    ld hl, _setup_cursor
+    bit ROW_LINK2, a
+    ld de, ROW_LINK2 * 256 + (1 << ROW_LINK2)
+    jr z, tc_action_go
+    bit ROW_PORT, a
+    jr nz, tc_action_ready
+    ld de, ROW_PORT * 256 + (1 << ROW_PORT)
+    ld b, NOTICE_BAD_PORT
+tc_action_go:
+    ld (hl), d
+    ld a, e
+    ld (CTX_FORCE_LO), a
+    ld a, b
+    ld (CTX_NOTICE), a
+    ld a, FLAG_PAINT | FLAG_ACTION_UI | FLAG_SUPPRESS
+    jp tc_or_flags
+tc_action_ready:
+    ld a, c
 tc_action_set:
     ld (CTX_ACTION), a
     ld a, FLAG_SUPPRESS
@@ -797,7 +870,6 @@ tc_ui_time_selected:
     ret
 
 tc_ui_time:
-    call tc_ui_draw_time
     ld hl, NETCHESSZX_SETUP_TIME_HEADER_ATTR
     ld b, NETCHESSZX_SETUP_TIME_HEADER_WIDTH
     ld a, NETCHESSZX_ATTR_SETUP_HEADER
@@ -826,6 +898,7 @@ tc_ui_time_utc_paint:
 tc_ui_time_utc_positioned:
     ld b, NETCHESSZX_SETUP_TIME_UTC_WIDTH
     call tc_ui_option_span
+    call tc_ui_draw_time
     call tc_is_editing_time
     ret z
     ld l, NETCHESSZX_SETUP_TIME_EDIT_ROW
@@ -888,6 +961,36 @@ tc_ui_time_draw:
     jp _spectrum_info_line
 
 tc_ui_action:
+    ld hl, NETCHESSZX_SETUP_ACTION_HELP_ATTR
+    ld d, NETCHESSZX_ATTR_SETUP_ACTION_HELP
+    ld e, 0xff
+    ld a, (_setup_cursor)
+    cp ROW_ACTION
+    jr nz, tc_ui_action_attr_start
+    ld a, (_setup_action_focus)
+    ld e, a
+tc_ui_action_attr_start:
+    ld c, 0
+    ; One attribute cell separates each of the three action spans.
+    ASSERT NETCHESSZX_SETUP_ACTION_HELP_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_SAVE_ATTR
+    ASSERT NETCHESSZX_SETUP_ACTION_SAVE_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_START_ATTR
+    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_HELP - 1 = NETCHESSZX_ATTR_SETUP_ACTION_SAVE
+    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_SAVE - 1 = NETCHESSZX_ATTR_SETUP_ACTION_START
+tc_ui_action_attr_loop:
+    ld a, c
+    cp e
+    ld a, d
+    jr nz, tc_ui_action_attr_paint
+    ld a, NETCHESSZX_ATTR_SETUP_ACTION_FOCUS
+tc_ui_action_attr_paint:
+    ld b, NETCHESSZX_SETUP_ACTION_WIDTH
+    call tc_ui_attr_span
+    inc hl
+    dec d
+    inc c
+    ld a, c
+    cp 3
+    jr nz, tc_ui_action_attr_loop
     ld hl, tc_ui_start_text
     ld a, (_setup_defined_mask + 1)
     bit REVIEW_CHOSEN, a
@@ -907,36 +1010,7 @@ tc_ui_action_draw:
     ld bc, 4
     ldir
     ld hl, tc_ui_action_line
-    call _spectrum_info_line
-    ld hl, NETCHESSZX_SETUP_ACTION_HELP_ATTR
-    ld a, NETCHESSZX_ATTR_SETUP_ACTION_HELP
-    ld c, 3
-    ; One attribute cell separates each of the three action spans.
-    ASSERT NETCHESSZX_SETUP_ACTION_HELP_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_SAVE_ATTR
-    ASSERT NETCHESSZX_SETUP_ACTION_SAVE_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_START_ATTR
-    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_HELP - 1 = NETCHESSZX_ATTR_SETUP_ACTION_SAVE
-    ASSERT NETCHESSZX_ATTR_SETUP_ACTION_SAVE - 1 = NETCHESSZX_ATTR_SETUP_ACTION_START
-tc_ui_action_attr_loop:
-    ld b, NETCHESSZX_SETUP_ACTION_WIDTH
-    call tc_ui_attr_span
-    inc hl
-    dec a
-    dec c
-    jr nz, tc_ui_action_attr_loop
-    ld a, (_setup_cursor)
-    cp ROW_ACTION
-    ret nz
-    ld a, (_setup_action_focus)
-    add a, a
-    add a, a
-    add a, NETCHESSZX_SETUP_ACTION_HELP_ATTR & 0xff
-    ld l, a
-    ld h, NETCHESSZX_SETUP_ACTION_HELP_ATTR >> 8
-    ASSERT (NETCHESSZX_SETUP_ACTION_HELP_ATTR >> 8) = (NETCHESSZX_SETUP_ACTION_START_ATTR >> 8)
-tc_ui_focus_span:
-    ld b, NETCHESSZX_SETUP_ACTION_WIDTH
-    ld a, NETCHESSZX_ATTR_SETUP_ACTION_FOCUS
-    jr tc_ui_attr_span
+    jp _spectrum_info_line
 
 tc_ui_option_span:
     ld a, e
@@ -1008,339 +1082,6 @@ tc_fw_digit:
     ld c, a
     inc hl
     jr tc_fw_digit
-ENDIF
-
-IFDEF NETCHESSZX_SPECTRANEXT
-; Spectranext has no esxDOS/NextZXOS RTC. Answer before any ROM call.
-tc_probe:
-    ld l, 0
-    ret
-ELSE
-IFNDEF NETCHESSZX_NEXT_BANKING
-; Cold RTC detection adapted from the proven SpecTalkZX chain: documented
-; driver API, M_GETDATE, then direct DivTIESUS PCF8563 I2C. On success the
-; shared overlay context receives second/minute/hour at offsets 0/1/2 and
-; the FAT date at 3/4 (save names stamp it; the PCF8563 read already covers
-; those bytes).
-tc_probe:
-    call tc_rtc_try_drvapi
-    jr nc, tc_rtc_ok
-    call tc_rtc_try_getdate
-    jr nc, tc_rtc_ok
-    call tc_rtc_try_pcf8563
-    jr c, tc_rtc_no
-tc_rtc_ok:
-    jp tc_ret1
-tc_rtc_no:
-    ld l, 0
-    ret
-
-tc_rtc_try_drvapi:
-    push iy
-    push ix
-    ld iy, 0x5c3a
-    xor a
-    ld b, a
-    ld c, a
-    ld d, a
-    ld e, a
-    ld h, a
-    ld l, a
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    DEFB M_DRVAPI
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-    jr tc_rtc_esx_epilogue
-
-tc_rtc_try_getdate:
-    push iy
-    push ix
-    ld iy, 0x5c3a
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    DEFB M_GETDATE
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-
-tc_rtc_esx_epilogue:
-    pop ix
-    pop iy
-    ret c
-
-tc_rtc_decode_msdos:
-    ld (CTX + 3), bc            ; FAT date as the ROM reports it
-    ld a, b
-    sub 88
-    cp 24
-    jr nc, tc_rtc_fail
-    ld a, c
-    and 31
-    jr z, tc_rtc_fail
-    ld h, b
-    ld l, c
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld a, h
-    and 15
-    jr z, tc_rtc_fail
-    cp 13
-    jr nc, tc_rtc_fail
-
-    ld a, d
-    and 0xf8
-    rrca
-    rrca
-    rrca
-    cp 24
-    jr nc, tc_rtc_fail
-    ld (CTX + 2), a
-
-    ld h, d
-    ld l, e
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld a, h
-    and 63
-    cp 60
-    jr nc, tc_rtc_fail
-    ld (CTX + 1), a
-
-    ld a, e
-    and 31
-    cp 30
-    jr nc, tc_rtc_fail
-    add a, a
-    ld (CTX), a
-    ret
-
-tc_rtc_fail:
-    scf
-    ret
-
-tc_rtc_try_pcf8563:
-    ld a, 1
-tc_rtc_pcf_mask_loop:
-    ld (CTX_FLAGS), a
-    push af
-    call tc_rtc_try_pcf8563_mask
-    jr nc, tc_rtc_pcf_mask_ok
-    pop af
-    add a, a
-    jr nc, tc_rtc_pcf_mask_loop
-    scf
-    ret
-tc_rtc_pcf_mask_ok:
-    pop af
-    or a
-    ret
-
-tc_rtc_try_pcf8563_mask:
-    ld bc, ZXUNOADDR
-    ld a, I2CREG
-    out (c), a
-    inc b
-    di
-
-    call tc_rtc_i2c_start
-    ld a, I2CADDR_W
-    call tc_rtc_i2c_send_byte
-    ld a, 2
-    call tc_rtc_i2c_send_byte
-
-    call tc_rtc_i2c_start
-    ld a, I2CADDR_R
-    call tc_rtc_i2c_send_byte
-
-    ld hl, CTX
-    ld e, 6
-tc_rtc_pcf_read_ack:
-    call tc_rtc_i2c_read_byte
-    ld (hl), a
-    inc hl
-    call tc_rtc_i2c_ack
-    dec e
-    jr nz, tc_rtc_pcf_read_ack
-
-    call tc_rtc_i2c_read_byte
-    ld (hl), a
-    call tc_rtc_i2c_nack
-    call tc_rtc_i2c_stop
-    jp tc_rtc_pcf_validate
-
-tc_rtc_i2c_start:
-    ld a, SCL1SDA1
-    out (c), a
-    ld a, SCL1SDA0
-    out (c), a
-    ret
-
-tc_rtc_i2c_stop:
-    ld a, SCL0SDA0
-    out (c), a
-    ld a, SCL1SDA0
-    out (c), a
-    ld a, SCL1SDA1
-    out (c), a
-    ret
-
-tc_rtc_i2c_send_byte:
-    scf
-tc_rtc_i2c_tx_bit:
-    adc a, a
-    jr z, tc_rtc_i2c_nack
-    call c, tc_rtc_i2c_nack
-    call nc, tc_rtc_i2c_ack
-    and a
-    jr tc_rtc_i2c_tx_bit
-
-tc_rtc_i2c_nack:
-    ld d, SCL0SDA1
-    jr tc_rtc_i2c_clock_pulse
-tc_rtc_i2c_ack:
-    ld d, SCL0SDA0
-tc_rtc_i2c_clock_pulse:
-    out (c), d
-    set 1, d
-    out (c), d
-    res 1, d
-    out (c), d
-    ret
-
-tc_rtc_i2c_read_byte:
-    push hl
-    push de
-    ld e, 8
-    ld h, 0
-tc_rtc_i2c_rx_bit:
-    ld d, SCL0SDA1
-    out (c), d
-    ld d, SCL1SDA1
-    out (c), d
-    in d, (c)
-    ld a, (CTX_FLAGS)
-    and d
-    add a, 0xff
-    rl h
-    ld d, SCL0SDA1
-    out (c), d
-    dec e
-    jr nz, tc_rtc_i2c_rx_bit
-    ld a, h
-    pop de
-    pop hl
-    ret
-
-; Read (HL) & D, convert BCD to binary in A; C on invalid BCD or A >= E.
-; Keeps DE and HL.
-tc_rtc_bcd_max:
-    ld a, (hl)
-    and d
-    call tc_rtc_bcd_to_bin
-    ret c
-    cp e
-    ccf
-    ret
-
-tc_rtc_bcd_store:
-    call tc_rtc_bcd_max
-    ret c
-    ld (hl), a
-    inc hl
-    ret
-
-tc_rtc_pcf_validate:
-    ld hl, CTX
-    ld a, (hl)
-    rlca
-    ret c                       ; VL bit 7 set -> fail
-    ld de, 0x7f3c               ; mask 0x7f, < 60
-    call tc_rtc_bcd_store       ; sec (CTX + 0)
-    ret c
-    call tc_rtc_bcd_store       ; min (CTX + 1)
-    ret c
-    ld de, 0x3f18               ; mask 0x3f, < 24
-    call tc_rtc_bcd_store       ; hour (CTX + 2)
-    ret c
-    ld e, 32                    ; mask 0x3f, 1..31
-    call tc_rtc_bcd_max
-    ret c
-    or a
-    jr z, tc_rtc_pcf_fail
-    ld (hl), a                  ; validated day temporarily in CTX + 3
-    inc hl
-    inc hl
-    ld de, 0x1f0d               ; mask 0x1f, 1..12
-    call tc_rtc_bcd_max
-    ret c
-    or a
-    jr z, tc_rtc_pcf_fail
-    ld (hl), a                  ; validated month temporarily in CTX + 5
-    inc hl
-    ld de, 0xff24               ; mask 0xff, 24..35
-    call tc_rtc_bcd_max
-    ret c
-    cp 24
-    jr c, tc_rtc_pcf_fail
-    ld hl, CTX + 3
-    ld e, (hl)                  ; day
-    inc hl
-    inc hl
-    ld d, (hl)                  ; month
-
-    ; FAT date (year - 1980) << 9 | month << 5 | day over the raw day bytes.
-    add a, 20
-    add a, a
-    ld c, a
-    ld a, d
-    rrca
-    rrca
-    rrca
-    ld b, a
-    and 1
-    or c
-    ld (CTX + 4), a
-    ld a, b
-    and 0xe0
-    or e
-    ld (CTX + 3), a
-    xor a
-    ret
-
-tc_rtc_pcf_fail:
-tc_rtc_bcd_fail:
-    scf
-    ret
-
-tc_rtc_bcd_to_bin:
-    ld b, a
-    and 0x0f
-    cp 10
-    jr nc, tc_rtc_bcd_fail
-    ld c, a
-    ld a, b
-    and 0xf0
-    rrca
-    rrca
-    rrca
-    rrca
-    ld b, a
-    add a, a
-    add a, a
-    add a, b
-    add a, a
-    add a, c
-    or a
-    ret
-ENDIF
 ENDIF
 
 tc_name_prefix:

@@ -6,7 +6,7 @@
 #include <QWidget>
 #include <QtGlobal>
 
-#if defined(Q_OS_LINUX) && QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+#if defined(Q_OS_LINUX)
 #include <QGuiApplication>
 #include <QLibrary>
 #include <QtGui/qguiapplication_platform.h>
@@ -47,23 +47,9 @@ static COLORREF toColorRef(const QColor &color)
                static_cast<BYTE>(color.blue()));
 }
 
-static QColor captionTextColor(const QColor &background, const QColor &foreground)
-{
-    if (foreground.isValid()) {
-        return foreground;
-    }
-    const int luminance = (background.red() * 299 + background.green() * 587 +
-                           background.blue() * 114) / 1000;
-    return luminance < 128 ? QColor(241, 243, 246) : QColor(27, 27, 37);
-}
-
 void applyWindowChrome(QWidget *window, const QColor &background,
                        const QColor &foreground)
 {
-    if (window == nullptr || !background.isValid()) {
-        return;
-    }
-
     const HWND hwnd = reinterpret_cast<HWND>(window->winId());
     if (hwnd == nullptr) {
         return;
@@ -79,11 +65,11 @@ void applyWindowChrome(QWidget *window, const QColor &background,
     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &caption, sizeof(caption));
 
-    const COLORREF text = toColorRef(captionTextColor(background, foreground));
+    const COLORREF text = toColorRef(foreground);
     DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
 }
 
-#elif defined(Q_OS_LINUX) && QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+#elif defined(Q_OS_LINUX)
 
 static void applyLinuxGtkDarkVariant(QWidget *window)
 {
@@ -136,9 +122,6 @@ void applyWindowChrome(QWidget *window, const QColor &background,
 {
     Q_UNUSED(background);
     Q_UNUSED(foreground);
-    if (window == nullptr) {
-        return;
-    }
     applyLinuxGtkDarkVariant(window);
 }
 

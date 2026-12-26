@@ -6,6 +6,7 @@ Layout, as SpecTalkZX publishes it:
              is the landing page from packaging/spectranext/site/
   /install/  guided installer (build/spectranext-resource)
   /img/      landing-page images, derived from the repository artwork
+  /engine/   the CX1.0 engine report, docs/cx1-report.html
 Writes build/spectranext-pages/.
 """
 
@@ -28,7 +29,21 @@ LANGS = ("en", "es", "fr", "de", "zh-CN", "ja")
 # Landing gallery: screenshot, then one caption per LANGS entry. "wide" images
 # take a full row; the others share one.
 SHOTS = (
-    ("shatranj-1.5-classic-3d.png", (
+    ("shatranj-1.6-cpu-setup.png", (
+        "Setup for GAME → CPU: CORE CX1.0, LEVEL 0–9 and THINK on by default",
+        "Setup para GAME → CPU: CORE CX1.0, LEVEL 0–9 y THINK activado por defecto",
+        "Setup pour GAME → CPU : CORE CX1.0, LEVEL 0–9 et THINK activé par défaut",
+        "Setup für GAME → CPU: CORE CX1.0, LEVEL 0–9 und THINK standardmäßig aktiv",
+        "GAME → CPU 的 Setup 界面：CORE CX1.0、LEVEL 0–9 及默认开启的 THINK",
+        "GAME → CPU の Setup：CORE CX1.0、LEVEL 0–9、初期設定オンの THINK")),
+    ("shatranj-1.6-cpu-2d.png", (
+        "Playing CX1.0 offline on the Spectrum with live ANALYSIS and move list",
+        "Partida sin conexión contra CX1.0 en el Spectrum con ANALYSIS en vivo y lista de jugadas",
+        "Partie hors ligne contre CX1.0 sur Spectrum avec ANALYSIS en direct et liste des coups",
+        "Offline-Partie gegen CX1.0 auf dem Spectrum mit Live-ANALYSIS und Zugliste",
+        "在 Spectrum 上离线对弈 CX1.0，实时显示 ANALYSIS 与着法列表",
+        "Spectrum での CX1.0 オフライン対局。ANALYSIS と棋譜をリアルタイム表示")),
+    ("shatranj-1.6-classic-3d.png", (
         "ZX Spectrum Classic in 3D: CLASSIC, ISOMET and SCULPT",
         "ZX Spectrum Classic en 3D: CLASSIC, ISOMET y SCULPT",
         "ZX Spectrum Classic en 3D : CLASSIC, ISOMET et SCULPT",
@@ -139,6 +154,8 @@ def main():
     save_resized(ROOT / "assets/pc-client/about/app-icon.png", images / "icon.png", 64)
     for name, _ in SHOTS:
         shutil.copyfile(SHOTS_DIR / name, images / name)
+    (staging / "engine").mkdir()
+    shutil.copyfile(ROOT / "docs/cx1-report.html", staging / "engine/index.html")
 
     shutil.rmtree(previous, ignore_errors=True)
     if output.exists():

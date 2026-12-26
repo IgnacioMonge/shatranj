@@ -63,7 +63,7 @@ jobs:
           if (-not (Test-Path "$app/tls/qschannelbackend.dll")) {
               throw "Packaged TLS backend is missing"
           }
-          if ((Get-ChildItem "$app/assets/pc-client/piece_sets" -Directory).Count -ne 5) {
+          if ((Get-ChildItem "$app/assets/pc-client/piece_sets" -Directory).Count -ne 6) {
               throw "Unexpected packaged piece-set count"
           }
           if ((Get-ChildItem "$app/assets/pc-client/boards" -File).Count -ne 5) {

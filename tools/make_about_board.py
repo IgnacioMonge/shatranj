@@ -42,7 +42,7 @@ TEXT_LINES = [
     ("SHATRANJ", ATTR_WHITE, 16, 2, 2),
     ("(C) 2026 M.I. MONGE", ATTR_WHITE, 32, 1, 1),
     ("GH: IGNACIOMONGE/SHATRANJ", ATTR_YELLOW, 40, 1, 1),
-    ("LICENSE: GNU GPL V2.0", ATTR_YELLOW, 48, 1, 1),
+    ("LICENSE: GPL-3.0-OR-LATER", ATTR_YELLOW, 48, 1, 1),
 ]
 # Key hint on the band's last attribute row, centred across the full width.
 HINT_LINE = ("PRESS C FOR CHANGELOG, ANY TO CLOSE", ATTR_WHITE, 144)

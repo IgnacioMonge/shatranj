@@ -333,6 +333,12 @@ void session_clear_duplicate(SessionState *state)
     state->last_result = 0u;
 }
 
+void session_clear_position_latches(SessionState *state)
+{
+    state->accepted_reset = 0u;
+    state->rejected_draw = 0u;
+}
+
 void session_yield_withdrawal(SessionState *state, SessionAction *actions,
                              uint8_t *count)
 {
@@ -429,6 +435,8 @@ void session_reset(SessionState *state)
     state->last_rx_kind = 0u;
     state->last_result = 0u;
     state->accepted_draw = 0u;
+    state->accepted_reset = 0u;
+    state->rejected_draw = 0u;
     state->delivery_id = 0u;
     state->restore_phase = 0u;
     state->restore_mask = 0u;

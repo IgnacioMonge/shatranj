@@ -64,8 +64,6 @@ def violations(root: Path) -> list[str]:
               root / "src/spectrum/ui/chess_move_view.inc",
               root / "src/spectrum/ui/chess_promotion.inc",
               root / "src/spectrum/ui/board_interaction.c",
-              root / "src/spectrum/ui/chess_navigation.c",
-              root / "src/spectrum/ui/cell_cursor.c",
               root / "src/spectrum/ui/setup.c",
               root / "src/spectrum/overlay/input_edit_ovl.c"]
     owners += list((root / "src/pc/client").glob("*widget.*"))
@@ -87,7 +85,7 @@ def violations(root: Path) -> list[str]:
         if re.search(r'#\s*include\s*"(?:common/(?:chess/(?!move_coords\.h)|(?:session|protocol)/)|spectrum/(?:board|session|transport)/)', text):
             errors.append(f"{path.relative_to(root)}: domain include")
     app = root / "src/spectrum/app/app.c"
-    if app.exists() and re.search(r'\b(?:cursor_row|cursor_col|selected_row|selected_col|cell_cursor|selected_position)\b|#\s*include[^\n]*(?:board_interaction|cell_cursor)\.(?:c|inc)', app.read_text()):
+    if app.exists() and re.search(r'\b(?:cursor_row|cursor_col|selected_row|selected_col|cell_cursor|selected_position)\b|#\s*include[^\n]*board_interaction\.(?:c|inc)', app.read_text()):
         errors.append("app/app.c: private interaction state or implementation")
     return errors
 

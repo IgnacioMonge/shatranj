@@ -6,7 +6,7 @@ hand-written Z80 of status_refresh_game(), turn_set_notice() and
 local_controls_reset() (APP_STATUS_ASM=1, plus the app_submit_game_ply()
 and app_submit_game_active() accessors they read the session through,
 linked as real code and left out of the ASM size) and with their C
-reference (APP_STATUS_ASM=0). Both run under the harness of test_c2asm_app_ux_res.py.
+reference (APP_STATUS_ASM=0). Both run under the harness of c2asm_calls.Family.
 Every callee is a stub that logs, in call order, its index, its arguments
 and the variables (the session state, status_phase_current,
 game_check_state and local_turn), with the text behind a text argument,
@@ -32,7 +32,7 @@ from __future__ import annotations
 import random
 import re
 
-from test_c2asm_app_ux_res import Family, Layout, harness, stub_text
+from c2asm_calls import Family, Layout, pair_harness, pair_stub_text
 
 ENTRIES = ("status_refresh_game", "turn_set_notice", "local_controls_reset")
 REFRESH, TURN, RESET = range(3)
@@ -83,7 +83,7 @@ RESULTS = {"v": "    jp scramble\n"}
 
 
 def status_harness(cover: bool, entries) -> str:
-    return harness(
+    return pair_harness(
         LAYOUT,
         cover,
         entries,
@@ -154,8 +154,10 @@ def case(
     low=None,
     args=None,
 ) -> bytes:
-    """low: the L of a fastcall entry; args: the two stack bytes."""
+    """low: the L of a fastcall entry; args: the HL of turn_set_notice()."""
     hl = rng.randrange(65536)
+    if kind == TURN and args is not None:
+        hl = int.from_bytes(args, "little")
     if low is not None:
         hl = (hl & 0xFF00) | low
     return LAYOUT.record(
@@ -319,8 +321,8 @@ MUTANTS = (
     ("check mode", r"set\s+1,l", "set 0,l"),
     (
         "turn argument bytes",
-        r"(pop\s+bc\s+pop\s+de\s+push\s+de\s+push\s+bc)",
-        r"\1\n ld a,d\n ld d,e\n ld e,a",
+        r"(_turn_set_notice:\s+)ex\s+de,hl",
+        r"\1ld e,h\n ld d,l",
     ),
     ("turn hide", r"push\s+de\s+call\s+_cursor_hide\s+pop\s+de", ""),
     ("turn local test", r"jr\s+z,atn_remote", "jr nz,atn_remote"),
@@ -379,7 +381,7 @@ FAMILY = StatusFamily(
     NATIVE,
     ENTRIES,
     status_harness,
-    stub_text(STUBS, ARGUMENTS, RESULTS),
+    pair_stub_text(STUBS, ARGUMENTS, RESULTS),
     MUTANTS,
     BATCH,
     probe_batches=16,

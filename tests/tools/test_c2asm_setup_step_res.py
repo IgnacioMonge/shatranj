@@ -20,9 +20,9 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import SCRAMBLE, helpers, result_next
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT
 
 SOURCE = "src/spectrum/ui/setup.c"
 # The size runs from spectrum_setup_step to session_setup_sync_board_view.
@@ -68,7 +68,7 @@ STUBS = (
     ("_spectrum_gui_notify", "stack_wb", "void", ""),
     ("_spectrum_setup_start", "l", "byte", ""),
     ("_spectrum_setup_review", "l", "byte", ""),
-    ("_spectrum_help_open", "l", "byte", ""),
+    ("_spectrum_setup_help", "none", "void", ""),
     ("_spectrum_setup_apply_timezone", "l", "void", ""),
     ("_netchesszx_setup_compute_visible", "hl", "word", ""),
     ("_netchesszx_board_theme_apply", "stack_b", "void", ""),
@@ -250,18 +250,7 @@ scanned:
     ld de,(result_ptr)
     ld bc,{RECORD}
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,setup_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{result_next("setup_case")}
 {stubs()}
 log_none:
     ld de,0
@@ -358,19 +347,7 @@ ret_word:
     ret
 
 ; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{SCRAMBLE}
 poke_table:
 {"".join(f"    defw {target}" + chr(10) for target in POKE_TARGETS)}
 _spectrum_app_overlay_load_error: defb 0
@@ -456,8 +433,8 @@ MUTANTS = (
         r"\1sstep_zero",
     ),
     (r"(cp\s+)7(\s+jr\s+nz,sstep_not_help)", r"\g<1>8\2"),
-    (r"(ld\s+l,)0(\s+call\s+_spectrum_help_open)", r"\g<1>1\2"),
-    (r"(call\s+_spectrum_help_open\s+jp\s+)sstep_suppress", r"\1sstep_zero"),
+    (r"call\s+_spectrum_setup_help", "nop"),
+    (r"(call\s+_spectrum_setup_help\s+jp\s+)sstep_suppress", r"\1sstep_zero"),
     (r"(cp\s+)4(\s+jp\s+z,sstep_save)", r"\g<1>1\2"),
     (r"(cp\s+)5(\s+jr\s+nz,sstep_visible)", r"\g<1>8\2"),
     # The visible mask and context writes for PAINT

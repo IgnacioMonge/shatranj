@@ -14,22 +14,22 @@ void netchesszx_host_session_observe_ping_reset(
 #define MQTT_IDLE_PING_POLLS NETCHESSZX_SESSION_MQTT_4_8S_POLLS
 #define DIRECT_PING_WAIT_WINDOWS 3u
 #define DIRECT_PING_MISSES_MAX 2u
+#define DIRECT_PING_HOST_MISSES_MAX 3u
 
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
     !defined(NETCHESSZX_HOST_SESSION_TEST) && \
     (NETCHESSZX_SESSION_FRAME_HZ == 50 || NETCHESSZX_SESSION_FRAME_HZ == 60)
 
-#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT)
+#ifdef NETCHESSZX_NEXT
 #define PING_ASM_DYNAMIC_RATE 1
 #else
 #define PING_ASM_DYNAMIC_RATE 0
 #endif
-#ifdef NETCHESSZX_SPECTRANEXT
-#define PING_ASM_DIRECT_60HZ 180
-#else
 #define PING_ASM_DIRECT_60HZ 90
-#endif
-#if NETCHESSZX_SESSION_FRAME_HZ == 60
+#ifdef NETCHESSZX_SPECTRANEXT
+#define PING_ASM_DIRECT_POLLS 150
+#define PING_ASM_MQTT_POLLS 120
+#elif NETCHESSZX_SESSION_FRAME_HZ == 60
 #define PING_ASM_DIRECT_POLLS 90
 #define PING_ASM_MQTT_POLLS 144
 #else
@@ -39,8 +39,13 @@ void netchesszx_host_session_observe_ping_reset(
 
 typedef char ping_kernel_contract[
     sizeof(netchesszx_session_ping_t) == 3 &&
+#if !PING_ASM_DYNAMIC_RATE
+    DIRECT_IDLE_PING_POLLS == PING_ASM_DIRECT_POLLS &&
+    MQTT_IDLE_PING_POLLS == PING_ASM_MQTT_POLLS &&
+#endif
     MQTT_PING_MISSES_MAX == 4 && DIRECT_PING_WAIT_WINDOWS == 3 &&
-    DIRECT_PING_MISSES_MAX == 2 && NETCHESSZX_SESSION_PING_NONE == 0 &&
+    DIRECT_PING_MISSES_MAX == 2 && DIRECT_PING_HOST_MISSES_MAX == 3 &&
+    NETCHESSZX_SESSION_PING_NONE == 0 &&
     NETCHESSZX_SESSION_PING_SEND == 1 && NETCHESSZX_SESSION_PING_LOST == 2
         ? 1 : -1];
 
@@ -128,7 +133,7 @@ ping_timeout_direct:
     dec hl
     inc (hl)
     ld a,(hl)
-    cp 2
+    cp 3
     ld a,0
     jr c,ping_timeout_return
     jr ping_timeout_lost
@@ -251,7 +256,7 @@ uint8_t netchesszx_session_ping_timeout(netchesszx_session_ping_t *ping,
         }
         ping->direct_pending = 0u;
         ++ping->misses;
-        return ping->misses >= DIRECT_PING_MISSES_MAX
+        return ping->misses >= DIRECT_PING_HOST_MISSES_MAX
             ? NETCHESSZX_SESSION_PING_LOST
             : NETCHESSZX_SESSION_PING_NONE;
     }

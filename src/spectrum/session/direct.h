@@ -3,10 +3,18 @@
 
 #include <stdint.h>
 
-uint8_t netchesszx_session_direct_apply_start_side(const char *payload);
-uint8_t netchesszx_session_direct_apply_hello(const char *payload);
-/* Classic and Next: kind 0 HELLO, 1 GAME START; overlay.c runs DIRECT. */
-uint8_t netchesszx_session_direct_handshake(const char *payload, uint8_t kind);
+#ifndef NETCHESSZX_FASTCALL
+#ifdef NETCHESSZX_SDCC_IY
+#define NETCHESSZX_FASTCALL __z88dk_fastcall
+#else
+#define NETCHESSZX_FASTCALL
+#endif
+#endif
+
+uint8_t netchesszx_session_direct_apply_start_side(const char *payload)
+    NETCHESSZX_FASTCALL;
+uint8_t netchesszx_session_direct_apply_hello(const char *payload)
+    NETCHESSZX_FASTCALL;
 uint8_t netchesszx_session_direct_send_hello(void);
 
 #endif

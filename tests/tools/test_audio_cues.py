@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -81,6 +81,24 @@ test_cue_done:
     call test_log_state
     ; SOUND OFF: a cue leaves the sequencer idle.
     ld a, 1
+    ld (_netchesszx_audio_mute), a
+    ld l, 0
+    call _spectrum_audio_cue
+    call test_log_state
+    ; Mid-cue mute: start MATE, mute before note 2 is due, step drops the rest;
+    ; unmuting later still plays MOVE.
+    xor a
+    ld (_netchesszx_audio_mute), a
+    ld l, 2
+    call _spectrum_audio_cue
+    ld a, 1
+    ld (_netchesszx_audio_mute), a
+    ld hl, FRAMES
+    ld a, (audio_due)
+    ld (hl), a
+    call _spectrum_audio_step           ; muted mid-cue: drops remaining notes
+    call test_log_state
+    xor a
     ld (_netchesszx_audio_mute), a
     ld l, 0
     call _spectrum_audio_cue
@@ -242,8 +260,16 @@ def check_sequence(cues, ram: bytes, symbols: str) -> None:
     # MATE again: its second step 31 frames late still plays the second
     # note, the next one 32 frames late drops the rest; OFF changes nothing.
     mate, (_, first_gap), (_, second_gap) = starts[2], *cues[2][2][:2]
+    move_start = starts[0]
     late = (frames + first_gap + 31 + second_gap) & 0xFF
     expected += state(late, mate + 4) + state(late, (mate + 4) & 0xFF) * 2
+    # Mid-cue mute: MATE plays note 1 (due = late_frames + first_gap), then
+    # muted step on due drops remaining notes (H = 0); unmuted MOVE plays
+    # its first note and arms note 2.
+    mid_due = (late + 32 + first_gap) & 0xFF
+    move_due = (mid_due + cues[0][2][0][1]) & 0xFF
+    expected += state(mid_due, (mate + 2) & 0xFF)
+    expected += state(move_due, move_start + 2)
     log = ram[addr("test_log") : addr("test_log") + len(expected) + 3]
     assert log == expected + bytes(3), (log.hex(), expected.hex())
 
@@ -253,14 +279,16 @@ def test_engine(cues) -> None:
     check_sequence(cues, ram, symbols)
     played = [period for _, _, words in cues for period, _ in words]
     played += [period for period, _ in cues[2][2][:2]]  # MATE's late run
-    # The AY build writes four registers a cue (MATE twice, OFF none) and
-    # three a note, and never the speaker. SpectraNext on a host with an AY
-    # plays the same, after two probe writes a cue.
+    played += [cues[2][2][0][0], cues[0][2][0][0]]  # mid-cue mute MATE note 1 + unmuted MOVE
+    # The AY build writes four registers a cue (9 palette + late MATE + muted
+    # MATE + unmuted MOVE = 12; OFF writes none) and three a note, and never
+    # the speaker. SpectraNext on a host with an AY plays the same, after two
+    # probe writes a cue.
     for defines, bus, probes in (((), "0xff", 0), (SPECTRANEXT, "e", 2)):
         ram, symbols, _ = run_engine(cues, defines, log_ports=True, bus=bus)
         check_sequence(cues, ram, symbols)
         writes = ram[symbol_address(symbols, "test_ay_writes")]
-        assert writes == (4 + probes) * 10 + 3 * len(played), (defines, writes)
+        assert writes == (4 + probes) * 12 + 3 * len(played), (defines, writes)
         assert ram[symbol_address(symbols, "test_beeps")] == 0, defines
     for defines, probes in ((CLASSIC, 0), (SPECTRANEXT, 2)):
         test_beeper(cues, played, ay_ticks, defines, probes)
@@ -278,7 +306,7 @@ def test_beeper(cues, played, ay_ticks, defines, probes) -> None:
     # next note already timed.
     ram, symbols, _ = run_engine(cues, defines, log_ports=True)
     writes = ram[symbol_address(symbols, "test_ay_writes")]
-    assert writes == probes * 10, (defines, writes)
+    assert writes == probes * 12, (defines, writes)
     frames, due, timeline = 0xF8, 0, []
     for _, _, words in cues:
         for period, gap in words:
@@ -286,9 +314,14 @@ def test_beeper(cues, played, ay_ticks, defines, probes) -> None:
             timeline.append((period, due))
             frames += gap
     (first, first_gap), (second, second_gap) = cues[2][2][:2]
+    late_due = (frames + first_gap + 31 + second_gap) & 0xFF
+    mid_due = (late_due + 32 + first_gap) & 0xFF
+    move_due = (mid_due + cues[0][2][0][1]) & 0xFF
     timeline += [
         (first, (frames + first_gap) & 0xFF),
-        (second, (frames + first_gap + 31 + second_gap) & 0xFF),
+        (second, late_due),
+        (first, mid_due),
+        (cues[0][2][0][0], move_due),
     ]
     expected = bytearray()
     for period, due in timeline:

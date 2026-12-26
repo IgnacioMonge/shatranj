@@ -7,6 +7,484 @@ are documented here.
 
 ## [Unreleased]
 
+## [1.6] - 2026-12-26 - Thinking Ahead
+
+### Added
+
+- Classic shows two pawns circling above `loading` as soon as its BASIC
+  loader starts. The TAP loads a separate `INTRO` block first and hides the
+  ROM's `Bytes:` lines. The pawns turn while the game unpacks and stay on
+  screen until the banner appears. The feature uses no resident RAM.
+- **GAME → CPU** plays either color offline against CX1.0 (CX+1.0 on the Next),
+  a chess engine written in Z80 assembly, on Classic with divMMC, Spectranext
+  and Next. BREAK asks for an early reply. Keep the TAP, OVL and DAT from the
+  same build together. On the Next, CX+1.0 ships in `SHATRANJ.nex` at 28 MHz,
+  requires a 2 MiB Next (`ram_req=1`; 1 MiB Next machines cannot launch 1.6
+  and should stay on 1.5), uses a 512 KiB two-way transposition table
+  (pages 128–191) kept across moves with a generation field, expands the move
+  arena to 1,322 entries (`P_DEEP=13`, `MAX_PLY=17`), bundles an exact 24 KiB
+  3-piece KPK bitbase in banks 46–47 (`tools/gen_kpk.py`, probed at ≤ 7 root
+  pieces), and evaluates non-trivial positions with an H=32 8-bit NNUE v2
+  (`OB=4`, `KB=2`, `SCReLU`, 8-slot Finny cache) using Z80N `MUL D,E` and
+  `ADD HL|DE|BC,A` in 8 NEX banks (banks 48–55, 131,072 bytes via
+  `tools/gen_nn32.py`). Classic and Spectranext stay CX1.0 and stop at 9 plies.
+- On LEVEL 5 to 9, CX1.0 can reply from a 2 KiB opening book with 294
+  positions and 518 weighted moves. Levels 0 to 4 skip the book.
+- With GAME on CPU, Setup names the engine in **CORE** (CX1.0, or CX+1.0 on
+  the Next) and sets its
+  **LEVEL** from 0 to 9, saved with the other settings. Levels 0 to 2 look one
+  ply ahead and make random mistakes, fewer at each level; 3 and 4 look two
+  and three plies ahead with a little chance. Levels 5 to 9 target 1.9, 2.9,
+  4.3, 6.5 and 9.7 seconds per move, including on a Next at 60 Hz. CX1.0
+  stops from 7/16 of the target on a stable choice and from 11/16 otherwise
+  (3/16 and 7/16 after a THINK hit). A search already under way can run up
+  to twice the target (1.75 times after a THINK hit). Older settings
+  files open at level 5. Engine fixes raise the decimal (CX1.1) and major
+  changes the integer (CX2); source paths keep `cx5`.
+- **THINK** (CPU pondering during the player's turn) is now available on all three
+  platforms — Classic with divMMC, Spectranext and Next. It is on by default;
+  switch it off in Setup, beside GAME: CPU. The computer guesses your move and prepares its reply while you
+  think, for up to 16,383 frames (about 5.5 minutes at 50 Hz) or to depth 9
+  (13 on the Next). THINK reuses the predicted reply from the last search
+  when the position matches. On LEVEL 5 to 9 a right guess keeps the search
+  and its move-stability streak. LEVEL 0 to 4 keep their depth and noise
+  limits. A wrong guess restores repetition history and starts a fresh search.
+  Classic and Spectranext borrow cold firmware RAM once at GAME: CPU
+  entry (`0x9000..0xB5FF` / `0x9000..0xAFFF`) and restore it once
+  at exit, avoiding per-move swap stalls. THINK is saved
+  with LEVEL (`0..9` = THINK on, `10..19` = THINK off), so older settings
+  files open at level 5 with THINK on.
+- Spectrum in-game Help (`tools/gen_help_pack.py`) has been reorganized within
+  its existing 3,072-byte (8 × 384 B) pack: Setup and options share page 1,
+  page 2 covers **PLAY VS CPU** (CORE, LEVEL 0–9, book, THINK default on,
+  BREAK early move, ANALYSIS, CPU menus and draw rules), Board + Moves fixes
+  Spectrum promotion instructions and adds text commands, Top Menu documents
+  both network and CPU tabs, and Network + Sync and Saves + Files are now
+  separate pages while Review stays on page 7.
+- In a CPU game, **EDIT → FILE → SAVE** opens the saved-game manager and
+  **EDIT → FILE → LOAD** resumes a saved CPU game (restoring color, flip,
+  move-log cursor, and clock). **EDIT → GAME** holds **RESET** and **LEAVE**;
+  THINK is chosen in Setup. Choose one of ten separate CPU slots and confirm
+  before saving or overwriting. The shortcuts are centered and a successful
+  save returns to the board. **EDIT → OFFER → NOTE** saves private comments
+  just as in network games. **REVIEW** opens CPU games for replay only. A
+  separate move log preserves any interrupted network game.
+- The computer's column in MOVES reads **SHATRANJ**. The **ANALYSIS**
+  heading lines up with its rule and a yellow 4×4 ring spins at the far
+  right while THINK is active. **GAME → LEAVE** asks before leaving.
+  RESET asks `RESET? y/n` directly. BREAK no longer interrupts a game in progress.
+- The computer accepts a draw after move 20 unless it stands better, and also
+  when its last 4 moves were level and quiet: no capture or pawn move on
+  either side. After move 40 and 10 such moves it offers a draw itself; if you
+  decline, it counts again from zero. A lone bishop or knight against the king
+  counts as level. Levels 0 to 4 judge by the material on the board, because
+  their score includes the random mistakes.
+- In CPU games the status line shows the core, level and player name, for
+  example `SHATRANJ (CX1.0 LEVEL 5) VS ANA` (`CX+1.0` on the Next). ANALYSIS
+  replaces CHAT and shows up to four half-moves as CX1.0 explores them.
+- CX1.0 remembers the last 16 turns to avoid repeating won positions and
+  prepares its piece-square tables from the pawns and kings on the board.
+  Against a lone king it knows how to mate with bishop and knight or with two
+  bishops, recognizes the draws of the wrong bishop with a rook pawn and fights
+  for the key squares of a pawn. Its pruning, reductions, capture prices and
+  clock thresholds were tuned together by self-play on a native copy of the
+  engine, `tools/cx5_native.py`, which plays the same games as the Z80 image.
+  The duel and tuning scripts are in `tools/cx5lab/`.
+  The native copy also builds on macOS and runs the Next's paged table; by
+  default it has the memory of a 2 MB Next and the KPK bitbase. The
+  CX2 experiments are in `tools/cx2lab/`; the rejected `P_LMR2` and `Z80N`
+  switches were removed from the engine source while the winning Next features
+  shipped as CX+1.0, leaving Classic and Spectranext CX1.0 unchanged.
+  Futility pruning treats quiet pawn moves like any other move.
+  `tools/build_cx5.py` assembles it, verifies its SHA-256 digest and writes
+  the image each firmware carries. CX1.0 now uses a two-way transposition table.
+- `make engine-check SPXN_DIR=...` builds and tests a modified CX1.0 on all
+  three targets before accepting its SHA-256. The Next bridge gets its
+  addresses and lengths from the engine build.
+  The linked games check writes outside engine memory. They run in `full-check` for Classic and Next and in
+  `spectranext-size-check` for the cartridge.
+  The Setup and chat tests now check where Setup selects CPU and how
+  GUI_LOG protects the engine's workspace before enabling chat rendering.
+- `make engine-test` checks the C99 console opponent. `make computer-test`
+  compares the engine in the three linked Spectrum builds with the reference
+  image and plays games through their menus with THINK, including a RESET
+  during the search. Next runs at both 50 and 60 Hz.
+  On Spectranext it also fails each cartridge read of a RESET and checks that
+  the overlay pages come back.
+  `tools/e2e_bench.py` plays the CPU on the emulated machines with the
+  `computer-game` scenarios.
+- `tools/chess_match.py` and `tools/chess_series.py` play paired games against
+  the original Quirkafleeg 2.9 Spectrum snapshot, supplied separately, and
+  export them to PGN.
+- The engine report generator builds the public page and the README chart
+  from the records of six 300-game Classic matches, a 200-game match and a
+  1,000-game UCI gauntlet on the Next, THINK predictions and the endgame tests.
+- The READMEs open with what is new in 1.6, shown on Setup and a CPU game
+  in 3D, the Spectrum 3D gallery shows the redrawn pieces, and Piece sets
+  and board themes shows the three 3D sets. [docs/engine.md](docs/engine.md) presents CX1.0: how to
+  play it, its levels, THINK, how it plays, its results and how those games
+  were played. The 3,000 games ran on the 1.6 engines: on Classic,
+  four matches with each program on its own clock and THINK on, and two with a
+  ten-second limit for both sides; on the 2 MB Next, 200 games against
+  Quirkafleeg Next Beta 2 and 1,000 against Demolito and Koivisto 9.0. An
+  animated chart shows every game, and the Spectranext site adds the full engine report at
+  `/engine/`. Release notes for 1.6 come in the six languages of the READMEs.
+- `docs/cx5-intentos.md` is the single record of what has been tried on CX1.0
+  and why it failed. `AGENTS.md` makes every agent read it before working on
+  the engine and record the outcome afterwards.
+- In REVIEW, an **EXIT** tab returns directly to Setup.
+
+### Changed
+
+- Shatranj is now licensed under the GNU General Public License version 3
+  or (at your option) any later version, replacing GPL-2.0. `LICENSE`, the
+  READMEs, the About screens on every platform and the Spectranext site say
+  so, and `THIRD_PARTY_NOTICES.md` also credits the ZX0 decoder in the
+  Classic loader and CX1.0's opening book.
+- A Spectrum that finds no network when it starts opens Setup by itself, and
+  GAME offers only REVIEW and CPU until the next reset. It no longer waits at
+  a retry notice for BREAK. That notice remains for a link that worked and
+  was lost later, where BREAK now leaves the same two choices. An overlay
+  that fails to load from SD is not taken for a missing network: Setup names
+  the SD error, and the next return to Setup tries the network again. START no
+  longer checks the network again. On a cold start Spectranext waits up to
+  7 seconds for its address before it gives up, as the ESP targets already did.
+- All three Spectrum builds share the THINK code. Classic and Next also
+  share routines for the 2D board and esxDOS file operations. Reusing the
+  ESP-AT commands for baud recovery and flow control saves 30 bytes in
+  MQTT_CONNECT on Next. The development notes track the new memory margins
+  and pending hardware checks.
+- The SNTP clock retry of MQTT_TX, the STJ header check of REVIEW and the
+  FILE browser's newest-save choice now run as hand-written Z80 on Classic
+  and Next. On both, MQTT_TX shrinks by 137 bytes, FILEUI by 97 and REVIEW
+  by 94. On Classic those three overlays now have 131 to 166 bytes of room.
+  Their tests run the Z80 against the C it replaces.
+- CONTROL (`control_ovl.c`), `uart_flush.inc` and
+  resident helpers (`mqtt_session_protocol.c`, `game_protocol_extra.c`,
+  `platform.c`, `board.c`, `esp_at.c`) now run as hand-written Z80 on Classic
+  and Next, with six new C-vs-ASM differential vectors and zero-cost
+  rebalancing of Classic's `0x9000..0xB600` CPU-lent window. Against
+  `69d0d1ea`, resident code shrinks by 247 bytes on Classic and 262 bytes on
+  Next, `CONTROL` by 611 bytes on both, Classic `MQTT_CONNECT` by 21 bytes
+  and TAP by 181 bytes on Classic / 262 bytes on Next. CONTROL names every
+  message with one table instead of a branch for each.
+- The [developer guide](docs/README.md) links source directories to their
+  tests. The development checkout groups contracts by topic and separates
+  open checks from past audits and completed plans.
+- The STJ1 and STJ2 test games moved from `work/stj2/muestras/` to
+  [tests/fixtures/stj/](tests/fixtures/stj/). Use `tools/stj_read.py` to
+  inspect either file. The original format prototype and its generated
+  report have been retired.
+- The CLASSIC 3D pieces on Classic and Spectranext have cleaner outlines and
+  less shading, and the king carries a wider cross.
+- The SCULPT 3D pieces on Classic and Spectranext are redrawn with a separate
+  base, less shading, a narrower rook and a shorter king.
+- The ULA 3D board redraws move hints faster and frees 32 bytes in the
+  Classic 3D bank.
+- On a 48K Classic the CPU game takes divMMC banks 12 to 14. From then until
+  the next restart, the overlays cached there load from SD.
+- Spectranext shares the hand-written Z80 code of Classic and Next and keeps
+  cold code in the overlays, which gives back about 7 KiB of the memory
+  between the program and its stack. Its overlays take 17 of the 18
+  cartridge pages. Nothing changes on screen.
+- Spectranext builds the SpectraNext driver at `b3acb5a` with its Z80 send,
+  receive, poll and socket routines (`-DSPXN_Z80_IO`), smaller than the C
+  ones.
+- Classic overlays for Setup, saves, settings, statistics and messages
+  have been streamlined to fit their 2,048-byte slots. Moving more Setup
+  labels and options into `SHATRANJ.DAT` frees 93 bytes in MENU_CONFIG.
+- Smaller board and text drawing routines save 207 bytes of resident
+  memory on Classic.
+- Building the save prompt in FILEUI and sharing ULA text drawing code
+  free another 180 bytes of resident RAM on Classic and Spectranext.
+  Moving socket setup into the two Spectranext connection overlays
+  frees a further 148 bytes there. The size and ABI checks track the
+  new layout.
+- Classic and Spectranext free another 208 bytes of resident RAM by
+  building MQTT PUBLISH packets in the two overlays that send them
+  and shortening timezone changes and notice waits. Each OVL file
+  grows by 274 bytes. New tests check both builders, clock retries,
+  network servicing and BREAK during notices.
+- Classic uses one ZX0 decoder for the TAP and the 3D board. The loader
+  reuses the resident overlay tables and reads the compressed board in
+  one pass. The DAT now occupies 33,382 bytes. The checksum also counts
+  carries to detect repeated high-bit errors after decompression.
+- Setup shares the connection loop across transports. Starting a game
+  reuses the board preview when it already faces the player. Session
+  resets share code for clearing pending requests and takeback history.
+- The [size report](docs/size-report.md#measurements-by-revision) lists
+  the room for new features in resident memory and overlays on each target.
+- Next runs its startup code in the space above the tilemap header and
+  copies the resident code directly to each overlay page. Together with
+  the session changes this frees 574 bytes of RAM.
+- Next frees 64 bytes of resident memory by moving keyboard event capture
+  and square parity into the extension. Keyboard polling remains available
+  during paging. Pieces and markers share a smaller sprite slot lookup.
+- The Next NEX now occupies 22 banks (360,960 bytes), ten of them for the KPK
+  bitbase and the neural network. Startup expands
+  the 3D kernel and the first graphics bank. Bank 39 and scratch page 81
+  are available for other uses. The 3D pieces share a pretrained TramaZX
+  Max dictionary and leave 3,732 bytes free in page 77. The source export
+  includes the dictionary, TramaZX v0.11.1 and its licenses. Building the
+  NEX requires a C++17 host compiler and skips dictionary training.
+- The CX1.0 notes now record the cost of compressing evaluation tables
+  and review ideas from other chess engines.
+- Opening Help uses 34 fewer resident bytes and eight fewer stack bytes
+  on each Spectrum target. Classic and Spectranext also use less memory
+  for loading overlays and piece sets. Linked tests cover the Help call,
+  atlas bounds and the 3D decoder.
+- Next uses UartZX `c70cf97` to reuse video timing for baud changes.
+  Together with the shorter ESP reset sequence this saves 26 bytes of RAM.
+- The size baselines now guard the smaller resident and MENU_CONFIG
+  overlay on all three platforms, the smaller Classic TAP and DAT,
+  the smaller Spectranext TAP and OVL, and the smaller Next NEX, extension
+  and BSS. Spectranext CI installs `chess==1.11.2` and `z80==1.2.0`
+  for its linked tests.
+- Returning to Setup keeps the current settings, including CPU mode and the
+  human player's color. Startup still loads the settings saved with SAVE,
+  which remembers GAME: CPU and your color in it too.
+- On the Next the code that runs CX1.0 and THINK lives in the engine's own
+  pages. It takes 84 bytes of the program instead of 858, reads the keys
+  sooner while the computer thinks and keeps a 3D board up to date. The 2 KiB
+  tilemap header now loads into bank 5 page 11 (`0x2000..0x27FF`), so THINK
+  copies CX1.0's entry page once into bank 7 page 14 and executes core, `EXT`,
+  `cxext.asm`, `moves.inc` and `WORK` (`0x2000..0x3FFF`) without memory wait
+  states, while root-only `EVAL`/`ROWS`, the engine stack and `IM2` live in
+  page 89 (`0x7000..0x7F00`).
+- CX1.0 fits the adaptive clock, BREAK interruption, signed overflow guard in
+  `cx_score`, `di`/`ei` clock arming and live analysis in the existing engine
+  image. It checks the time limit, BREAK and ANALYSIS once per frame instead
+  of at every node, which takes about 0.7% fewer cycles at depth 5 with the
+  same moves.
+- CX1.0 stops its move list three bytes before the end of the list area; it
+  could write one byte past it. The endgame code enters `ct_window` through
+  a label, and an `ASSERT` guards the bytes the root patches there. Neither
+  change alters play.
+  The Z80 match runner requests a move with BREAK when a tournament sets a
+  tighter time limit.
+- The CPU game emulator test checks the status line, ANALYSIS and the return
+  to Setup. It times the replies by the machine's own frame counter, allows
+  for polling delays when comparing levels and retries empty board reads while
+  the Next 3D renderer borrows the board's memory.
+- The resident code that loads overlays, saves games, browses files and runs
+  the CPU game is hand-written Z80 now, which leaves about 1,000 more bytes
+  above the program on the three platforms.
+- On Spectranext the CPU game borrows five overlay pages and Setup refills
+  them from `SHATRANJ.DAT` when it ends. Aligning the engine to a 256-byte
+  boundary saves 1,536 bytes and brings the DAT to 52,736 bytes, while
+  omitting those five duplicated pages from `SHATRANJ.OVL` shrinks it to
+  about 43.4 KiB (-20 KiB; 43,430 bytes with `CONTROL` in `COMPUTER_IDLE`,
+  down from 43,937 before the 1.6 baseline refresh) so the `SPXI`
+  cartridge installer fits within its
+  23-page SRAM staging cap and startup verifies `SHATRANJ.DAT`'s fingerprint
+  before filling them. Install the matching TAP, OVL and DAT together on both
+  Classic and Spectranext.
+- Public source exports leave out the match tools against Quirkafleeg and
+  their tests.
+- Test scripts run again only when a file they read has changed, and the ones
+  that check the linked firmware run in parallel. Firmware builds compile the
+  resident C and compress the NEX pages in parallel. All the worktrees of a
+  checkout share what passed. Editing the ASM vectors no longer reruns every
+  script that uses their helpers, which are now in `tests/tools/asm_harness.py`.
+  `make clean` in the main checkout, or deleting its `build/test-passes`,
+  makes every test run again.
+- `AGENTS.md` keeps `make full-check` and `make firmware-check` for releases.
+  Commits need only the checks of the areas they change.
+  `.claude/settings.json` makes Claude Code ask before it runs either one.
+- An audit and size pass on `9b280cca` frees 118 bytes of resident memory
+  on Classic and Spectranext, 10 on Next and 86 in the Next extension. Key
+  repeat reads its delays from one table. The input row is drawn without
+  clearing it first. The 2D board, the 2D pieces and the panel clear keep
+  their counters in registers. Session resets clear five flags as one
+  block. New tests compare key repeat and the board loops with models.
+- On a 48K Classic, STUDY reads its GAME SETUP text from `SHATRANJ.DAT`
+  and fits a small divMMC cache slot again, so MENU_LOGIC returns to the
+  cache. The build stops if a cached overlay loses its slot. REVIEW checks
+  the game file signature in 42 fewer bytes. FILEUI and REVIEW_FILES share
+  the directory close, which leaves 34 free bytes in FILEUI on Classic.
+- The size baselines of the three platforms guard the smaller layout and
+  allow RESTORE 9 more bytes.
+- Spectranext TAP shortens its BASIC loading splash pause from 2.0 s (`PAUSE 100`)
+  to 0.5 s (`PAUSE 25`).
+- Setup now opens fully expanded on CREATE/DIRECT defaults with UTC+0 and
+  cursor on GAME, removing the progressive wizard, and redraws roughly 2×
+  faster with attributes painted before pixels.
+- DIRECT hosts now wait three 450-tick windows (27 s instead of 18 s) before
+  timing out a quiet peer, matching slow opponent Y/N decisions on both
+  Spectrum and PC.
+- MQTT/ROOM on Classic and Next ESP targets requires ESP-AT firmware
+  supporting `AT+CIPRECVMODE` (tested with AT 1.7 and 2.x).
+- CX1.0 cold routines share six common includes across `cxext.asm` and
+  `cx_p14_cold.inc` with bit-identical engine images. CX1.0 and CX+1.0
+  update search bounds faster, and on Next CX+1.0 reuses the parent
+  position's neural network state and fuses capture updates into the neural
+  network loops (at depth 6 across 300 positions, 0.32% fewer cycles on
+  Classic and 1.69% fewer on Next with one wait state, with identical search
+  results). The E2E bench (`tools/e2e/`) is updated for 1.6 Setup/CPU menus,
+  STJ2 note word counts, Next MMU banking, and macOS paths.
+- Spectrum builds use less resident memory after the pre-release audit and
+  directed shrink pass; linked tests cover the assembly Setup path on all
+  three targets, and the invalid-move notice is renamed from `Bad move` to
+  `Illegal move`.
+
+### Removed
+
+- Source that no build used: the C version of the save overlay and its two
+  host tests, a keepalive helper, an overlay stub, the `journal_dump`
+  Spectrum utility and 49 unused texts. The resident program and the overlays
+  share one copy of the compiler's optimization rules,
+  `tools/netchesszx_copt`.
+- Wrappers and duplicate texts of the Spectrum programs. The resident part is
+  233 bytes smaller on Classic, 255 on Spectranext and 200 on Next. The MQTT
+  presence, DIRECT handshake and Help key logic each have one source for the
+  firmware and the host tests.
+- About 3,700 lines of repeated scaffolding in the tests that compare the Z80
+  code with its C reference. They run the same cases.
+- PC client code for older Qt versions and for missing artwork. Building the
+  client needs Qt 6.10 or later. `build-msvc.ps1` has no `-BuildDir` and the
+  `msvc-debug` preset is gone. A saved piece set that the client does not
+  include opens as *merida*. Three hidden buttons and labels are gone too.
+
+### Fixed
+
+- On the Spectrum, `Illegal move` (renamed from `Bad move`) now clears after
+  about five seconds instead of staying until the next notice. In a CPU game,
+  ENTER prompts `Type move/cmd` and no longer mentions chat.
+- If loading a CPU game on Spectranext fails before the first overlay
+  page changes, returning to Setup skips the extra reads from
+  `SHATRANJ.DAT`. After a failed RESET, the loader still restores the
+  pages the game had already borrowed.
+- On Spectranext, XFS now discards the file handle after a failed close
+  so the next open does not try to close it again. A failed directory
+  close keeps its handle for a retry.
+- The Classic 3D board reserves `0x3DF0..0x3DFF` for divMMC NMI handling
+  and records bank 15 at `0x3DF9` when building the image.
+- The Classic theme test in `make test` and `make full-check` now checks
+  the entire square drawing routine after the shared 2D code moved.
+- The CPU memory check no longer reports the jump from
+  `_computer_wait_frame` to `plain_wait` in the THINK image when another
+  label is linked at that address.
+- The CPU memory check recognizes data declared in inline assembly in
+  headers. It no longer reads the configuration signature as Z80 code.
+- Against a lone king, CX1.0 now scores losing a minor piece below repeating
+  the position. Together with adjusted scores for both kings, this restored
+  all eight missed bishop-and-knight mates in the 100-position test.
+- The match report now keeps bootstrap samples scoring 0% or 100% at the
+  ends of the Elo distribution when calculating confidence intervals.
+- `tools/emu_desktop_play.py` stops when it cannot back up the desktop
+  client's settings. It used to go on and delete them at the end.
+- `make full-check` runs the Next 3D board tests, which no target ran. They
+  expect the selected square to stay visible under the cursor.
+- Public source exports include the build and test inputs for CX1.0, the
+  opening book, the MQTT test broker and Staunton asset generation.
+- On LEVEL 5–9, THINK keeps its time limit when the player matches
+  the prediction before CX1.0 has started its clock. A regression test pauses
+  the first search at five points on Classic and Next.
+- On Classic with divMMC, NMI opens the esxDOS menu during either turn in
+  GAME: CPU, with THINK on or off. Closing the menu resumes the game and
+  any search in progress. The linked tests check for one menu per press.
+- In Setup on the Spectrum, HELP, SAVE/EDIT and START stay on screen when
+  GAME: JOIN has no address yet. SAVE and START take you to the missing field.
+- In Setup, going back to GAME: CREATE after SAVE under CPU no
+  longer treats a valid PORT as missing.
+- A private note written before the first move no longer mixes the previous
+  game's figures into STATS.
+- On Next, the captured pieces in STATS no longer use IY while interrupts
+  are on. The ROM interrupt handler writes through IY and could corrupt
+  memory.
+- A RESIGN still waiting for its acknowledgement is dropped when the
+  opponent leaves an MQTT game. It used to stay pending.
+- RESTORE and the save file check reject a board with more than 32 pieces,
+  which the Next cannot draw with its 32 sprites.
+- `make test` passes on macOS with Apple clang 21. The DIRECT overlay's
+  host-only variables no longer stop the build, and the FILEUI policy test
+  no longer copies a string onto itself.
+- On ZX Spectrum Next, esxDOS `/SYS` operations use the NextZXOS system drive
+  (`$`) instead of the current drive (`*`), so launching `SHATRANJ.nex` from
+  an external SD card (`D:`) reads and saves configuration, saves and PGNs
+  on `C:/SYS` without `CONFIG I/O ERROR`.
+- SpectraNext preloads borrowed overlay pages 0–4 from `SHATRANJ.DAT` at boot,
+  skips redundant DAT reloads on warm CPU RESET/LOAD (`spxn_think_warm`),
+  flushes keys and retries TNFS SPACE aborts under `Loading CPU...`, retries
+  initial `SHATRANJ.DAT` reads and boot overlay preloads after SPACE aborts
+  (while non-SPACE errors still fail closed), exempts
+  `ROM_ERR_EOF` (`0x21`) in `fileui_marker_close()`, copies the MQTT broker
+  hostname into `mqtt_packet_ovl` before `spxn_resolve()` so room-letter
+  broker selection works, cancels pending clock retries in `app.c` before
+  entering REVIEW or HELP, creates `/CFG` via `esx_mkdir` before
+  `OPEN|O_CREAT` across config/fileui/review/journal overlays, and supplies
+  missing stubs in `tests/spectrum/test_spectranext_link.c`.
+- Build, release, and export checks now update the Classic/SpectraNext
+  in-game changelog to 1.6 (with a `VERSION` match guard), count
+  `loading_blit` entries rather than tick slices in `test_classic_unpack.py`,
+  allow `test_uartzx.py` to pass in `.git`-free public exports, and remove
+  broken links to unexported internal docs from `docs/size-report.md`.
+- Session and network fixes: DIRECT PC host renews liveness on duplicate
+  control requests so 60-second prompts no longer drop around 17 s; MQTT
+  Spectrum host generates a fresh session ID on reconnect so a dropped guest
+  can rejoin instead of receiving `BUSY`; MQTT guest side switches on live
+  `H` announcements always refresh subscriptions and presence even after `F`
+  with a reused session ID; MQTT PC guest cancels its READY
+  join-reannounce timer while a LOAD prompt is open; PC MQTT chat during a
+  pending control request keeps liveness armed; duplicate LOAD chunks no
+  longer clear a pending local move (DIRECT and MQTT); network games reject
+  moves while a restore is pending; Spectrum crossed
+  requests (`LOAD` vs `RESIGN`/`TAKEBACK`, `RESET` vs `RESIGN`), chat during
+  a rejected `RESET` replay window, and moves arriving while awaiting `RA` no
+  longer stall turns or desync boards; `game_message_loop()` skips key
+  polling while `mqtt_payload_count != 0` only on MQTT (and aborting MQTT
+  clears the queued payload count and head) so Help/About cannot overwrite
+  queued MQTT payloads without blocking keyboard input or `BREAK` after
+  switching to DIRECT; typing in chat/editor no longer
+  accidentally accepts an arriving opponent Y/N prompt (Spectrum editor keeps
+  the keyboard until submitted or cancelled; PC prompts default to No with
+  `Y`/`N` mnemonics removed).
+- Storage, journal, and recovery fixes: Spectrum saves, `LOAD` staging,
+  journal adoption, checkpoint scan/readback, move-list replay, and
+  checkpoint recovery accumulate short even/odd storage reads on Classic,
+  Next, and SpectraNext XFS until a full chunk or true EOF (rejecting
+  genuinely odd-length files so count and CRC stay synchronized), settle any
+  armed staged journal via `SAVELOAD` entry 4 (`HL = 2`) before Classic/Next
+  `LOAD` so CPU loads cannot overwrite a suspended network `SHATJRNL.TMP` and
+  network `RN` paths preserve recovery count/CRC (also reading `SHATJRNL.CPU`
+  when saving a disabled CPU journal), keep the current journal isolated on
+  read errors before creating `.TMP`, and trim trailing incomplete STJ2 notes
+  during partial-checkpoint Resume while re-verifying the full original
+  checkpoint CRC across the trim pass so subsequent saves succeed;
+  `tools/stj_read.py` reports a trailing torn note on a partial STJ2 as a
+  remark (exit 0) while still failing on complete STJ2, interior corruption,
+  bad CRC, and `.TMP`.
+- Startup, Setup, audio, and CPU NMI fixes: Classic `ovl_close` now preserves
+  `IX` across `esxDOS` `F_CLOSE` (`0x9B`) so returning to Setup from
+  `GAME: CPU` or `CREATE`/`JOIN` on 48K (`esxDOS 0.9.0`) no longer drops into
+  offline `ESP/WiFi failed` mode (covered by a new Z80 regression vector in
+  `tests/tools/test_classic_overlay_dispatch.py`); offline startup checks the
+  hardware clock on Classic and Next (explicitly modeled and target-checked
+  in `tests/tools/test_computer_play.py`, alongside `ED B0` opcode validation
+  on the Classic `relac` NMI breakpoint and exact `CALL computer_unmap`
+  verification in `tools/check_cpu_lent_ram.py`); Spectrum Setup retains
+  preference changes on return; muting stops queued audio immediately; and
+  Classic THINK NMI stack detection tests bit 6 (`SP < 0x8000`) so a user
+  stack at `0xF000` is recognized as safe.
+- Desktop client and PGN fixes: accepted `TAKEBACK` is excluded from Qt's
+  3-second UI answer replay (delegating genuine duplicates to the session
+  core, which preserves the accepted remote `TAKEBACK` latch across rejected
+  illegal moves within the 40-byte `SessionState`) and cached answers and
+  Stockfish rejections are invalidated when moves, takebacks, restores, or
+  game resets occur so a second `TAKEBACK` after a new move prompts again;
+  agreed draws clear `directUiBusy_` so
+  Restart, Save, Load, and chat stay usable; delayed remote-move flashes after
+  a pause or timeout no longer apply an already-timed-out move; macOS modal
+  sheets no longer block clicks when an opponent prompt arrives; cancelling a
+  local confirmation restores connected UI buttons; a fresh RESET right after
+  game over is not treated as a replay; `/load` with no filename opens Saved
+  games; macOS port-5000 listen failures note that the port is in use
+  (AirPlay Receiver); desktop packages now bundle all six piece sets (adding
+  TotoY); Gioco attribution in `THIRD_PARTY_NOTICES.md` and `source.json` is
+  corrected to `sadsnake1` (CC BY-NC-SA 4.0); the PGN reader accepts UTF-8 BOM
+  and tag names longer than 15 characters on PC and Spectrum; and macOS
+  desktop tests clean up temporary `.plist` preferences.
+
 ## [1.5] - 2026-12-11 - Move by Move
 
 ### Added
@@ -694,6 +1172,7 @@ Initial public release of Shatranj for ZX Spectrum 48K and Windows.
   routing is unavailable.
 
 [Unreleased]: https://github.com/IgnacioMonge/shatranj/compare/v1.5...main
+[1.6]: docs/releases/1.6.md
 [1.5]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.5
 [1.4]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4
 [1.3]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.3

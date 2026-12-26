@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=Path)

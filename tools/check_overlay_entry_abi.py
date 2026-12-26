@@ -51,8 +51,6 @@ C_WRAPPERS = {
         "_config_load_ovl",
     "asm/overlay/config/entry_config.asm::_config_save_ovl_entry":
         "_config_save_ovl",
-    "asm/overlay/config/entry_config.asm::_config_defaults_ovl_entry":
-        "_config_defaults_ovl",
     "asm/overlay/direct/entry_direct.asm::_direct_read_payload_ovl_entry":
         "_direct_read_payload_ovl",
     "asm/overlay/direct/entry_direct.asm::_direct_send_text_ovl_entry":
@@ -119,6 +117,8 @@ C_WRAPPERS = {
         "_stj_load_ovl",
     "asm/overlay/journal/entry_journal.asm::_journal_save_ovl_entry":
         "_stj_save_ovl",
+    "asm/overlay/journal/entry_journal.asm::_journal_erase_ovl_entry":
+        "_saveload_erase_nczs_ovl",
     "asm/overlay/journal/entry_journal.asm::_journal_stage_ovl_entry":
         "_stj_stage_ovl",
     "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_prepare_ovl_entry":
@@ -139,6 +139,7 @@ C_WRAPPERS = {
 ASM_ENTRIES = {
     "asm/overlay/journal/entry_journal.asm::_journal_load_ovl_entry",
     "asm/overlay/journal/entry_journal.asm::_journal_save_ovl_entry",
+    "asm/overlay/journal/entry_journal.asm::_journal_erase_ovl_entry",
     "asm/overlay/journal/entry_journal.asm::_journal_stage_ovl_entry",
     "asm/overlay/saveload/entry_saveload.asm::_saveload_stage_ovl_entry",
     "asm/overlay/pgn_text/entry_pgn_text.asm::_storage_prepare_ovl_entry",
@@ -221,7 +222,6 @@ ENTRY_TABLES = {
     "asm/overlay/config/entry_config.asm": [
         ("SPECTRUM_OVL_CONFIG_LOAD", "_config_load_ovl_entry"),
         ("SPECTRUM_OVL_CONFIG_SAVE", "_config_save_ovl_entry"),
-        ("SPECTRUM_OVL_CONFIG_DEFAULTS", "_config_defaults_ovl_entry"),
     ],
     "asm/overlay/direct/entry_direct.asm": [
         ("SPECTRUM_OVL_DIRECT_LISTEN", "_direct_listen_ovl"),
@@ -274,7 +274,7 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_MQTT_TX_PUBLISH_PRESENCE", "_mqtt_tx_publish_presence_ovl"),
         ("SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_START", "_mqtt_tx_clock_retry_start_ovl"),
         ("SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_POLL", "_mqtt_tx_clock_retry_poll_ovl"),
-        ("SPECTRUM_OVL_MQTT_TX_APPLY_CLOCK", "_mqtt_tx_apply_clock_ovl"),
+        ("SPECTRUM_OVL_MQTT_TX_RTC_CLOCK", "_mqtt_tx_rtc_clock_ovl"),
     ],
     "asm/overlay/restore/entry_restore.asm": [
         ("SPECTRUM_OVL_RESTORE_BUILD_FRAME", "_restore_build_frame_ovl_entry"),
@@ -300,13 +300,14 @@ ENTRY_TABLES = {
         ("SPECTRUM_OVL_SAVELOAD_LOAD_NCZS", "_saveload_load_nczs_ovl_entry"),
         ("SPECTRUM_OVL_SAVELOAD_SAVE_NCZS", "_saveload_save_nczs_ovl_entry"),
         ("SPECTRUM_OVL_SAVELOAD_ERASE_NCZS", "_saveload_erase_nczs_ovl_entry"),
+        ("SPECTRUM_OVL_SAVELOAD_STAGE", "_saveload_stage_ovl_entry"),
         ("SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND",
          "_saveload_journal_append_ovl_entry"),
-        ("SPECTRUM_OVL_SAVELOAD_STAGE", "_saveload_stage_ovl_entry"),
     ],
     "asm/overlay/journal/entry_journal.asm": [
         ("SPECTRUM_OVL_JOURNAL_LOAD", "_journal_load_ovl_entry"),
         ("SPECTRUM_OVL_JOURNAL_SAVE", "_journal_save_ovl_entry"),
+        ("SPECTRUM_OVL_JOURNAL_ERASE", "_journal_erase_ovl_entry"),
         ("SPECTRUM_OVL_JOURNAL_STAGE", "_journal_stage_ovl_entry"),
     ],
     "asm/overlay/recovery/entry_recovery.asm": [
@@ -382,12 +383,6 @@ def check_wrappers(root: Path) -> list[str]:
 
 def check_dispatchers(root: Path) -> list[str]:
     errors: list[str] = []
-    # Callee ABI: the dispatcher pops its packed (ovl_id, entry_id) word.
-    expected_decode = [
-        "pop hl",
-        "pop bc",
-        "push hl",
-    ]
     expected = [
         "pop de",
         "pop iy",
@@ -408,20 +403,15 @@ def check_dispatchers(root: Path) -> list[str]:
         path = root / rel
         lines = path.read_text(encoding="utf-8").splitlines()
         decoded = instructions_after_label(lines, "_spectrum_overlay_exec_cached")
-        if rel == "asm/esxdos/overlay_loader.asm":
-            expected_guard = [
-                "ld a, (ovl_call_active)",
-                "or a",
-                "jr nz, ovl_exec_nested_fail",
-            ]
-            decode_ok = decoded == expected_decode + expected_guard + ["ld a, c"]
-        else:
-            decode_ok = decoded == expected_decode + ["ld a, c"]
-        if not decode_ok:
-            errors.append(f"{path}: dispatcher must decode packed overlay arguments directly")
-        canonical = instructions_after_label(lines, "ovl_args_canonical")
-        if canonical[:3] != ["ld (ovl_id), a", "ld a, b", "ld (ovl_entry_id), a"]:
-            errors.append(f"{path}: canonical overlay and entry ids must be stored together")
+        # Fastcall: L = ovl_id and H = entry_id, stored after the nested guard.
+        if decoded[:2] + decoded[3:4] != [
+            "ld a, (ovl_call_active)",
+            "or a",
+            "ld (ovl_id), hl",
+        ] or not decoded[2].endswith("nested_fail"):
+            errors.append(f"{path}: dispatcher must store the packed overlay arguments directly")
+        if not re.search(r"(?m)^ovl_id:\s+DEFS 1\novl_entry_id:\s+DEFS 1$", "\n".join(lines)):
+            errors.append(f"{path}: overlay and entry ids must be adjacent")
         if "ovl_call_loaded:" not in lines:
             errors.append(f"{path}: missing ovl_call_loaded")
             continue
@@ -545,27 +535,42 @@ def check_setup_editability(root: Path) -> list[str]:
         "ret",
     ]:
         errors.append(f"{path}: MQTT ROOM must remain the only editable MQTT endpoint")
-    auto_room = instructions_after_label(lines, "su_link_auto_room")
-    if auto_room[-3:] != [
-        "ld a, 2",
+    prepare = instructions_after_label(lines, "su_prepare_complete_connection")
+    if prepare != [
+        "ld hl, _setup_defined_mask",
+        "ld a, (hl)",
+        "and 0xf3",
+        "ld (hl), a",
+        "ld a, setup_clear_endpoint",
         "ld (ctx_clear_from), a",
-        "jp su_define_row_and_finish",
+        "call su_endpoint_valid",
+        "call nz, su_set_defined_rows_2_3",
+        "ret",
     ]:
-        errors.append(f"{path}: CREATE DIRECT must keep the static local IP defined")
-    # CREATE: MQTT and a DIRECT host with a valid stored port continue at
-    # TIME with IP/PORT defined; only an invalid port stops on PORT.
-    create_endpoint = instructions_after_label(lines, "su_as_create_endpoint")
-    if create_endpoint != [
-        "or h",
-        "call z, su_parse_port",
-        "ld a, 3",
-        "jr z, su_as_store_next",
-        "call su_set_defined_rows_2_3",
-        "ld a, 4",
-        "jr su_as_store_next",
+        errors.append(f"{path}: changing GAME/LINK must refresh endpoint "
+                      "defined bits from stored values")
+    endpoint_valid = instructions_after_label(lines, "su_endpoint_valid")
+    if endpoint_valid != [
+        "ld a, (_setup_choice + 1)",
+        "or a",
+        "jr nz, su_validate_room",
+        "ifdef netchesszx_spectranext",
+        "ld a, (link_match)",
+        "or a",
+        "ret nz",
+        "endif",
+        "ld hl, (_netchesszx_direct_port)",
+        "ld a, h",
+        "or l",
+        "ret z",
+        "ld a, (_setup_choice)",
+        "or a",
+        "jp nz, su_validate_ip",
+        "inc a",
+        "ret",
     ]:
         errors.append(f"{path}: CREATE DIRECT must keep a valid PORT and "
-                      "continue at TIME")
+                      "static IP defined")
     # The row walk is shared with MENU_CONFIG (resident on Classic).
     rows_path = root / "asm" / "app" / "setup_rows.inc"
     rows = rows_path.read_text(encoding="utf-8").splitlines()
@@ -753,6 +758,7 @@ TABLE_TARGETS = {
     "asm/overlay/direct/entry_direct.asm": "classic",
     "asm/overlay/direct/entry_direct_spectranext.asm": "spectranext",
     "asm/overlay/direct/entry_link_spectranext.asm": "spectranext",
+    "asm/overlay/study/entry_study_spectranext.asm": "spectranext",
     "asm/overlay/time/entry_time.asm": "spectranext",
 }
 # Composition roots that mirror overlay.h ids/entries as EQUs.
@@ -924,10 +930,17 @@ def check_entry_tables(root: Path) -> list[str]:
         ("SPECTRUM_OVL_DIRECT_READ", "_direct_read_payload_ovl"),
         ("SPECTRUM_OVL_DIRECT_SEND", "_direct_send_text_ovl"),
         ("SPECTRUM_OVL_DIRECT_CLOSE", "_direct_close_wait_ovl"),
+        ("SPECTRUM_OVL_DIRECT_HANDSHAKE", "_direct_handshake_ovl"),
     ]
     tables["asm/overlay/direct/entry_link_spectranext.asm"] = [
         *ENTRY_TABLES["asm/overlay/direct/entry_direct.asm"][:3],
         ("SPECTRUM_OVL_DIRECT_MATCH_SETUP", "_direct_match_setup_ovl"),
+    ]
+    # SpectraNext's STUDY also installs the review controller and CX5's bridge.
+    tables["asm/overlay/study/entry_study_spectranext.asm"] = [
+        ("SPECTRUM_OVL_STUDY_STEP", "_study_step_ovl"),
+        ("SPECTRUM_OVL_STUDY_INSTALL", "_study_install_ovl"),
+        ("SPECTRUM_OVL_STUDY_COMPUTER", "_computer_install_ovl"),
     ]
     # SpectraNext TIME dispatches its C entries directly, without wrappers.
     tables["asm/overlay/time/entry_time.asm"] = [

@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/direct_ovl.c"
 TIMEOUT = 0xFD  # (uint8_t)SPECTRUM_NET_READ_TIMEOUT
@@ -916,7 +916,7 @@ def main() -> None:
         check_classic(records, spill)
         print(f"DIRECT RX ASM vector passed: {label} ({len(script.shape)} logged ops)")
 
-    spxn_dir = os.environ.get("SPXN_DIR") or str(ROOT.parent / "SpectraNext/driver")
+    spxn_dir = os.environ.get("SPXN_DIR") or "C:/dev/SpectraNext/driver"
     if not (Path(spxn_dir) / "spxn.h").is_file():
         print("DIRECT RX ASM vector: SpectraNext skipped (set SPXN_DIR)")
         return

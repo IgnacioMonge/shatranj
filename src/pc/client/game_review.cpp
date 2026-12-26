@@ -126,16 +126,7 @@ const QString &newerVersionPrefix()
 bool stj(const QByteArray &bytes, Game &game, QString &error)
 {
     netchesszx_review_header_t header = {};
-    if (bytes.size() == NETCHESSZX_SAVE_WIRE_B64_SIZE) {
-        uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
-        if (netchesszx_save_wire_b64_decode(wire, sizeof(wire), bytes.constData(), bytes.size()) != 0 ||
-            netchesszx_save_wire_unpack(&header.snapshot, wire, sizeof(wire)) != 0) {
-            error = QStringLiteral("Invalid legacy snapshot.");
-            return false;
-        }
-    } else {
-        if (!stjHeader(bytes, &header, &error)) return false;
-    }
+    if (!stjHeader(bytes, &header, &error)) return false;
     game.hasInfo = header.version >= NETCHESSZX_STJ_VERSION2;
     if (game.hasInfo) netchesszx_stj_info_unpack(header.info, &game.info);
     game.snapshotPly = header.snapshot.ply;
@@ -225,6 +216,16 @@ bool stjHeader(const QByteArray &bytes, netchesszx_review_header_t *header, QStr
 {
     QString message;
     netchesszx_review_header_t parsed = {};
+    if (bytes.size() == NETCHESSZX_SAVE_WIRE_B64_SIZE) {
+        uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
+        if (netchesszx_save_wire_b64_decode(wire, sizeof(wire), bytes.constData(), bytes.size()) != 0 ||
+            netchesszx_save_wire_unpack(&parsed.snapshot, wire, sizeof(wire)) != 0) {
+            if (error) *error = QStringLiteral("Invalid legacy snapshot.");
+            return false;
+        }
+        *header = parsed;
+        return true;
+    }
     const auto *data = reinterpret_cast<const uint8_t *>(bytes.constData());
     // The first 8 bytes declare the version and so the header size.
     int rc = netchesszx_review_header_size(data, static_cast<size_t>(bytes.size()));

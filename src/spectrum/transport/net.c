@@ -110,9 +110,8 @@ uint8_t net_payload_flags;
 #define CLOCK_RETRY_MQTT_SCRATCH 0x02u
 static uint8_t clock_retry_pending;
 #ifdef NETCHESSZX_SPECTRANEXT
-SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR)
-uint8_t net_uart_direct_idle_ticks;
 #ifdef NETCHESSZX_HOST_TEST
+uint8_t net_uart_direct_idle_ticks;
 uint8_t spxn_direct_pending_cursor;
 uint8_t spxn_direct_pending_length;
 uint8_t spxn_direct_pending_scratch[SPECTRUM_MQTT_PACKET_MAX];
@@ -134,14 +133,6 @@ static uint8_t mqtt_drain_uart_budget(uint8_t budget) __z88dk_fastcall;
 void mqtt_abort_stream_mode(void);
 
 #ifdef NETCHESSZX_SPECTRANEXT
-/* Link-only compatibility for the resident shrink object: its AT parser is
-   unreachable in this target, but z80asm still resolves _line_buf.  Alias the
-   symbol to the already-reserved bss_user block; no native path reads/writes
-   it. */
-#ifdef NETCHESSZX_FIXED_LOW_RAM
-__at(NETCHESSZX_LOWRAM_SPXN_BSS_USER_ADDR)
-#endif
-char line_buf[SPECTRUM_NET_LINE_MAX];
 #ifdef NETCHESSZX_FIXED_LOW_RAM
 __at(NETCHESSZX_LOWRAM_LAST_IP_ADDR)
 #endif
@@ -162,10 +153,12 @@ void spxtime_idle(void)
     spectrum_net_runtime_wait_frame_plain();
 }
 
+#ifndef NETCHESSZX_SDCC_IY
 const char *spectrum_net_last_ip(void)
 {
     return last_ip;
 }
+#endif
 
 #endif
 
@@ -196,9 +189,11 @@ void spectrum_net_clock_retry_start(void)
 {
     uint8_t use_mqtt_scratch = netchesszx_transport_is_mqtt();
 
+#ifdef NETCHESSZX_SPECTRANEXT
     if (clock_retry_pending) {
         spectrum_net_clock_retry_cancel();
     }
+#endif
     clock_retry_set_context(use_mqtt_scratch);
 #ifdef NETCHESSZX_SPECTRANEXT
     clock_retry_pending = spectrum_overlay_exec_cached(
@@ -215,12 +210,12 @@ void spectrum_net_clock_retry_start(void)
 
 void spectrum_net_clock_retry_cancel(void)
 {
+#ifdef NETCHESSZX_SPECTRANEXT
     if (!clock_retry_pending) {
         return;
     }
     clock_retry_set_context(
         (uint8_t)((clock_retry_pending & CLOCK_RETRY_MQTT_SCRATCH) != 0u));
-#ifdef NETCHESSZX_SPECTRANEXT
     (void)spectrum_overlay_exec_cached(
         SPECTRUM_OVL_TIME, SPECTRUM_OVL_TIME_CLOCK_RETRY_CANCEL);
 #endif
@@ -268,8 +263,14 @@ static void spectrum_net_transport_drain(void)
 }
 
 /* Overlay ABI: keep this a raw transport pump. Dispatching another overlay
-   here would overwrite the caller's code and return into the wrong bank. */
+   here would overwrite the caller's code and return into the wrong bank.
+   Resident Classic and SpectraNext guard and dispatch it via hot platform.c so
+   net.c can stay in the borrowed cold window during GAME: CPU. */
+#ifdef NETCHESSZX_HOST_TEST
 void spectrum_net_background_drain(void)
+#else
+void spectrum_net_transport_drain_raw(void)
+#endif
 {
     spectrum_net_transport_drain();
 }
@@ -305,6 +306,7 @@ uint8_t spectrum_net_payload_flags(void)
     return net_payload_flags;
 }
 
+#ifndef NETCHESSZX_SDCC_IY
 char *spectrum_net_payload_scratch(void)
 {
     /* Each transport lends storage owned only by the inactive backend:
@@ -319,6 +321,7 @@ char *spectrum_net_payload_scratch(void)
     return (char *)SPECTRUM_MQTT_PACKET_SCRATCH;
 #endif
 }
+#endif
 
 #if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT) || defined(NETCHESSZX_HOST_TEST)
 void spectrum_net_start_uart(void)
@@ -459,8 +462,7 @@ static void direct_rx_resync(void)
 #endif
 
 #ifndef NET_RX_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define NET_RX_ASM 1
 #else
 #define NET_RX_ASM 0
@@ -566,7 +568,7 @@ static SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_LEN_ADDR)
 uint8_t mqtt_stream_len;
 static SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_ACTIVE_ADDR)
 uint8_t mqtt_stream_active;
-static SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_COUNT_ADDR)
+SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_COUNT_ADDR)
 uint8_t mqtt_payload_count;
 static SPXN_NET_AT(NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_HEAD_ADDR)
 uint8_t mqtt_payload_head;
@@ -630,7 +632,8 @@ uint8_t spectrum_net_mqtt_subscribe_seat(void)
                                  SPECTRUM_OVL_MQTT_CONNECT_PROBE_SEAT);
 }
 
-#if defined(NETCHESSZX_SPECTRANEXT) || defined(NETCHESSZX_HOST_TEST)
+/* Firmware: MQTT_CONNECT owns it. */
+#ifdef NETCHESSZX_HOST_TEST
 #include "spectrum/transport/mqtt_stream_mode.inc"
 #endif
 
@@ -639,6 +642,8 @@ void mqtt_abort_stream_mode(void)
     mqtt_stream_active = 0u;
     mqtt_stream_len = 0u;
     mqtt_discard_remaining = 0u;
+    mqtt_payload_count = 0u;
+    mqtt_payload_head = 0u;
 #ifdef NETCHESSZX_SPECTRANEXT
     spxn_close();
 #else
@@ -646,10 +651,100 @@ void mqtt_abort_stream_mode(void)
 #endif
 }
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#ifndef MQTT_DRAIN_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define MQTT_DRAIN_ASM 1
+#else
+#define MQTT_DRAIN_ASM 0
+#endif
+#endif
+
+#if MQTT_DRAIN_ASM
 typedef char mqtt_drain_native_contract[
     MQTT_STREAM_MAX == 223u && sizeof(mqtt_discard_remaining) == 2u ? 1 : -1];
+#ifdef NETCHESSZX_SPECTRANEXT
+typedef char mqtt_drain_spxn_contract[
+    SPXN_POLLIN == 4 && SPXN_POLLHUP == 2 && SPXN_POLLNVAL == 128 ? 1 : -1];
+/* Socket branch of the C body below: L = budget, returns L = 0/1/2. One
+   POLLIN grant reads once into the stream's free bytes, or over the stream
+   while an oversized PUBLISH is being discarded. */
+static uint8_t mqtt_drain_uart_budget(uint8_t budget) __z88dk_fastcall __naked
+{
+    (void)budget;
+#asm
+    ld a,(_mqtt_stream_active)
+    or a
+    jr z,mqtt_drain_idle
+    push hl
+    call _spxn_poll
+    pop bc                          ; C = budget
+    bit 7,h
+    jr nz,mqtt_drain_abort
+    ld a,l
+    and 0x86                        ; POLLNVAL | POLLIN | POLLHUP
+    bit 2,a
+    jr nz,mqtt_drain_readable
+    or a
+    jr nz,mqtt_drain_abort
+mqtt_drain_idle:
+    ld l,a
+    ret
+mqtt_drain_readable:
+    ld de,_mqtt_stream
+    ld hl,(_mqtt_discard_remaining)
+    ld a,h
+    or l
+    jr nz,mqtt_drain_room
+    ld a,(_mqtt_stream_len)
+    cp 223                          ; MQTT_STREAM_MAX
+    jr nc,mqtt_drain_full
+    ld l,a
+    add hl,de
+    ex de,hl                        ; DE = first free byte
+    cpl
+    sub 32                          ; A = 223 - length, carry clear
+    ld l,a
+    ld h,0
+mqtt_drain_room:                    ; HL = bytes wanted, carry clear
+    ld b,0
+    sbc hl,bc
+    jr nc,mqtt_drain_recv
+    add hl,bc
+    ld c,l
+mqtt_drain_recv:
+    push bc
+    push de
+    call _spxn_recv
+    dec hl
+    ld a,h
+    or a                            ; 1..255 bytes read, else an error
+    jr nz,mqtt_drain_abort
+    ld b,a
+    ld c,l
+    inc c
+    ld hl,(_mqtt_discard_remaining)
+    ld a,h
+    or l
+    jr z,mqtt_drain_append
+    sbc hl,bc
+    ld (_mqtt_discard_remaining),hl
+    jr mqtt_drain_any
+mqtt_drain_append:
+    ld hl,_mqtt_stream_len
+    ld a,(hl)
+    add a,c
+    ld (hl),a
+mqtt_drain_any:
+    ld l,1
+    ret
+mqtt_drain_abort:
+    call _mqtt_abort_stream_mode
+mqtt_drain_full:
+    ld l,2
+    ret
+#endasm
+}
+#else
 /* UART branch of the C body below: L = budget, returns L = 0/1/2. Ready is
    polled before the full check, and a byte that does not fit is not read. */
 static uint8_t mqtt_drain_uart_budget(uint8_t budget) __z88dk_fastcall __naked
@@ -707,6 +802,7 @@ mqtt_drain_full:
     ret
 #endasm
 }
+#endif
 #else
 static uint8_t mqtt_drain_uart_budget(uint8_t budget) __z88dk_fastcall
 {
@@ -785,8 +881,7 @@ static uint8_t mqtt_drain_uart_budget(uint8_t budget) __z88dk_fastcall
 #endif
 
 #ifndef MQTT_READ_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define MQTT_READ_ASM 1
 #else
 #define MQTT_READ_ASM 0
@@ -826,8 +921,7 @@ static void mqtt_consume_stream_packet(uint8_t total) __z88dk_fastcall
 }
 
 #ifndef MQTT_TAKE_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define MQTT_TAKE_ASM 1
 #else
 #define MQTT_TAKE_ASM 0
@@ -1214,17 +1308,12 @@ static void mqtt_reset_session_state(void)
 uint8_t spectrum_net_preflight_run(uint8_t quiet) NETCHESSZX_FASTCALL
 {
     spectrum_overlay_context[SPECTRUM_OVL_CTX_PREFLIGHT_QUIET] = quiet;
-#ifdef NETCHESSZX_SPECTRANEXT
-#ifdef NETCHESSZX_HOST_TEST
+#if defined(NETCHESSZX_SPECTRANEXT) && defined(NETCHESSZX_HOST_TEST)
     extern uint8_t netchesszx_host_nextreg_peripheral_1;
 
     net_uart_direct_idle_ticks =
         NETCHESSZX_SESSION_DIRECT_3S_POLLS_FROM_NEXTREG(
             netchesszx_host_nextreg_peripheral_1);
-#else
-    net_uart_direct_idle_ticks =
-        (uint8_t)NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(50u);
-#endif
 #endif
     if (!spectrum_overlay_exec_cached(SPECTRUM_OVL_NET_CONNECT,
                                       SPECTRUM_OVL_NET_PREFLIGHT)) {
@@ -1476,16 +1565,26 @@ static uint8_t net_rx_is_mqtt(void)
     return netchesszx_transport_is_mqtt();
 }
 
+#ifdef NETCHESSZX_SPECTRANEXT
+#define NET_RX_ASM_QUEUE 0
+#define NET_RX_ASM_READ 0x0005
+#else
+#define NET_RX_ASM_QUEUE 1
+#define NET_RX_ASM_READ 0x0305
+#endif
 typedef char net_rx_native_contract[
-    SPECTRUM_OVL_DIRECT == 5u && SPECTRUM_OVL_DIRECT_READ == 3u &&
+    ((SPECTRUM_OVL_DIRECT_READ << 8) | SPECTRUM_OVL_DIRECT) == NET_RX_ASM_READ &&
     SPECTRUM_NET_READ_TIMEOUT == -3 &&
     NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE >= 3u &&
-    sizeof(net_payload_flags) == 1u && sizeof(direct_rx_count) == 1u &&
-    sizeof(direct_intruder_link) == 1u &&
-    sizeof(direct_ipd_remaining) == 2u ? 1 : -1];
+#if NET_RX_ASM_QUEUE
+    sizeof(direct_rx_count) == 1u && sizeof(direct_intruder_link) == 1u &&
+    sizeof(direct_ipd_remaining) == 2u &&
+#endif
+    sizeof(net_payload_flags) == 1u ? 1 : -1];
 /* The C body below with direct_read_payload folded in. Stack: payload,
    payload_cap. MQTT jumps on with the same arguments; DIRECT takes a queued
-   line, else the overlay read. MQTT_READ_ASM_NEXT is the Next switch. */
+   line (SpectraNext queues in the overlay only), else the overlay read.
+   MQTT_READ_ASM_NEXT is the Next switch. */
 int16_t spectrum_net_read_payload(char *payload, uint8_t payload_cap) __naked
 {
     (void)payload;
@@ -1519,6 +1618,7 @@ IF MQTT_READ_ASM_NEXT
     or a
     call nz,_direct_rx_resync
 ENDIF
+IF NET_RX_ASM_QUEUE
     ld a,(_direct_rx_count)
     or a
     jr z,net_rx_overlay
@@ -1533,8 +1633,8 @@ net_rx_pop:
     call _netchesszx_asm_direct_pop
     jr net_rx_done
 net_rx_overlay:
-    ld hl,0x0305                    ; DIRECT overlay, READ entry
-    push hl
+ENDIF
+    ld hl,NET_RX_ASM_READ           ; DIRECT overlay, READ entry
     call _spectrum_overlay_exec_cached
 IF MQTT_READ_ASM_NEXT
     push hl

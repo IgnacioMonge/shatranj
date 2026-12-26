@@ -46,6 +46,10 @@ public:
 
     bool takeNextBatch(DesktopActionBatch *batch);
     bool hasPendingEvents() const { return !events_.isEmpty(); }
+    bool isDeliveryPending(uint8_t deliveryId) const
+    {
+        return deliveryId != 0u && state_.pending_request_id == deliveryId;
+    }
     QByteArray mqttTopicSuffixForRoute(uint8_t route) const;
     static bool mqttRouteForTopic(const QByteArray &topic, uint8_t *route);
 

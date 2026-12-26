@@ -34,5 +34,7 @@ void spectrum_gui_hide_menu(void);
 void taboption_set_menu(const void *menu) NETCHESSZX_FASTCALL;
 void help_open(void);
 extern const uint8_t taboption_menu[];
+/* GAME: CPU: FILE (SAVE/LOAD), GAME (RESET/LEAVE), no takeback. */
+extern const uint8_t taboption_computer_menu[];
 
 #endif

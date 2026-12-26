@@ -75,7 +75,7 @@ jobs:
           "ZCCCFG=$($toolsDir.Replace('\', '/'))/z88dk/lib/config/" >> $env:GITHUB_ENV
           "PYTHON=$('${{ steps.python.outputs.python-path }}'.Replace('\', '/'))" >> $env:GITHUB_ENV
       - name: Install Python dependencies
-        run: "& $env:PYTHON -m pip install Pillow==12.3.0"
+        run: "& $env:PYTHON -m pip install Pillow==12.3.0 chess==1.11.2 z80==1.2.0"
       - name: Check SpectraNext gate and paging regressions
         run: |
           & $env:PYTHON tests/tools/test_spectranext_build.py
@@ -102,8 +102,29 @@ jobs:
       - *windows-toolchains
       - name: Install Python dependencies
         run: "& $env:PYTHON -m pip install Pillow==12.3.0 chess==1.11.2 z80==1.2.0"
-      - name: Run full contract suite
-        run: make full-check
+      - name: Run host, module, oracle, and firmware suites
+        run: make preflight module-guards test rules-oracle firmware-check
+
+  c2asm-parity:
+    name: C-vs-ASM parity
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11.9'
+      - *windows-toolchains
+      - name: Install Python dependencies
+        run: "& $env:PYTHON -m pip install Pillow==12.3.0 chess==1.11.2 z80==1.2.0"
+      - name: Run C-vs-ASM parity suite
+        run: make preflight c2asm-test
 
   desktop-unix:
     name: Qt (${{ matrix.os }})

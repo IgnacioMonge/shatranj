@@ -21,9 +21,15 @@
 #include <QToolButton>
 #include <QVector>
 
+#include "common/savegame/journal.h"
+#include "common/savegame/review.h"
+extern "C" {
+#include "common/savegame/savegame_wire.h"
+}
 #include "common/session/session.h"
 #include "pc/client/board_widget.h"
 #include "pc/client/desktop_transport_codec.h"
+#include "pc/client/game_review.h"
 #include "pc/client/main_window.h"
 #include "pc/client/piece_renderer.h"
 #include "pc/client/save_game_store.h"
@@ -1614,6 +1620,24 @@ bool runOversizedMqttSocketPubackCase()
     const bool ackedHuge = acks.contains(hugeAck);
     const bool stillConnected = window.testSocket()->state() == QAbstractSocket::ConnectedState;
 
+    // M3: single TCP write with oversized QoS1 (ID 1) followed by normal QoS1
+    // (ID 2) MUST produce PUBACK 1 before PUBACK 2 on the wire.
+    const QByteArray bigId1 = makeQos1Publish(600, 1u);
+    const QByteArray smallId2 = DesktopTransportCodec::encodeMqttPublish(
+        2u, QByteArrayLiteral("netchesszx/v1/room/meta"), QByteArrayLiteral("PING"), false);
+    const QByteArray ack1("\x40\x02\x00\x01", 4);
+    const QByteArray ack2("\x40\x02\x00\x02", 4);
+    QByteArray orderedAcks;
+    peer->write(bigId1 + smallId2);
+    peer->flush();
+    (void)pumpUntil([&] {
+        orderedAcks.append(peer->readAll());
+        return orderedAcks.contains(ack1) && orderedAcks.contains(ack2);
+    });
+    const int idx1 = orderedAcks.indexOf(ack1);
+    const int idx2 = orderedAcks.indexOf(ack2);
+    const bool orderedPuback = idx1 >= 0 && idx2 >= 0 && idx1 < idx2;
+
     // PUBACK write failure must fail the MQTT connection.
     window.testSetMqttWriteFailure(true);
     window.testHandleMqttPacket(DesktopTransportCodec::encodeMqttPublish(
@@ -1621,9 +1645,483 @@ bool runOversizedMqttSocketPubackCase()
     const bool pubackFailClosed = window.testSocket()->state() == QAbstractSocket::UnconnectedState;
     window.testSetMqttWriteFailure(false);
 
-    if (!ackedMed || !ackedHuge || !stillConnected || !pubackFailClosed) {
-        std::fprintf(stderr, "FAIL: oversized MQTT PUBACK med=%d huge=%d conn=%d fail=%d\n",
-                     ackedMed, ackedHuge, stillConnected, pubackFailClosed);
+    if (!ackedMed || !ackedHuge || !stillConnected || !orderedPuback || !pubackFailClosed) {
+        std::fprintf(stderr,
+                     "FAIL: oversized MQTT PUBACK med=%d huge=%d conn=%d order=%d(%d,%d) fail=%d\n",
+                     ackedMed, ackedHuge, stillConnected, orderedPuback, idx1, idx2,
+                     pubackFailClosed);
+        return false;
+    }
+    return true;
+}
+
+QByteArray makeInitialRestoreB64(uint8_t hostColor)
+{
+    netchesszx_save_state_t st = {};
+    static const char *const startRows[8] = {
+        "rnbqkbnr", "pppppppp", "........", "........",
+        "........", "........", "PPPPPPPP", "RNBQKBNR"
+    };
+    for (int r = 0; r < 8; ++r) {
+        std::memcpy(st.cells + r * 8, startRows[r], 8);
+    }
+    st.side = NETCHESSZX_SAVE_SIDE_WHITE;
+    st.castle = 0x0fu;
+    st.ep = NETCHESSZX_SAVE_EP_NONE;
+    st.host_color = hostColor;
+    st.flags = NETCHESSZX_SAVE_FLAG_ACTIVE;
+    st.ply = 0u;
+    uint8_t wire[NETCHESSZX_SAVE_WIRE_SIZE];
+    char b64[NETCHESSZX_SAVE_WIRE_B64_SIZE + 1];
+    if (netchesszx_save_wire_pack(wire, sizeof(wire), &st) != 0 ||
+        netchesszx_save_wire_b64_encode(b64, sizeof(b64), wire, sizeof(wire)) != 0) {
+        return {};
+    }
+    return QByteArray(b64, NETCHESSZX_SAVE_WIRE_B64_SIZE);
+}
+
+// A6: accepting a first LOAD that leaves the same ply must NOT auto-accept a
+// second RQ arriving within 3 s after RA (both MQTT and DIRECT). Duplicate RQ
+// before RA still replays RY without opening a second prompt.
+bool runRestoreSecondRequestPromptsCase()
+{
+    const QByteArray b64 = makeInitialRestoreB64(NETCHESSZX_SAVE_HOST_WHITE);
+    if (b64.size() != NETCHESSZX_SAVE_WIRE_B64_SIZE) return false;
+    const QByteArray rs0 = QByteArrayLiteral("RS00 ") + b64.left(30);
+    const QByteArray rs1 = QByteArrayLiteral("RS01 ") + b64.mid(30, 30);
+
+    // 1) MQTT
+    {
+        MainWindow window;
+        QTcpServer server;
+        std::unique_ptr<QTcpSocket> peer;
+        if (!connectMqttTestPeer(window, server, peer)) return false;
+        (void)takeMqttPackets(peer.get());
+        window.testFeedMqtt("meta", "H W 77", false);
+        acknowledgeSubscribes(window, window.testMqttPendingSubacks());
+        (void)takeMqttPackets(peer.get());
+
+        window.testFeedMqtt("w2b", "RQ", false);
+        auto *box1 = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box1) {
+            std::fputs("FAIL: A6 MQTT first RQ did not prompt\n", stderr);
+            return false;
+        }
+        box1->button(QMessageBox::Yes)->click();
+        QCoreApplication::processEvents();
+        QVector<QByteArray> pkts = takeMqttPackets(peer.get());
+        if (mqttPublishPayloadCount(pkts, QByteArrayLiteral("RY")) != 1) {
+            std::fputs("FAIL: A6 MQTT first RQ did not send RY\n", stderr);
+            return false;
+        }
+        // Duplicate RQ before RA replays RY without opening a second prompt.
+        window.testFeedMqtt("w2b", "RQ", false);
+        QCoreApplication::processEvents();
+        pkts = takeMqttPackets(peer.get());
+        if (qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr ||
+            mqttPublishPayloadCount(pkts, QByteArrayLiteral("RY")) != 1) {
+            std::fputs("FAIL: A6 MQTT dup RQ before RA did not replay RY cleanly\n", stderr);
+            return false;
+        }
+        // Complete first load -> RA.
+        window.testFeedMqtt("w2b", rs0, false);
+        window.testFeedMqtt("w2b", rs1, false);
+        QCoreApplication::processEvents();
+        pkts = takeMqttPackets(peer.get());
+        if (mqttPublishPayloadCount(pkts, QByteArrayLiteral("RA")) != 1) {
+            std::fputs("FAIL: A6 MQTT first load did not send RA\n", stderr);
+            return false;
+        }
+        // Second RQ immediately after RA (same ply) MUST prompt and NOT send RY.
+        window.testFeedMqtt("w2b", "RQ", false);
+        QCoreApplication::processEvents();
+        auto *box2 = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        pkts = takeMqttPackets(peer.get());
+        const bool ok = box2 != nullptr &&
+                        mqttPublishPayloadCount(pkts, QByteArrayLiteral("RY")) == 0;
+        if (box2) box2->button(QMessageBox::No)->click();
+        QCoreApplication::processEvents();
+        window.testSocket()->abort();
+        if (!ok) {
+            std::fputs("FAIL: A6 MQTT second RQ after RA auto-accepted without prompt\n", stderr);
+            return false;
+        }
+    }
+
+    // 2) DIRECT
+    {
+        QTcpServer server;
+        if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+        MainWindow window;
+        window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"), server.serverPort());
+        if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+        std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+        if (!peer || takeDirectBytes(peer.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n")) {
+            return false;
+        }
+        if (peer->write("HELLO DIRECT HOST WHITE=HOST\n") <= 0 ||
+            !peer->waitForBytesWritten(2000) ||
+            !pumpUntil([&] { return window.testSessionReady(); })) {
+            return false;
+        }
+        (void)takeDirectBytes(peer.get());
+
+        peer->write("RQ\n");
+        peer->flush();
+        if (!pumpUntil([&] {
+                return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr;
+            })) {
+            std::fputs("FAIL: A6 DIRECT first RQ did not prompt\n", stderr);
+            return false;
+        }
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget())
+            ->button(QMessageBox::Yes)->click();
+        if (!waitForPeerBytes(peer.get(), QByteArrayLiteral("RY\n"))) return false;
+        peer->write(rs0 + "\n" + rs1 + "\n");
+        peer->flush();
+        if (!waitForPeerBytes(peer.get(), QByteArrayLiteral("RA\n"))) return false;
+
+        peer->write("RQ\n");
+        peer->flush();
+        const bool prompted2 = pumpUntil([&] {
+            return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr;
+        });
+        const QByteArray stray = peer->readAll();
+        if (auto *b = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            b->button(QMessageBox::No)->click();
+            QCoreApplication::processEvents();
+        }
+        window.testSocket()->abort();
+        peer->abort();
+        if (!prompted2 || stray.contains("RY")) {
+            std::fputs("FAIL: A6 DIRECT second RQ after RA auto-accepted without prompt\n", stderr);
+            return false;
+        }
+    }
+    return true;
+}
+
+// F1: accepting TAKEBACK 1, then receiving a new MOVE 1 d2d4 and a fresh
+// TAKEBACK 1 within 3 s MUST prompt again (both MQTT and DIRECT, with and
+// without an intervening duplicate TAKEBACK 1). A genuine duplicate before
+// the new move is still re-ACKed by the session core without prompting.
+bool runTakebackSecondRequestPromptsCase()
+{
+    // 1) MQTT: with and without a genuine duplicate before the new MOVE 1.
+    for (int withDup = 0; withDup < 2; ++withDup) {
+        MainWindow window;
+        QTcpServer server;
+        std::unique_ptr<QTcpSocket> peer;
+        if (!connectMqttTestPeer(window, server, peer)) return false;
+        (void)takeMqttPackets(peer.get());
+        window.testFeedMqtt("meta", "H W 77", false);
+        acknowledgeSubscribes(window, window.testMqttPendingSubacks());
+        (void)takeMqttPackets(peer.get());
+
+        QByteArray rxBuf;
+        auto waitMqttPayload = [&](const QByteArray &want) {
+            QElapsedTimer wait;
+            wait.start();
+            while (wait.elapsed() < 2500) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                rxBuf.append(peer->readAll());
+                DesktopTransportCodec codec;
+                bool malformed = false;
+                const QVector<QByteArray> pkts = codec.feedMqtt(rxBuf, &malformed);
+                if (!malformed && mqttPublishPayloadCount(pkts, want) > 0) {
+                    rxBuf.clear();
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        window.testFeedMqtt("meta", "GAME START", false);
+        if (!waitMqttPayload(QByteArrayLiteral("ACK GAME START"))) {
+            std::fputs("FAIL: F1 MQTT GAME START not ACKed\n", stderr);
+            return false;
+        }
+        window.testFeedMqtt("w2b", "MOVE 1 e2e4 e4", false);
+        if (!waitMqttPayload(QByteArrayLiteral("ACK 1 e4"))) {
+            std::fputs("FAIL: F1 MQTT MOVE 1 e2e4 not ACKed\n", stderr);
+            return false;
+        }
+        window.testFeedMqtt("w2b", "TAKEBACK 1", false);
+        auto *box1 = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box1) {
+            std::fputs("FAIL: F1 MQTT first TAKEBACK 1 did not prompt\n", stderr);
+            return false;
+        }
+        box1->button(QMessageBox::Yes)->click();
+        QElapsedTimer sinceFirstAnswer;
+        sinceFirstAnswer.start();
+        if (!waitMqttPayload(QByteArrayLiteral("ACK 1"))) {
+            std::fputs("FAIL: F1 MQTT first TAKEBACK 1 did not send ACK 1\n", stderr);
+            return false;
+        }
+        if (withDup) {
+            // R4: illegal MOVE 1 rejected (NACK 1 ILLEGAL) must NOT clobber
+            // the duplicate TAKEBACK 1 -> ACK 1 replay while position is ply 0.
+            window.testFeedMqtt("w2b", "MOVE 1 e2e5 e5", false);
+            if (!waitMqttPayload(QByteArrayLiteral("NACK 1 ILLEGAL"))) {
+                std::fputs("FAIL: R4 MQTT illegal MOVE 1 did not send NACK 1 ILLEGAL\n", stderr);
+                return false;
+            }
+            window.testFeedMqtt("w2b", "TAKEBACK 1", false);
+            if (!waitMqttPayload(QByteArrayLiteral("ACK 1")) ||
+                qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr) {
+                std::fputs("FAIL: R4/F1 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1\n", stderr);
+                return false;
+            }
+        }
+        window.testFeedMqtt("w2b", "MOVE 1 d2d4 d4", false);
+        if (!waitMqttPayload(QByteArrayLiteral("ACK 1 d4"))) {
+            std::fputs("FAIL: F1 MQTT MOVE 1 d2d4 not ACKed\n", stderr);
+            return false;
+        }
+        if (sinceFirstAnswer.elapsed() >= 3000) {
+            std::fputs("FAIL: F1 MQTT second TAKEBACK 1 exceeded 3000 ms replay window\n", stderr);
+            return false;
+        }
+        window.testFeedMqtt("w2b", "TAKEBACK 1", false);
+        QCoreApplication::processEvents();
+        auto *box2 = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        const QVector<QByteArray> stray = takeMqttPackets(peer.get());
+        if (!box2 || mqttPublishPayloadCount(stray, QByteArrayLiteral("ACK 1")) != 0) {
+            if (box2) box2->button(QMessageBox::No)->click();
+            window.testSocket()->abort();
+            std::fprintf(stderr, "FAIL: F1 MQTT second TAKEBACK 1 (withDup=%d) auto-accepted\n", withDup);
+            return false;
+        }
+        box2->button(QMessageBox::No)->click();
+        if (!waitMqttPayload(QByteArrayLiteral("NACK 1"))) {
+            window.testSocket()->abort();
+            std::fputs("FAIL: F1 MQTT declined second TAKEBACK 1 did not send NACK 1\n", stderr);
+            return false;
+        }
+        // d2d4 must still stand on ply 1 (current_ply == 1), so MOVE 1 c2c4 hits
+        // the stale-ply path (exact bare "ACK 1", never "ACK 1 c4").
+        window.testFeedMqtt("w2b", "MOVE 1 c2c4 c4", false);
+        const bool gotStaleAck = waitMqttPayload(QByteArrayLiteral("ACK 1"));
+        const QVector<QByteArray> after = takeMqttPackets(peer.get());
+        window.testSocket()->abort();
+        if (!gotStaleAck || mqttPublishPayloadCount(after, QByteArrayLiteral("ACK 1 c4")) != 0) {
+            std::fputs("FAIL: F1 MQTT c2c4 reply unexpected after declined TAKEBACK 1\n", stderr);
+            return false;
+        }
+    }
+
+    // 2) DIRECT: with and without illegal MOVE + genuine duplicate before the new MOVE 1.
+    for (int withDup = 0; withDup < 2; ++withDup) {
+        QTcpServer server;
+        if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+        MainWindow window;
+        window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"), server.serverPort());
+        if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+        std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+        if (!peer || takeDirectBytes(peer.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n") ||
+            peer->write("HELLO DIRECT HOST WHITE=HOST\n") <= 0 ||
+            !peer->waitForBytesWritten(2000) ||
+            !pumpUntil([&] { return window.testSessionReady(); })) {
+            return false;
+        }
+        (void)takeDirectBytes(peer.get());
+
+        auto hasExactLine = [](const QByteArray &buf, const QByteArray &line) {
+            const QList<QByteArray> lines = buf.split('\n');
+            for (const QByteArray &item : lines) {
+                if (item == line) return true;
+            }
+            return false;
+        };
+        auto waitDirectLine = [&](const QByteArray &line) {
+            QElapsedTimer wait;
+            wait.start();
+            QByteArray bytes;
+            while (wait.elapsed() < 2500) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                bytes.append(peer->readAll());
+                if (hasExactLine(bytes, line)) return true;
+            }
+            return false;
+        };
+
+        peer->write("GAME START WHITE=HOST\n");
+        peer->flush();
+        if (!waitDirectLine(QByteArrayLiteral("ACK GAME START"))) {
+            std::fputs("FAIL: F1 DIRECT GAME START not ACKed\n", stderr);
+            return false;
+        }
+        peer->write("MOVE 1 e2e4\n");
+        peer->flush();
+        if (!waitDirectLine(QByteArrayLiteral("ACK 1 e4"))) {
+            std::fputs("FAIL: F1 DIRECT MOVE 1 e2e4 not ACKed\n", stderr);
+            return false;
+        }
+        peer->write("TAKEBACK 1\n");
+        peer->flush();
+        if (!pumpUntil([&] {
+                return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr;
+            })) {
+            std::fputs("FAIL: F1 DIRECT first TAKEBACK 1 did not prompt\n", stderr);
+            return false;
+        }
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget())
+            ->button(QMessageBox::Yes)->click();
+        QElapsedTimer sinceFirstDirect;
+        sinceFirstDirect.start();
+        if (!waitDirectLine(QByteArrayLiteral("ACK 1"))) {
+            std::fputs("FAIL: F1 DIRECT first TAKEBACK 1 not ACKed\n", stderr);
+            return false;
+        }
+        if (withDup) {
+            // R4: rejected illegal MOVE 1 must not clobber duplicate TAKEBACK 1 -> ACK 1.
+            peer->write("MOVE 1 e2e5\n");
+            peer->flush();
+            if (!waitDirectLine(QByteArrayLiteral("NACK 1 ILLEGAL"))) {
+                std::fputs("FAIL: R4 DIRECT illegal MOVE 1 did not NACK 1 ILLEGAL\n", stderr);
+                return false;
+            }
+            peer->write("TAKEBACK 1\n");
+            peer->flush();
+            if (!waitDirectLine(QByteArrayLiteral("ACK 1")) ||
+                qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr) {
+                std::fputs("FAIL: R4/F1 DIRECT duplicate TAKEBACK 1 after illegal MOVE failed\n", stderr);
+                return false;
+            }
+        }
+        peer->write("MOVE 1 d2d4\n");
+        peer->flush();
+        if (!waitDirectLine(QByteArrayLiteral("ACK 1 d4"))) {
+            std::fputs("FAIL: F1 DIRECT MOVE 1 d2d4 not ACKed\n", stderr);
+            return false;
+        }
+        if (sinceFirstDirect.elapsed() >= 3000) {
+            std::fputs("FAIL: F1 DIRECT second TAKEBACK 1 exceeded 3000 ms replay window\n", stderr);
+            return false;
+        }
+        peer->write("TAKEBACK 1\n");
+        peer->flush();
+        const bool prompted2 = pumpUntil([&] {
+            return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr;
+        });
+        const QByteArray stray = peer->readAll();
+        if (!prompted2 || hasExactLine(stray, QByteArrayLiteral("ACK 1"))) {
+            if (auto *b = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                b->button(QMessageBox::No)->click();
+                QCoreApplication::processEvents();
+            }
+            window.testSocket()->abort();
+            peer->abort();
+            std::fprintf(stderr, "FAIL: F1 DIRECT second TAKEBACK 1 (withDup=%d) auto-accepted\n", withDup);
+            return false;
+        }
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget())
+            ->button(QMessageBox::No)->click();
+        if (!waitDirectLine(QByteArrayLiteral("NACK 1"))) {
+            std::fputs("FAIL: F1 DIRECT declined second TAKEBACK 1 not NACKed\n", stderr);
+            window.testSocket()->abort();
+            peer->abort();
+            return false;
+        }
+        // d2d4 must still stand on ply 1 (current_ply == 1): MOVE 1 c2c4 hits
+        // the stale-ply path (exact line "ACK 1") and must NOT apply c4 ("ACK 1 c4").
+        peer->write("MOVE 1 c2c4\n");
+        peer->flush();
+        QByteArray afterBytes;
+        QElapsedTimer afterWait;
+        afterWait.start();
+        while (afterWait.elapsed() < 1500 &&
+               !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1")) &&
+               !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c4")) &&
+               !hasExactLine(afterBytes, QByteArrayLiteral("NACK 1"))) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            afterBytes.append(peer->readAll());
+        }
+        window.testSocket()->abort();
+        peer->abort();
+        if (hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c4")) ||
+            !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1"))) {
+            std::fprintf(stderr, "FAIL: F1 DIRECT c2c4 reply unexpected after declined TAKEBACK 1: %s\n",
+                         afterBytes.constData());
+            return false;
+        }
+    }
+    return true;
+}
+
+// M5: starting a game with opponent A on DIRECT, disconnecting, reaching READY
+// with opponent B on MQTT, and saving before START must not leak A's INFO.
+bool runReconnectSaveClearsGameInfoCase()
+{
+    QTemporaryDir savesDir;
+    if (!savesDir.isValid()) return false;
+    MainWindow window;
+    window.testSetSavesDirectory(savesDir.path());
+    window.testSetPlayerName(QStringLiteral("LOCAL"));
+
+    // 1) DIRECT game with opponent A ("ALICE").
+    {
+        QTcpServer server;
+        if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+        window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"), server.serverPort());
+        if (!pumpUntil([&] { return server.hasPendingConnections(); })) return false;
+        std::unique_ptr<QTcpSocket> peerA(server.nextPendingConnection());
+        if (!peerA || takeDirectBytes(peerA.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n") ||
+            peerA->write("HELLO DIRECT HOST WHITE=HOST\n") <= 0 ||
+            !peerA->waitForBytesWritten(2000) ||
+            !pumpUntil([&] { return window.testSessionReady(); })) {
+            return false;
+        }
+        (void)takeDirectBytes(peerA.get());
+        if (peerA->write("MNAME ALICE\nGAME START WHITE=HOST\n") <= 0 ||
+            !peerA->waitForBytesWritten(2000) ||
+            !waitForPeerBytes(peerA.get(), QByteArrayLiteral("ACK GAME START\n"))) {
+            return false;
+        }
+        peerA->abort();
+        window.testSocket()->abort();
+        (void)pumpUntil([&] { return !window.testSessionReady(); });
+    }
+
+    // 2) Reconnect on MQTT with opponent B ("BOB") in READY (before START).
+    QTcpServer mqttServer;
+    std::unique_ptr<QTcpSocket> peerB;
+    if (!connectMqttTestPeer(window, mqttServer, peerB)) return false;
+    (void)takeMqttPackets(peerB.get());
+    window.testFeedMqtt("meta", "H W 88", false);
+    acknowledgeSubscribes(window, window.testMqttPendingSubacks());
+    (void)takeMqttPackets(peerB.get());
+    window.testFeedMqtt("w2b", "MNAME BOB", false);
+    QCoreApplication::processEvents();
+
+    const QString savePath = savesDir.filePath(QStringLiteral("01RECONN.STJ"));
+    if (!window.testWriteSaveFilePath(savePath)) {
+        std::fputs("FAIL: M5 could not save in READY with peer B\n", stderr);
+        return false;
+    }
+    QFile saved(savePath);
+    if (!saved.open(QIODevice::ReadOnly)) return false;
+    netchesszx_review_header_t hdr = {};
+    QString err;
+    const bool parsed = GameReview::stjHeader(saved.readAll(), &hdr, &err);
+    netchesszx_stj_info_t info = {};
+    if (parsed) {
+        netchesszx_stj_info_unpack(hdr.info, &info);
+    }
+    window.testSocket()->abort();
+    window.testSetSavesDirectory(QString());
+
+    const bool ok = parsed &&
+                    info.link == NETCHESSZX_STJ_LINK_MQTT &&
+                    std::strcmp(info.white, "BOB") == 0 &&
+                    std::strcmp(info.black, "LOCAL") == 0 &&
+                    info.date == 0u;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: M5 leaked previous gameInfo parsed=%d link=%u W=%s B=%s date=%u err=%s\n",
+                     parsed ? 1 : 0, unsigned(info.link), info.white, info.black,
+                     unsigned(info.date), err.toUtf8().constData());
         return false;
     }
     return true;
@@ -1910,6 +2408,94 @@ bool runPreferencesMorphAndSavedGamesDeselectCase()
     }
     return ok;
 }
+
+bool runDirectRemoteMoveFlashTimeoutCase()
+{
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) {
+        std::fputs("FAIL: listen for S-8 remote move timeout\n", stderr);
+        return false;
+    }
+
+    MainWindow window;
+    window.testStartDirectGuestConnection(QStringLiteral("127.0.0.1"),
+                                          server.serverPort());
+    if (!pumpUntil([&] { return server.hasPendingConnections(); })) {
+        return false;
+    }
+    std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
+    if (!peer ||
+        takeDirectBytes(peer.get()) != QByteArrayLiteral("HELLO DIRECT GUEST\n") ||
+        peer->write("HELLO DIRECT HOST WHITE=HOST\n") <= 0 ||
+        !peer->waitForBytesWritten(2000) ||
+        !pumpUntil([&] { return window.testSessionReady(); })) {
+        return false;
+    }
+    (void)takeDirectBytes(peer.get());
+
+    if (peer->write("GAME START WHITE=HOST\n") <= 0 ||
+        !peer->waitForBytesWritten(2000) ||
+        !waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK GAME START\n"))) {
+        return false;
+    }
+
+    QObject *root = window.testSocket()->parent();
+    auto *board = root->findChild<BoardWidget *>(QStringLiteral("boardFrame"));
+    if (!board) {
+        return false;
+    }
+
+    if (peer->write("MOVE 1 e2e4\n") <= 0 || !peer->waitForBytesWritten(2000)) {
+        return false;
+    }
+    // Freeze only the piece-flash timer (not revealTimer_) until the 2.5 s core TIMEOUT fires.
+    QTimer *activeFlashTimer = board->findChild<QTimer *>(QStringLiteral("pieceFlashTimer"));
+    QElapsedTimer wait;
+    wait.start();
+    while (activeFlashTimer != nullptr && !activeFlashTimer->isActive() &&
+           wait.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+    }
+    if (activeFlashTimer == nullptr || !activeFlashTimer->isActive()) {
+        std::fputs("FAIL: S-8 could not catch origin flash timer\n", stderr);
+        return false;
+    }
+    activeFlashTimer->stop();
+
+    QByteArray timeoutBytes;
+    wait.restart();
+    while (!timeoutBytes.contains("NACK 1 TIMEOUT\n") && wait.elapsed() < 4000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        timeoutBytes.append(peer->readAll());
+    }
+    const bool timedOut = timeoutBytes.contains("NACK 1 TIMEOUT\n");
+
+    // Resume the stale flash so its completion callback fires after timeout.
+    for (int step = 0; step < 6; ++step) {
+        activeFlashTimer->start(0);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    QCoreApplication::processEvents();
+    const QByteArray staleExtra = peer->readAll();
+
+    // Resending MOVE 1 e2e4 succeeds only if the stale flash did not apply it
+    // or strand directUiBusy_.
+    if (peer->write("MOVE 1 e2e4\n") <= 0 || !peer->waitForBytesWritten(2000)) {
+        return false;
+    }
+    const bool retryAccepted =
+        waitForPeerBytes(peer.get(), QByteArrayLiteral("ACK 1 e4\n"));
+    const bool ok = timedOut && !staleExtra.contains("ACK") && retryAccepted;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL: S-8 timedOut=%d staleExtra=%s retryAccepted=%d\n",
+                     timedOut, staleExtra.constData(), retryAccepted);
+    }
+    window.testSocket()->abort();
+    peer->abort();
+    QCoreApplication::processEvents();
+    return ok;
+}
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1959,6 +2545,7 @@ int main(int argc, char *argv[])
         !runMqttRestoreReplacementUiCase() ||
         !runDirectRetryReconnectCase(window) ||
         !runDirectRemoteMoveFlashCancellationCase() ||
+        !runDirectRemoteMoveFlashTimeoutCase() ||
         !runDirectHostPreHelloCancelCase() ||
         !runDirectHostRapidReplacementCase() ||
         !runMqttGuestHostReplacementCase() ||
@@ -1974,6 +2561,9 @@ int main(int argc, char *argv[])
         !runCancelDirectThenMqttConnectsCase() ||
         !runHostConnackSubscribesOwnPresenceCase() ||
         !runOversizedMqttSocketPubackCase() ||
+        !runRestoreSecondRequestPromptsCase() ||
+        !runTakebackSecondRequestPromptsCase() ||
+        !runReconnectSaveClearsGameInfoCase() ||
         !runGameOverPromptAndControlBlockCase() ||
         !runPreferencesMorphAndSavedGamesDeselectCase()) {
         return 1;

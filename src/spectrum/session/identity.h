@@ -33,6 +33,9 @@ void netchesszx_session_configure(uint8_t role,
                                   uint8_t transport,
                                   uint8_t host_color);
 const char *netchesszx_session_start_text(void);
+uint16_t netchesszx_session_enter_cpu(void);
+void netchesszx_session_leave_cpu(uint16_t saved) NETCHESSZX_FASTCALL;
+uint8_t netchesszx_session_set_cpu_color(uint8_t local_color) NETCHESSZX_FASTCALL;
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 const char *netchesszx_session_direct_role_line(const char *prefix,
                                                 uint8_t host_is_white);
@@ -56,6 +59,13 @@ const char *netchesszx_session_direct_role_line(const char *prefix,
     (netchesszx_local_is_white() ? "WHITE" : "BLACK")
 /* These operations own identity writes; callers still decide transitions until
    phase 4. They expand in place to preserve the resident/overlay cost. */
+/* GAME: CPU: this side offers the next game, whatever Setup last saved. */
+#define netchesszx_session_set_role(role) (netchesszx_session_role = (role))
+/* GAME: CPU: the player's COLOR comes back from SAVE. */
+#define netchesszx_session_set_local_color(color) \
+    (netchesszx_local_color = (color))
+#define netchesszx_session_set_host_color(color) \
+    (netchesszx_host_color = (color))
 #define netchesszx_session_forget_color() (netchesszx_host_color_ready = 0u)
 #define netchesszx_session_set_id(id) (netchesszx_mqtt_session_id = (id))
 #define netchesszx_session_probe_identity(color, id) do { \

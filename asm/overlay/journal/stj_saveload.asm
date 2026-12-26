@@ -1,7 +1,7 @@
-; SAVELOAD entries 0/1 with STJ_SAVELOAD=1: alias the shared STJ1 codec.
-; entry_saveload.asm keeps its DEFC to _saveload_load_nczs_ovl and
-; _saveload_save_nczs_ovl; this file provides those symbols instead of the
-; wire-snapshot C bodies.
+; ERASE over the codec's path builder: JOURNAL links it on Classic and
+; SAVELOAD with STJ_SAVELOAD=1. There entry_saveload.asm keeps its DEFC to
+; _saveload_load_nczs_ovl and _saveload_save_nczs_ovl, and this file provides
+; those symbols instead of the wire-snapshot C bodies.
 
 SECTION code_user
 INCLUDE "asm/app/overlay_layout.inc"

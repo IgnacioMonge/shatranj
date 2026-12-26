@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, symbol_address,
 )
 
@@ -106,6 +106,8 @@ def kind_oracle(pending, local, ply, restore, confirmation):
         return 3
     if restore & 128:
         return 4
+    if restore & 0x10:
+        return 9
     if confirmation == 8:
         return 7
     if confirmation == 9:
@@ -145,13 +147,13 @@ def check_deadline(temp, body):
         ("classic60", 0, 0, 3600, 75, 0, 0, 3600, 75),
         ("next50", 1, 0, 3000, 63, 75, 0, 3000, 63),
         ("next60", 1, 0, 3000, 63, 90, 1, 3600, 75),
-        ("spectra50direct", 0, 1, 3000, 63, 150, 0, 3000, 125),
-        ("spectra60direct", 0, 1, 3000, 63, 180, 0, 3600, 150),
-        ("spectra50mqtt", 0, 1, 3000, 63, 150, 1, 3000, 63),
-        ("spectra60mqtt", 0, 1, 3000, 63, 180, 1, 3600, 75),
+        # SpectraNext always runs at 50 Hz: it never reads the idle period.
+        ("spectradirect", 0, 1, 3000, 63, 180, 0, 3000, 125),
+        ("spectramqtt", 0, 1, 3000, 63, 180, 1, 3000, 63),
     ):
         defines = (f"defc SESSION_ASM_NEXT={next_}\n"
                    f"defc SESSION_ASM_SPECTRANEXT={spectra}\n"
+                   "defc SESSION_ASM_DIRECT_REPLY=125\n"
                    f"defc SESSION_ASM_DEFAULT_FRAMES={default_frames}\n"
                    f"defc SESSION_ASM_DEFAULT_REPLY={default_reply}\n")
         vector = Vector(temp, platform, defines + stub + "_session_deadline_step:\n" + body,
@@ -476,16 +478,16 @@ notice_kind: defb 0
     vector = Vector(temp, "expiry", stubs + "_session_expire_decision:\n" + body,
                     "_session_expire_decision")
     count = 0
-    for kind, status, tx in itertools.product(range(1, 9), (1, 2), (0, 1)):
+    for kind, status, tx in itertools.product(range(1, 10), (1, 2), (0, 1)):
         state = bytearray(range(23))
         state[4:6] = word(0x1234)
         expected = state.copy()
-        ok = bool(tx) if kind <= 4 or kind == 8 else status != 2
+        ok = bool(tx) if kind <= 4 or kind >= 8 else status != 2
         if kind < 4:
             expected[14] = kind | 128
         if kind == 6 and ok:
             expected[8] = 3
-        if kind in (4, 8) and ok:
+        if kind in (4, 8, 9) and ok:
             expected[10] = 0
         case = (kind, status, tx)
         got = vector.run(case, arg_seed=word(kind), _netchesszx_session_state=state,
@@ -496,10 +498,10 @@ notice_kind: defb 0
         assert vector.read("takeback_calls")[0] == (kind == 7), case
         assert vector.read("control_calls")[0] == (kind in (5, 6)), case
         assert vector.read("reply_calls")[0] == 0, case
-        assert vector.read("gui_calls")[0] == (kind == 8 and ok), case
+        assert vector.read("gui_calls")[0] == (kind >= 8 and ok), case
         assert vector.read("retry_calls")[0] == (kind < 4), case
         assert vector.read("required_calls")[0] == (kind < 4), case
-        assert vector.read("send_calls")[0] == (kind in (4, 8)), case
+        assert vector.read("send_calls")[0] == (kind in (4, 8, 9)), case
         assert vector.read("info_calls")[0] == (kind == 4 and ok), case
         assert vector.read("notice_calls")[0] == (kind < 4 and ok), case
         if kind < 4:
@@ -515,7 +517,7 @@ notice_kind: defb 0
             assert vector.read("takeback_ply", 2) == word(0x1234), case
         if kind in (5, 6):
             assert vector.read("reset_argument")[0] == (kind == 5), case
-        if kind == 8:
+        if kind >= 8:
             assert vector.read("send_pointer", 2) == word(vector.address("_msg_restore_rn")), case
             if ok:
                 assert vector.read("gui_argument", 2) == word(0x0123), case

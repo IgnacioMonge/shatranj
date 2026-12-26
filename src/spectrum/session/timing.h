@@ -32,26 +32,17 @@
 #define NETCHESSZX_SESSION_MQTT_REPLY_POLLS_AT(hz) \
     NETCHESSZX_SESSION_POLLS_CEIL(5u, 2u, (hz), \
                                   NETCHESSZX_SESSION_MQTT_EMPTY_POLL_FRAMES)
-#define NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(hz) \
-    NETCHESSZX_SESSION_POLLS_CEIL(300u, 1u, (hz), \
-                                  NETCHESSZX_SESSION_DIRECT_EMPTY_POLL_FRAMES)
 #define NETCHESSZX_SESSION_MQTT_4_8S_POLLS_AT(hz) \
     NETCHESSZX_SESSION_POLLS_CEIL(24u, 5u, (hz), \
                                   NETCHESSZX_SESSION_MQTT_EMPTY_POLL_FRAMES)
-#define NETCHESSZX_SESSION_MQTT_GRACE_POLLS_AT(hz) \
-    NETCHESSZX_SESSION_POLLS_CEIL(300u, 1u, (hz), \
-                                  NETCHESSZX_SESSION_MQTT_EMPTY_POLL_FRAMES)
 
-/* Next's UART initializer and the Spectranext preflight store the 3-second
-   DIRECT poll count so all protocol deadlines follow the live 50/60 Hz mode. */
-#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT)
-#if defined(NETCHESSZX_SPECTRANEXT) && defined(NETCHESSZX_FIXED_LOW_RAM)
-#include "spectrum/lowram_map.h"
-extern __at(NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR)
-uint8_t net_uart_direct_idle_ticks;
-#else
+/* Next's UART initializer stores the 3-second DIRECT poll count so all
+   protocol deadlines follow the live 50/60 Hz mode. SpectraNext firmware runs
+   on 50 Hz machines only and uses the constant; its host tests keep the
+   variable to cover both rates. */
+#if defined(NETCHESSZX_NEXT) || \
+    (defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_SDCC_IY))
 extern uint8_t net_uart_direct_idle_ticks;
-#endif
 #define NETCHESSZX_SESSION_DIRECT_3S_POLLS net_uart_direct_idle_ticks
 #else
 #define NETCHESSZX_SESSION_DIRECT_3S_POLLS \
@@ -78,17 +69,9 @@ extern uint8_t net_uart_direct_idle_ticks;
     (NETCHESSZX_SESSION_IS_60HZ \
          ? NETCHESSZX_SESSION_MQTT_REPLY_POLLS_AT(60u) \
          : NETCHESSZX_SESSION_MQTT_REPLY_POLLS_AT(50u))
-#define NETCHESSZX_SESSION_DIRECT_GRACE_POLLS \
-    (NETCHESSZX_SESSION_IS_60HZ \
-         ? NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(60u) \
-         : NETCHESSZX_SESSION_DIRECT_GRACE_POLLS_AT(50u))
 #define NETCHESSZX_SESSION_MQTT_4_8S_POLLS \
     (NETCHESSZX_SESSION_IS_60HZ \
          ? NETCHESSZX_SESSION_MQTT_4_8S_POLLS_AT(60u) \
          : NETCHESSZX_SESSION_MQTT_4_8S_POLLS_AT(50u))
-#define NETCHESSZX_SESSION_MQTT_GRACE_POLLS \
-    (NETCHESSZX_SESSION_IS_60HZ \
-         ? NETCHESSZX_SESSION_MQTT_GRACE_POLLS_AT(60u) \
-         : NETCHESSZX_SESSION_MQTT_GRACE_POLLS_AT(50u))
 
 #endif

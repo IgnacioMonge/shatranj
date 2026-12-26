@@ -134,14 +134,6 @@ void AppBanner::ensureImages()
         QStringLiteral("assets/pc-client/about/banner-wordmark.png")));
     boardImage_ = QImage(PieceRenderer::assetPath(
         QStringLiteral("assets/pc-client/about/banner-board.png")));
-    if (boardImage_.isNull()) {
-        mosaicImage_ = QImage(PieceRenderer::assetPath(
-            QStringLiteral("assets/pc-client/about/banner-mosaic.png")));
-        if (mosaicImage_.isNull()) {
-            mosaicImage_ = QImage(620, 70, QImage::Format_RGB32);
-            mosaicImage_.fill(QColor(22, 22, 30));
-        }
-    }
 }
 
 void AppBanner::ensureBoardStrip()
@@ -183,8 +175,6 @@ void AppBanner::paintEvent(QPaintEvent *)
     if (stripW > 0) {
         painter.drawImage(QRect(width() - stripW, 0, stripW, height()),
                           boardStrip_, boardStrip_.rect());
-    } else {
-        painter.drawImage(rect(), mosaicImage_);
     }
 
     const QRectF logo = wordmarkDest(wordmarkImage_, width(), height());

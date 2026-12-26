@@ -1,32 +1,23 @@
+; A = piece, B/C = char row/column of the square.
 draw_piece_sprite_16x16:
-    push af
-    ld a, b
-    ld (piece_row), a
-    ld a, c
-    ld (piece_col), a
-    pop af
+    push bc
     call piece_sprite_for_char
+    pop bc
     ld a, h
     or l
     ret z
     ex de, hl                  ; DE = sprite data pointer (32 bytes, sequential)
-
-    ; --- top char row: pixel scanlines 0..7 ---
-    ld a, (piece_row)
-    call compute_screen_base   ; HL = scan 0 of char row; clobbers A/HL, keeps DE
-    ld a, (piece_col)
+    ld a, b
+    inc b
+    push bc
+    call dps_char_row          ; top char row: pixel scanlines 0..7
+    pop bc
+    ld a, b                    ; bottom char row: pixel scanlines 8..15
+dps_char_row:
+    call compute_screen_base   ; HL = scan 0 of char row; clobbers A/HL, keeps BC/DE
+    ld a, c
     add a, l
-    ld l, a                    ; HL = top-left pixel address
-    ld b, 8
-    call dps_blit_8
-
-    ; --- bottom char row: pixel scanlines 8..15 ---
-    ld a, (piece_row)
-    inc a
-    call compute_screen_base
-    ld a, (piece_col)
-    add a, l
-    ld l, a
+    ld l, a                    ; HL = left pixel address
     ld b, 8
     ; falls through into dps_blit_8
 

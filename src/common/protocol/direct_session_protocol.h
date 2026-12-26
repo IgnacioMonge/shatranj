@@ -31,6 +31,10 @@ extern const char netchess_direct_start_prefix[];
 uint8_t netchess_direct_is_hello(const char *payload) NETCHESSZX_FASTCALL;
 /* Exact "HELLO DIRECT GUEST". */
 uint8_t netchess_direct_parse_guest_hello(const char *payload) NETCHESSZX_FASTCALL;
+/* The role after "WHITE=" -> 1, sets white_owner. A null owner (missing
+   prefix) is rejected. */
+uint8_t netchess_direct_parse_role_owner(const char *owner,
+                                         uint8_t *white_owner);
 /* "HELLO DIRECT HOST WHITE=HOST|GUEST" -> 1, sets white_owner. */
 uint8_t netchess_direct_parse_host_hello(const char *payload,
                                          uint8_t *white_owner);

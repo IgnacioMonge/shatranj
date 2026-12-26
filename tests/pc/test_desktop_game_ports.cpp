@@ -1,19 +1,10 @@
+#include "check.h"
 #include "pc/client/desktop_session_controller.h"
 
 #include <QCoreApplication>
 #include <QPair>
 
 #include <cstdio>
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 // A counter game uses the existing wire envelope, but no chess rules or codec.
 static void testGamePorts(DesktopSessionController::Mode mode)

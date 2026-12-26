@@ -24,18 +24,27 @@ are reported; the ASM must be smaller on every target.
 
 from __future__ import annotations
 
-import os
 import random
 import re
-import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_functions, link_and_run
+from c2asm_calls import (
+    CASE_FILL,
+    CASE_SENTINELS,
+    CASE_TOUCHED,
+    COVER,
+    COVER_SIZE,
+    DUMP_COVER,
+    assemble_object,
+    instrument,
+    object_symbols,
+    run_scripts,
+    script_batches,
+    seen,
+)
+from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_functions
 from test_c2asm_review_step_ovl import HARNESS as STEP_HARNESS
-from test_c2asm_session_control_res import instrument
-from test_spectrum_asm_vectors import required_tool
 
 SOURCE = "src/spectrum/study/study.c"
 ENTRY = "_spectrum_study_run"
@@ -51,12 +60,10 @@ TARGETS = (
 WS = 0x5CB6  # NETCHESSZX_LOWRAM_MOVE_LOG_ADDR
 CTX = 0x5FE0  # NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR
 WS_SIZE = CTX + 8 - WS  # the arena, the gap and the overlay context
-COVER = 0xF000
-COVER_SIZE = 1024
 RECORD = 1 + 2 + 1 + 2 + 8 + 1 + 1
 SCRIPT_BUDGET = 5000
 BATCH_MAX = 120
-OP_CASE, OP_DUMP = 3, 4
+OP_CASE = 3
 
 # Workspace offsets (study.h; the source's contract pins them).
 REQUEST, OWNER, UI_PHASE, RESULT, KEY, IO_OP = 198, 199, 201, 202, 203, 204
@@ -72,7 +79,7 @@ HELPERS = STEP_HARNESS[
     )
 ]
 
-HARNESS = r"""
+HARNESS = f"""
 op_table:
     DEFW op_poke, op_fill, op_case, op_dump
 
@@ -80,23 +87,7 @@ op_table:
 ; results; DEFB m and m queue bytes (the group count, then per group its
 ; result, its write count and DEFW offset, DEFB value per write).
 op_case:
-    call fetch
-    ld e, a
-    ld hl, WS
-    ld bc, WS_SIZE
-case_fill:
-    ld (hl), e
-    ld a, e
-    add a, a
-    add a, a
-    add a, e
-    add a, 0x35
-    ld e, a
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, case_fill
+{CASE_FILL}
     ld hl, name_buf
 case_name:
     push hl
@@ -125,25 +116,10 @@ case_name:
     ld (call_count), a
     ld (deepest), a
     ld (toggle), a
-    ld hl, 0xfe00
-    ld de, 0xfe01
-    ld bc, 0xff
-    ld (hl), 0xa5
-    ldir
+{CASE_SENTINELS}
     ld hl, name_buf
     call ENTRY
-    ld a, l
-    ld (step_l), a
-    ld hl, 0xfe00
-case_depth:
-    ld a, (hl)
-    cp 0xa5
-    jr nz, case_log
-    inc l
-    jr nz, case_depth
-case_log:
-    xor a
-    sub l
+{CASE_TOUCHED}
     ld (touched), a
     ld a, (step_l)
     call log_a
@@ -179,17 +155,7 @@ fetch_block_loop:
     ld (hl), a
     djnz fetch_block_loop
     ret
-
-op_dump:
-    ld hl, COVER
-    ld c, COVER_SIZE / 256
-dump_loop:
-    ld b, 0
-    call log_block
-    dec c
-    jr nz, dump_loop
-    jp next_op
-
+{DUMP_COVER}
 ; stub_enter, then stop a runaway loop.
 enter:
     call stub_enter
@@ -332,14 +298,17 @@ _spectrum_board_cells:
     ld h, 0x7e
     jp keep_hl
 
-; exec_cached(E overlay, D entry), callee-pops: fold it and the context,
+; exec_cached(L overlay, H entry), fastcall: fold it and the context,
 ; apply the next queued group of workspace writes and return its result.
 ; With none left, request EXIT and return 1.
 _spectrum_overlay_exec_cached:
+    ld (exec_pair), hl
     ld a, 0x30
     call enter
-    ld b, 2
-    call hash_args
+    ld a, (exec_pair)
+    call hash_a
+    ld a, (exec_pair + 1)
+    call hash_a
     ld hl, CTX
     ld b, 8
 exec_ctx:
@@ -382,10 +351,8 @@ exec_end:
     ld (queue_ptr), hl
     pop af
 exec_done:
-    pop hl
-    pop de
-    push hl
     jp ret_l
+exec_pair: DEFW 0
 """
 
 GLOBALS = """
@@ -464,30 +431,6 @@ class Case:
         )
 
 
-def batches(cases: list[Case]) -> list[list[Case]]:
-    out, current, size = [], [], 0
-    for case in cases:
-        length = len(case.script())
-        if current and (size + length > SCRIPT_BUDGET or len(current) >= BATCH_MAX):
-            out.append(current)
-            current, size = [], 0
-        current.append(case)
-        size += length
-    if current:
-        out.append(current)
-    return out
-
-
-def script_text(batch: list[Case], dump: bool) -> str:
-    data = b"".join(case.script() for case in batch)
-    if dump:
-        data += bytes((OP_DUMP,))
-    lines = ["script:"]
-    for at in range(0, len(data), 32):
-        lines.append("    DEFB " + ", ".join(str(b) for b in data[at : at + 32]))
-    return "\n".join(lines) + "\n    DEFB 0\n"
-
-
 # --- Module ------------------------------------------------------------------
 
 
@@ -506,23 +449,7 @@ def module(body: str) -> str:
 
 
 def size(text: str, tmp: Path) -> int:
-    asm = tmp / "size_probe.asm"
-    asm.write_text(text, encoding="ascii")
-    obj = tmp / "size_probe.o"
-    run = subprocess.run(
-        [required_tool("z80asm"), f"-o={obj}", str(asm)],
-        cwd=tmp,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    nm = subprocess.run(
-        [required_tool("z88dk-z80nm"), "-a", str(obj)],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+    nm = object_symbols(assemble_object(tmp, "size_probe", text))
     return sum(int(m) for m in re.findall(r"Section \w+: (\d+) bytes", nm))
 
 
@@ -536,29 +463,10 @@ def cover(body: str, first: int) -> tuple[str, list[int], int]:
 
 
 def run_batches(tmp: Path, tag: str, text: str, cases: list[Case], dump: bool):
-    groups = batches(cases)
-    base = harness()
-
-    def run(index: int) -> bytes:
-        own = tmp / f"{tag}.{index}"
-        own.mkdir()
-        log = link_and_run(
-            own, tag, text, base + script_text(groups[index], dump), (), (ENTRY,)
-        )
-        assert LOG_ADDR + len(log) <= COVER, "log reaches the cover table"
-        return log
-
-    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        logs = list(pool.map(run, range(len(groups))))
-    records, hit = [], bytearray(COVER_SIZE)
-    for group, log in zip(groups, logs):
-        body = log[: RECORD * len(group)]
-        assert len(log) == RECORD * len(group) + (COVER_SIZE if dump else 0), tag
-        records += [body[i : i + RECORD] for i in range(0, len(body), RECORD)]
-        if dump:
-            for i, value in enumerate(log[len(body) :]):
-                hit[i] |= value
-    return records, hit
+    groups = script_batches([c.script() for c in cases], SCRIPT_BUDGET, BATCH_MAX)
+    return run_scripts(
+        tmp, tag, text, harness(), ((), (ENTRY,)), groups, RECORD, dump
+    )
 
 
 def compare(label: str, cases: list[Case], asm: list[bytes], ref: list[bytes]) -> None:
@@ -568,10 +476,6 @@ def compare(label: str, cases: list[Case], asm: list[bytes], ref: list[bytes]) -
             f"notation {case.notation}, flags {case.flags:#x}, results "
             f"{case.results}, effects {case.groups}\n asm {a.hex()}\n   c {c.hex()}"
         )
-
-
-def seen(hit: bytearray, index: int) -> bool:
-    return hit[2 * index] != 0 or hit[2 * index + 1] != 0
 
 
 # --- Cases -------------------------------------------------------------------
@@ -712,7 +616,7 @@ MUTANTS: tuple[tuple[str, str, str], ...] = (
     ("cancel phase", "\tld\ta,10\n", "\tld\ta,11\n"),
     ("effect chain", "\tsub\t2\n\tjr\tz,sr_next_set", "\tsub\t3\n\tjr\tz,sr_next_set"),
     ("decode meta", "+ 127", "+ 128"),
-    ("snapshot entry", "\tld\tde,0x0101", "\tld\tde,0x0201"),
+    ("snapshot entry", "\tld\thl,0x0101", "\tld\thl,0x0201"),
     ("SAN clear", "\tld\tb,8\n", "\tld\tb,7\n"),
     ("help page", "\tld\tl,7\n", "\tld\tl,6\n"),
     ("chat bits", "\tand\t0x0b", "\tand\t0x03"),
@@ -739,7 +643,7 @@ def check_target(label: str, defines: tuple[str, ...], mutants) -> dict:
         tmp = Path(name)
         bodies = {
             kind: compile_functions(SOURCE, (ENTRY[1:],), defines + flags, tmp)
-            for kind, flags in (("asm", ()), ("c", ("-DSTUDY_RUN_ASM=0",)))
+            for kind, flags in (("asm", ("-DSTUDY_RUN_RESIDENT=1",)), ("c", ("-DSTUDY_RUN_ASM=0",)))
         }
         assert "sr_dispatch" in bodies["asm"] and "sr_dispatch" not in bodies["c"]
         sizes = {kind: size(module(bodies[kind]), tmp) for kind in bodies}

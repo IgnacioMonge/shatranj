@@ -22,6 +22,11 @@ extern const volatile uint8_t spectrum_editor_active;
 #define SPECTRUM_EDITOR_NOTE 3u
 #define SPECTRUM_EDITOR_NOTE_PROMPT "COMMENT: "
 #define SPECTRUM_EDITOR_NOTE_PROMPT_LEN 9u
+#ifndef NETCHESSZX_SDCC_IY /* SDCC keeps a copy of a literal under sizeof */
+typedef char spectrum_editor_note_prompt_check[
+    sizeof(SPECTRUM_EDITOR_NOTE_PROMPT) ==
+        SPECTRUM_EDITOR_NOTE_PROMPT_LEN + 1u ? 1 : -1];
+#endif
 #define SPECTRUM_EDITOR_NOTE_TEXT_MAX 32u
 #define SPECTRUM_EDITOR_NOTE_COUNTER_CELL 57u
 /* Paints the whole "nn/32" counter; returns at once outside NOTE. */

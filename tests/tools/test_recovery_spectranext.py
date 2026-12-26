@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SpectraNext game recovery: product ASM against the XFS adapter model.
 
-Runs the SpectraNext builds of the journal append (SAVELOAD entry 3), the
+Runs the SpectraNext builds of the journal append (SAVELOAD entry 4), the
 RECOVERY checkpoint writer, move-list replay and CONFIG commit, and the CONTROL
 resume entry together in the Z80 emulator. The model (tests/tools/xfs_model.py) keeps one handle, reports
 errors only through spxn_rom_error() and clears uncommitted files on a power
@@ -124,6 +124,7 @@ EXTERN _recovery_write_ovl_entry, _recovery_resume_ovl
 EXTERN _recovery_replay_ovl_entry, _recovery_config_commit_ovl_entry
 EXTERN _saveload_journal_append_ovl
 PUBLIC _spectrum_journal_pend, _spectrum_journal_fd, _spectrum_journal_warning
+PUBLIC _setup_restart_requested
 PUBLIC _spectrum_journal_count, _spectrum_journal_crc
 PUBLIC _netchesszx_local_color, _netchesszx_session_role
 PUBLIC _spectrum_net_background_drain, _recovery_capture_ovl, _esx_fsync
@@ -190,6 +191,7 @@ render_arg: DEFW 0
 _move_line_count: DEFB 0
 _last_ply_seen: DEFW 0
 _spectrum_journal_pend: DEFB 0
+_setup_restart_requested: DEFB 0
 _spectrum_journal_fd: DEFB 0
 _spectrum_journal_warning: DEFB 0
 _spectrum_journal_count: DEFW 0
@@ -337,7 +339,7 @@ def check_writer_faults(tmp: Path) -> None:
         ("scan_open", {"fail_open_call": 1}, 2),
         ("scan_read", {"fail_read_call": 1}, 2),
         ("readback_open", {"fail_open_call": 3}, 3),
-        ("readback_read", {"fail_read_call": 2}, 3),
+        ("readback_read", {"fail_read_call": 3}, 3),
     ):
         s = run(tmp, "write_" + label, [("ckpt", new, F_PLAYED)],
                 files={"slot0": r10}, **failure)
@@ -405,13 +407,77 @@ def check_resume_rules(tmp: Path) -> None:
         ("create_new", base, {"fail_open_call": 3}),
         ("tmp_open", base, {"fail_open_call": 4}),
         ("new_update", base, {"fail_open_call": 5}),
-        ("tmp_read", base, {"fail_read_call": 3}),
+        ("tmp_read", base, {"fail_read_call": 5}),
         ("new_write", base, {"fail_write_call": 1, "fail_write_bytes": 2}),
     ):
         s = run(tmp, "stage_" + label, [("stage",)], files=files, **failure)
         assert (s["steps"][0], s["load"], s["pend"]) == ((1, 0), new, 0x40), (label, s)
         assert content(s, "new") is None and content(s, "tmp") == content(
             {"files": {"tmp": files["tmp"]}}, "tmp"), (label, s)
+
+    # R3: SpectraNext checkpoint scan and readback must accumulate short reads
+    # (72 + 1 B) and reject 74-byte files even if the first READ returns 73 B.
+    s = run(tmp, "r3_resume_short72", [("probe",), ("stage",)], files=base, read_limit=72)
+    assert (s["steps"][0], s["steps"][1], s["load"], s["pend"]) == (
+        (1, 0), (1, 0), new, 0x01
+    ), s
+    assert content(s, "new") == b3, s
+    s = run(tmp, "r3_solo_short72", [("probe",)],
+            files={"slot1": linked, "tmp": (b3, True)}, read_limit=72)
+    assert s["steps"][0] == (1, 0), s
+    bad74 = (record(12, snap(9)) + b"\xAA", True)
+    s = run(tmp, "r3_reject_74_cap73", [("probe",), ("stage",)],
+            files={"slot0": base["slot0"], "slot1": bad74, "tmp": (b3, True)},
+            read_limit=73)
+    assert s["steps"][0] == (1, 0) and s["load"] == old, s
+
+    # R3 full game + power-cut repro: 72-byte short reads during the final
+    # checkpoint scan must NOT reset generation to 1 or lose Nc6 on Resume.
+    g0, g1, g2, g3, g4 = snap(10), snap(20), snap(30), snap(40), snap(50)
+    gsteps = [
+        ("ckpt", g0, 0),
+        ("move", "e2e4"), ("ckpt", g1, F_PLAYED),
+        ("move", "e7e5"), ("ckpt", g2, F_PLAYED),
+        ("move", "g1f3"), ("ckpt", g3, F_PLAYED),
+        ("move", "b8c6"), ("ckpt", g4, F_PLAYED),
+    ]
+    sg = run(tmp, "r3_game_short72", gsteps, pend=0x80, read_limit=72)
+    assert all(hl == 1 for hl, _ in sg["steps"]), sg["steps"]
+    survived = power_cut(sg["files"])
+    sr = run(tmp, "r3_game_resume", [("probe",), ("stage",)], files=survived)
+    assert (sr["steps"][0], sr["steps"][1], sr["load"], sr["pend"]) == (
+        (1, 0), (1, 0), g4, 0x01
+    ), sr
+    assert content(sr, "new") == journal_body(["e2e4", "e7e5", "g1f3", "b8c6"]), sr
+
+    # R5 on SpectraNext: pass-2 trim must verify full prefix CRC against the
+    # checkpoint so a silent read change on pass 2 is rejected (pend=0x40).
+    cycle = ["a2a3", "a7a6", "b2b3", "b7b6"]
+    note_xy = b"\x02\x81\x58\xd9"
+    p61 = journal_body(["e2e4"]) + note_xy + journal_body((cycle * 16)[:60])  # 126 B
+    tmp_r5 = p61 + b"\x02\x81"                                                # 128 B
+    rec_r5 = (record(11, new, len(tmp_r5) // 2, crc16(tmp_r5), OFFER | F_PARTIAL), True)
+    s = run(tmp, "r5_spxn_trim_clean", [("stage",)],
+            files={"slot1": rec_r5, "tmp": (tmp_r5, True)})
+    assert (s["pend"], content(s, "new")) == (0x41, p61), s
+    # Reads: 1-2 = slot1 (73 + 0 EOF), 3 = TMP pass 1 (128 B), 4 = TMP pass 2 (128 B).
+    s = run(tmp, "r5_spxn_corrupt_pass2", [("stage",)],
+            files={"slot1": rec_r5, "tmp": (tmp_r5, True)},
+            corrupt_read_call=4, corrupt_read_off=2)
+    assert (s["pend"], content(s, "new")) == (0x40, None), s
+    # Cross-chunk trim (130 B = 128 + 2, torn 6-byte note -> 124 B):
+    p60 = journal_body(["e2e4"]) + note_xy + journal_body((cycle * 16)[:59])  # 124 B
+    tmp_r5_mc = p60 + b"\x06\x81\x61\xe2\x63\xe4"                             # 130 B
+    rec_r5_mc = (record(11, new, len(tmp_r5_mc) // 2, crc16(tmp_r5_mc), OFFER | F_PARTIAL), True)
+    s = run(tmp, "r5_spxn_mc_clean", [("stage",)],
+            files={"slot1": rec_r5_mc, "tmp": (tmp_r5_mc, True)})
+    assert (s["pend"], content(s, "new")) == (0x41, p60), s
+    # Reads: 1-2 slot1, 3-4 pass 1 (128+2), 5-6 pass 2 (128+2).
+    for bad_call, off in ((5, 2), (6, 0)):
+        s = run(tmp, f"r5_spxn_mc_corrupt_{bad_call}", [("stage",)],
+                files={"slot1": rec_r5_mc, "tmp": (tmp_r5_mc, True)},
+                corrupt_read_call=bad_call, corrupt_read_off=off)
+        assert (s["pend"], content(s, "new")) == (0x40, None), (bad_call, s)
 
 
 def check_apply_consume(tmp: Path) -> None:
@@ -475,10 +541,22 @@ def check_replay(tmp: Path) -> None:
         assert s["steps"][1] == (1, 0), (count, s["steps"])
         assert s["move_log"] == journal_expected_rows(moves), count
         assert (s["last_ply"], s["move_rows"]) == (count, min(7, (count + 1) // 2)), count
+        opens = 2 * ((len(body) // REPLAY_CHUNK) + 1)
         reads = 2 * ((len(body) + REPLAY_CHUNK - 1) // REPLAY_CHUNK + 1)
-        assert (s["reads"], s["opens"], s["active"]) == (reads, reads, 0), (count, s)
+        assert (s["reads"], s["opens"], s["active"]) == (reads, opens, 0), (count, s)
         assert s["drains"] == 2 * count + 3, (count, s["drains"])
         assert (s["pend"], s["fd"], s["files"]["new"]) == (0x01, 0, (body, True)), count
+
+    # R7: short odd/even XFS fragments during replay must accumulate up to
+    # REPLAY_CHUNK or true EOF instead of falling back to RESTORED.
+    r7_moves = ["e2e4", "e7e5", "g1f3"]
+    r7_body = journal_body(r7_moves)
+    for limit in (1, 2, 3, 5):
+        s = run(tmp, f"r7_replay_short_{limit}", [("seedlog",), ("replay", 3)],
+                files={"new": (r7_body, True)}, pend=0x01, read_limit=limit)
+        assert s["steps"][1] == (1, 0), (limit, s["steps"])
+        assert s["move_log"] == journal_expected_rows(r7_moves), (limit, s["move_log"])
+        assert (s["last_ply"], s["move_rows"]) == (3, 2), (limit, s)
 
     # UNDO records across the chunk seam remove rows before they are shown.
     moves = (cycle * 30)[:63] + [None, "a7a8r", "b2b1b"]

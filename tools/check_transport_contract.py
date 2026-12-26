@@ -89,15 +89,29 @@ def check_drain_asm(body: str) -> None:
             i for i, l in enumerate(lines) if re.fullmatch(r"ld\s+a,\s*\(_mqtt_stream_len\)", l)
         )
         read = next(
-            i for i, l in enumerate(lines) if i > start and re.fullmatch(r"call\s+_spectrum_uart_read", l)
+            i for i, l in enumerate(lines)
+            if i > start and re.fullmatch(r"call\s+_(?:spectrum_uart_read|spxn_recv)", l)
         )
     except StopIteration:
-        fail("MQTT ASM pump must load _mqtt_stream_len and then read UART")
+        fail("MQTT ASM pump must load _mqtt_stream_len and then read UART or socket")
     between = lines[start:read]
     if not any(re.fullmatch(r"cp\s+223", l) for l in between) or not any(
         re.match(r"j[rp]\s+nc\s*,", l) for l in between
     ):
-        fail("MQTT ASM pump must compare against MQTT_STREAM_MAX before reading UART")
+        fail("MQTT ASM pump must compare against MQTT_STREAM_MAX before reading")
+
+
+def check_scratch(source: str, where: str) -> None:
+    body = c_body(source, "spectrum_net_payload_scratch")
+    if "direct_rx_payload2" in body:
+        fail(f"{where}: payload_scratch() aliases the MQTT queued-publish buffer")
+    mqtt, inactive, direct = body.partition("direct_rx_payload")
+    if "netchesszx_transport_is_mqtt()" not in mqtt:
+        fail(f"{where}: payload_scratch() must select storage by active transport")
+    if not inactive:
+        fail(f"{where}: MQTT payload scratch must use inactive DIRECT storage")
+    if "SPECTRUM_MQTT_PACKET_SCRATCH" not in direct:
+        fail(f"{where}: DIRECT payload scratch must use inactive MQTT storage")
 
 
 def check_tree(root: Path) -> None:
@@ -107,15 +121,10 @@ def check_tree(root: Path) -> None:
 
     if "Transport contract shared by Spectrum and Next" not in link_h:
         fail("missing link.h ownership contract")
-    scratch_body = c_body(net_c, "spectrum_net_payload_scratch")
-    if "netchesszx_transport_is_mqtt()" not in scratch_body:
-        fail("payload_scratch() must select storage by active transport")
-    if "direct_rx_payload" not in scratch_body:
-        fail("MQTT payload scratch must use inactive DIRECT storage")
-    if "SPECTRUM_MQTT_PACKET_SCRATCH" not in scratch_body:
-        fail("DIRECT payload scratch must use inactive MQTT storage")
-    if "direct_rx_payload2" in scratch_body:
-        fail("payload_scratch() aliases the MQTT queued-publish buffer")
+    # net.c serves the host tests; platform.c is the one linked on the Z80.
+    for relative in ("src/spectrum/transport/net.c", "src/spectrum/platform/platform.c"):
+        source = blank_comments((root / relative).read_text(encoding="utf-8"))
+        check_scratch(source, relative)
 
     for is_asm, body in fn_bodies(net_c, "mqtt_drain_uart_budget"):
         if is_asm:

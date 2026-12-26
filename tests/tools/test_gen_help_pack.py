@@ -35,6 +35,19 @@ class HelpPackTests(unittest.TestCase):
             header = gen_help_pack.TOPICS[page - 1][0].ljust(21).encode("ascii")
             self.assertIn(header, rec)
 
+    def test_index_matches_topics_and_covers_cpu_and_review(self):
+        pack = gen_help_pack.build_help_pack()
+        index = pack[:384]
+        for idx, (header, _) in enumerate(gen_help_pack.TOPICS, start=1):
+            prefix, title = header.split(". ", 1)
+            self.assertEqual(prefix, str(idx))
+            self.assertIn(title.encode("ascii"), index)
+        cpu_page = pack[2 * 384 : 3 * 384]
+        for token in (b"PLAY VS CPU", b"CORE", b"LEVEL", b"THINK", b"ON BY DEFAULT", b"ANALYSIS"):
+            self.assertIn(token, cpu_page)
+        # Study's TAB -> HELP opens page 7 directly.
+        self.assertIn(b"REVIEW", pack[7 * 384 : 8 * 384])
+
     def test_rejects_ampersand_and_overflow(self):
         allowed = gen_help_pack._load_allowed_glyphs()
         with self.assertRaises(ValueError):

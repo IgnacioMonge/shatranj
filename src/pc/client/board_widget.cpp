@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "board3d.h"
+#include "chess_helpers.h"
 #include "piece_renderer.h"
 #include "ui_theme.h"
 
@@ -70,11 +71,6 @@ PieceRenderer::SquareCorner displayCorner(int row, int col)
     if (row == 7 && col == 0) return PieceRenderer::CornerBottomLeft;
     if (row == 7 && col == 7) return PieceRenderer::CornerBottomRight;
     return PieceRenderer::CornerNone;
-}
-
-QString squareName(int row, int col)
-{
-    return QString(QChar('a' + col)) + QChar('8' - row);
 }
 
 QLabel *coordLabel(QWidget *parent, const QSize &size)
@@ -236,6 +232,7 @@ BoardWidget::BoardWidget(QWidget *parent)
     revealTimer_->setSingleShot(true);
     connect(revealTimer_, &QTimer::timeout, this, &BoardWidget::advancePieceReveal);
     flashTimer_ = new QTimer(this);
+    flashTimer_->setObjectName(QStringLiteral("pieceFlashTimer"));
     flashTimer_->setSingleShot(true);
     connect(flashTimer_, &QTimer::timeout, this, &BoardWidget::advancePieceFlash);
     feedbackTimer_ = new QTimer(this);
@@ -318,8 +315,7 @@ void BoardWidget::buildGameStatsPanel()
         "; font-weight:700; }"
         "QWidget#gameStatsPanel QLabel#gameStatsResult { background:" SHZ_ACCENT
         "; color:" SHZ_INK "; font-weight:700; padding:4px; }"
-        "QWidget#gameStatsPanel QLabel#gameStatsTitle { font-size:18px; }"
-        "QWidget#gameStatsPanel QPushButton { font-size:12px; padding:4px; min-height:0; }");
+        "QWidget#gameStatsPanel QLabel#gameStatsTitle { font-size:18px; }");
     auto *layout = new QVBoxLayout(statsPanel_);
     layout->setContentsMargins(16, 10, 16, 10);
     layout->setSpacing(5);
@@ -555,8 +551,8 @@ void BoardWidget::selectPromotion(int choice)
 void BoardWidget::submitPromotion(int choice)
 {
     if (!isPromoting()) return;
-    emit promotionSelected(squareName(selection_.selectedRow, selection_.selectedCol) +
-                           squareName(selection_.targetRow, selection_.targetCol) +
+    emit promotionSelected(ChessHelpers::squareName(selection_.selectedRow, selection_.selectedCol) +
+                           ChessHelpers::squareName(selection_.targetRow, selection_.targetCol) +
                            QChar(kPromotionOptions[choice].piece));
 }
 
@@ -720,26 +716,6 @@ void BoardWidget::refreshFrameStyle()
     update();
 }
 
-int BoardWidget::boardRowForDisplay(int row) const
-{
-    return whiteAtBottom_ ? row : 7 - row;
-}
-
-int BoardWidget::boardColForDisplay(int col) const
-{
-    return whiteAtBottom_ ? col : 7 - col;
-}
-
-int BoardWidget::displayRowForBoard(int row) const
-{
-    return whiteAtBottom_ ? row : 7 - row;
-}
-
-int BoardWidget::displayColForBoard(int col) const
-{
-    return whiteAtBottom_ ? col : 7 - col;
-}
-
 void BoardWidget::refreshCoordinates()
 {
     if (!coordinatesDirty_) return;
@@ -762,7 +738,7 @@ void BoardWidget::refreshCoordinates()
 
 bool BoardWidget::isLegalTarget(int row, int col) const
 {
-    return selection_.legalTargets.contains(squareName(row, col));
+    return selection_.legalTargets.contains(ChessHelpers::squareName(row, col));
 }
 
 bool BoardWidget::isFeedbackSquare(int row, int col) const
@@ -889,34 +865,25 @@ void BoardWidget::advancePieceReveal()
         revealTimer_->stop();
         return;
     }
-    int nextMs = revealStepMs_;
+    int nextMs = kPieceRevealStepMs;
     if (revealStep_ == 8) {
-        nextMs += revealPauseMs_;
+        nextMs += kPieceRevealMiddlePauseMs;
     }
     revealTimer_->start(nextMs);
 }
 
-void BoardWidget::animatePiecePairs(int stepMs, int pauseMs, bool hideFirst)
+void BoardWidget::animatePiecesIn()
 {
     invalidatePieceReveal();
     revealIsMorph_ = false;
     revealStep_ = 0;
-    revealStepMs_ = stepMs;
-    revealPauseMs_ = pauseMs;
     piecesVisible_ = true;
-    if (hideFirst) {
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                refreshSquareVisual(row, col, SquareUpdate::HidePiece);
-            }
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 8; ++col) {
+            refreshSquareVisual(row, col, SquareUpdate::HidePiece);
         }
     }
     advancePieceReveal();
-}
-
-void BoardWidget::animatePiecesIn()
-{
-    animatePiecePairs(kPieceRevealStepMs, kPieceRevealMiddlePauseMs, true);
 }
 
 void BoardWidget::animatePiecesMorph()
@@ -1412,6 +1379,18 @@ void BoardWidget::paintBackground3d(const Board3d::View &view)
     }
 }
 
+void BoardWidget::activateSquareAt3d(const QPoint &pos)
+{
+    int row = -1;
+    int col = -1;
+    if (squareAt3d(pos, row, col)) {
+        cursorShown_ = false;
+        cursorRow_ = displayRowForBoard(row);
+        cursorCol_ = displayColForBoard(col);
+        emit squareActivated(row, col);
+    }
+}
+
 // A left click picks a square; with the camera button on, dragging with
 // either button orbits the camera instead.
 void BoardWidget::mousePressEvent(QMouseEvent *event)
@@ -1431,14 +1410,7 @@ void BoardWidget::mousePressEvent(QMouseEvent *event)
         return;
     }
     if (!orbit) {
-        int row = -1;
-        int col = -1;
-        if (squareAt3d(event->position().toPoint(), row, col)) {
-            cursorShown_ = false;
-            cursorRow_ = displayRowForBoard(row);
-            cursorCol_ = displayColForBoard(col);
-            emit squareActivated(row, col);
-        }
+        activateSquareAt3d(event->position().toPoint());
         return;
     }
     pressed_ = true;
@@ -1477,14 +1449,7 @@ void BoardWidget::mouseReleaseEvent(QMouseEvent *event)
         update();  // render again at full quality
         return;
     }
-    int row = -1;
-    int col = -1;
-    if (event->button() == Qt::LeftButton && squareAt3d(pressPos_, row, col)) {
-        cursorShown_ = false;
-        cursorRow_ = displayRowForBoard(row);
-        cursorCol_ = displayColForBoard(col);
-        emit squareActivated(row, col);
-    }
+    if (event->button() == Qt::LeftButton) activateSquareAt3d(pressPos_);
 }
 
 void BoardWidget::wheelEvent(QWheelEvent *event)

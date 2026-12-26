@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from test_recovery_capture import compile_unit
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -166,7 +166,7 @@ HARNESS = r"""
 SECTION code_user
 EXTERN _board_apply_trusted_ovl, _board_undo_restore_ovl, _board_snapshot_restore_ovl
 PUBLIC _side_to_move, _castle_rights, _ep_square
-PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
+PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 
 BOARDS EQU 0x5f60                           ; chess board, rules board follows

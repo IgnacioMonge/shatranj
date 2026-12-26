@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 import struct
@@ -14,12 +16,15 @@ from PIL import Image
 
 from next_3d_art import LEVELS, PALETTE16, Screen
 from next_3d_piece_sets import draw_piece
-from next_bundle_codec import CodecError, _compress_page
+from next_bundle_codec import CodecError, decompress_classic_zx0
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "assets/next/board3d"
 PAGE_BYTES = 8192
-BUDGET_BYTES = 81920
+BUDGET_BYTES = 4 * 16384
+DICT_BYTES = 1632
+DICT_SHA256 = "56cdb187bc232370e1939e982dd21d474390b3cb481ee5e0b91b59e5d50b8b56"
+FRAME_END = 19
 PIECES = "PRNBQK"
 PIECE_SETS = ("cali", "mpchess", "totoy")
 FRAME_KEYS = tuple(
@@ -148,10 +153,15 @@ def decode_frame(data, columns, height):
     return image
 
 
-def generate(output_dir, zx0="z88dk-zx0"):
-    executable = shutil.which(zx0)
+def generate(output_dir, tramazx="tramazx"):
+    executable = shutil.which(tramazx)
     if executable is None:
-        raise CodecError(f"ZX0 compressor not found: {zx0}")
+        raise CodecError(f"TramaZX compressor not found: {tramazx}")
+    executable = Path(executable).resolve()
+    dict_path = SOURCE / "max1632.dict"
+    dictionary = dict_path.read_bytes()
+    if len(dictionary) != DICT_BYTES or hashlib.sha256(dictionary).hexdigest() != DICT_SHA256:
+        raise CodecError(f"invalid TramaZX Max dictionary: {dict_path}")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     board = board_image()
@@ -161,52 +171,50 @@ def generate(output_dir, zx0="z88dk-zx0"):
     prefix_bytes = len(bg_bytes) + len(coords_bytes)
     head_cap = PAGE_BYTES - (prefix_bytes % PAGE_BYTES)
     table, descriptors = bytearray(), []
-    with tempfile.TemporaryDirectory(prefix="next_3d_zx0_") as work:
-        for piece_set in PIECE_SETS:
-            aliases = {} if piece_set == "cali" else SHARED_RANKS
-            packed = {}
-            for rank, white, kind in FRAME_KEYS:
-                if rank in aliases:
-                    continue
-                image, (dx, dy), center = frame_image(rank, kind, white, piece_set)
+    images = {}
+    for piece_set in PIECE_SETS:
+        aliases = {} if piece_set == "cali" else SHARED_RANKS
+        for rank, white, kind in FRAME_KEYS:
+            source_rank = aliases.get(rank, rank)
+            key = piece_set, source_rank, white, kind
+            if key not in images:
+                image, (dx, dy), center = frame_image(source_rank, kind, white, piece_set)
                 raw = encode_frame(image)
                 if len(raw) > 1024:
                     raise ValueError("decoded piece frame exceeds 1KiB staging")
-                data = _compress_page(raw, executable, Path(work), len(packed))
-                if len(data) > PAGE_BYTES:
-                    raise ValueError("piece frame exceeds an 8KiB page")
-                packed[rank, white, kind] = dict(
-                    data=data,
-                    columns=image.width // 2,
-                    height=image.height,
-                    x_offset_pair=dx,
-                    y_offset=dy,
-                    center_pair=center[0],
-                    center_y=center[1],
-                    raw_bytes=len(raw),
-                    packed_bytes=len(data),
+                images[key] = raw, dict(
+                    columns=image.width // 2, height=image.height,
+                    x_offset_pair=dx, y_offset=dy,
+                    center_pair=center[0], center_y=center[1], raw_bytes=len(raw),
                 )
-            for rank, white, kind in FRAME_KEYS:
-                source_rank = aliases.get(rank, rank)
-                frame = packed[source_rank, white, kind]
-                descriptors.append(
-                    dict(piece_set=piece_set, rank=rank, source_rank=source_rank,
-                         kind=kind, white=white, **frame)
-                )
+            descriptors.append(dict(piece_set=piece_set, rank=rank, source_rank=source_rank,
+                                    kind=kind, white=white, **images[key][1]))
+
     unique_frames = []
-    seen = set()
-    for d in descriptors:
-        key = (d["piece_set"], d["source_rank"], d["white"], d["kind"])
-        if key not in seen:
-            seen.add(key)
-            unique_frames.append((key, d["data"]))
-    # First-fit decreasing 8 KiB page packing starting in the unused tail after coordinates.
+    with tempfile.TemporaryDirectory(prefix="next_3d_") as folder:
+        work = Path(folder)
+        (work / "max1632.dict").write_bytes(dictionary)
+        command = [executable, "--compact", str(FRAME_END), "--short", "--dict", "max1632.dict"]
+        for i, (key, (raw, _)) in enumerate(images.items()):
+            name = f"{i}.bin"
+            (work / name).write_bytes(raw)
+            subprocess.run([*command, name], cwd=work, check=True, stdout=subprocess.DEVNULL)
+            data = (work / (name + ".tzc")).read_bytes()
+            restored, end = decompress_classic_zx0(
+                data, prefix=dictionary, short_end=FRAME_END, max_output=len(raw)
+            )
+            if restored != raw or end != len(data) or len(data) > PAGE_BYTES:
+                raise CodecError(f"invalid Compact frame {key}")
+            unique_frames.append((key, data))
+    # Group similar frames so the offset table also compresses well in the boot bundle.
+    def packing_order(frame):
+        piece_set, _, white, kind = frame[0]
+        return white, piece_set, PIECES.index(kind)
+
     pages = [bytearray()]
     caps = [head_cap]
     placements = {}
-    for _, (key, data) in sorted(
-        enumerate(unique_frames), key=lambda item: (-len(item[1][1]), item[0])
-    ):
+    for key, data in sorted(unique_frames, key=packing_order):
         for p, buf in enumerate(pages):
             if len(buf) + len(data) <= caps[p]:
                 placements[key] = (p, len(buf))
@@ -225,12 +233,13 @@ def generate(output_dir, zx0="z88dk-zx0"):
             frames.extend(buf.ljust(caps[p], b"\0"))
         else:
             frames.extend(buf)
+    sizes = {key: len(data) for key, data in unique_frames}
     for d in descriptors:
         key = (d["piece_set"], d["source_rank"], d["white"], d["kind"])
         p, local_off = placements[key]
         offset = page_bases[p] + local_off
         d["offset"] = offset
-        del d["data"]
+        d["packed_bytes"] = sizes[key]
         table.extend(offset.to_bytes(3, "little"))
         table.extend(
             struct.pack(
@@ -242,6 +251,7 @@ def generate(output_dir, zx0="z88dk-zx0"):
             )
         )
     resources = {
+        "dictionary": dictionary,
         "palette": palette_bytes(),
         "background": bg_bytes,
         "coordinates": coords_bytes,
@@ -267,7 +277,8 @@ def generate(output_dir, zx0="z88dk-zx0"):
         frame_table_entry_bytes=7,
         frame_offset_base="next_3d_frames.bin",
         frame_page_bytes=PAGE_BYTES,
-        frame_codec="classic ZX0 v1 forward",
+        frame_codec="TramaZX Compact short",
+        frame_end=FRAME_END,
         decoded_frame_limit=1024,
         coordinate_encoding="normal count u16le + (x | glyph<<10 u16le,y u8), then flipped count + pixels",
         coordinate_counts=[len(p) for p in coordinates],
@@ -313,9 +324,9 @@ def generate(output_dir, zx0="z88dk-zx0"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--zx0", default="z88dk-zx0")
+    parser.add_argument("--tramazx", default="tramazx")
     args = parser.parse_args()
-    layout = generate(args.output_dir, args.zx0)
+    layout = generate(args.output_dir, args.tramazx)
     print(f"Next 3D: {len(layout['frames'])} frames, "
           f"{layout['total_bytes']}/{BUDGET_BYTES} resource bytes")
 

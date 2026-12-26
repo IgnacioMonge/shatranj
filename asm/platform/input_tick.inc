@@ -24,17 +24,19 @@ skp_tick_check_last:
 
     ld a, b
     ld (key_last), a
-    call skp_repeat_start_delay
+    call skp_delays
+    ld a, (hl)
     ld (key_repeat_timer), a
     ld a, b
     jr skp_latch_event
 
-skp_tick_same_key:
-    ld a, b
-    call skp_repeatable
+skp_tick_same_key:                      ; A = B = key
+    call skp_delays
+    inc hl
+    ld a, (hl)
     or a
-    ret z
-
+    ret z                               ; this key does not repeat
+    ld c, a
     ld hl, key_repeat_timer
     ld a, (hl)
     or a
@@ -43,81 +45,43 @@ skp_tick_same_key:
     ret
 
 skp_tick_repeat_fire:
-    ld a, b
-    call skp_repeat_next_delay
-    ld (key_repeat_timer), a
+    ld (hl), c
     ld a, b
 
 skp_latch_event:
     jp spectrum_input_queue_latch
 
-
-skp_repeatable:
+; A = key, kept with BC and DE. HL = its {frames before the first repeat,
+; frames between repeats}; a period of 0 means the key does not repeat.
+skp_delays:
+    ld hl, skp_delay_rows
     cp 8
-    jr z, skp_repeatable_yes
-    cp 0x81
-    jr c, skp_repeatable_text
-    cp 0x8a
-    jr c, skp_repeatable_yes
-
-skp_repeatable_text:
+    jr z, skp_delays_backspace
     cp 33
-    jr c, skp_repeatable_no
+    ret c
     cp 127
-    jr c, skp_repeatable_yes
-
-skp_repeatable_no:
-    xor a
-    ret
-
-skp_repeatable_yes:
-    ld a, 1
-    ret
-
-skp_repeat_start_delay:
-    cp 8
-    jr z, skp_repeat_start_backspace
+    jr c, skp_delays_text
     cp 0x81
-    jr c, skp_repeat_start_text
+    ret c
     cp 0x8a
-    jr c, skp_repeat_start_nav
-
-skp_repeat_start_text:
-    ld a, 20
-    ret
-
-skp_repeat_start_backspace:
-    ld a, 12
-    ret
-
-skp_repeat_start_nav:
-    ld a, 15
-    ret
-
-skp_repeat_next_delay:
-    cp 8
-    jr z, skp_repeat_next_backspace
-    cp 0x81
-    jr z, skp_repeat_next_vertical
-    cp 0x82
-    jr z, skp_repeat_next_vertical
+    ret nc
     cp 0x83
-    jr c, skp_repeat_next_text
-    cp 0x8a
-    jr c, skp_repeat_next_nav
-
-skp_repeat_next_text:
-    ld a, 3
+    jr nc, skp_delays_nav
+    inc hl                              ; up and down
+    inc hl
+skp_delays_text:
+    inc hl
+    inc hl
+skp_delays_backspace:
+    inc hl
+    inc hl
+skp_delays_nav:
+    inc hl
+    inc hl
     ret
-
-skp_repeat_next_backspace:
-    ld a, 1
-    ret
-
-skp_repeat_next_nav:
-    ld a, 2
-    ret
-
-skp_repeat_next_vertical:
-    ld a, 5
-    ret
+skp_delay_rows:
+    DEFB 20, 0                          ; no repeat
+    DEFB 15, 2                          ; other navigation
+    DEFB 12, 1                          ; backspace
+    DEFB 20, 3                          ; text
+    DEFB 15, 5                          ; up and down

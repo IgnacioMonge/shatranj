@@ -30,11 +30,6 @@ RULES = [
     ("saveload-public-no-overlay", re.compile(r"^src/spectrum/saveload/.*\.h$"),
      re.compile(r"^spectrum/overlay/")),
     (
-        "cell-cursor-ports-only",
-        re.compile(r"^src/spectrum/ui/cell_cursor\.[ch]$"),
-        re.compile(r"^(?!(?:common/space/|spectrum/ui/(?:cell_cursor|space_navigation)\.h$)).+"),
-    ),
-    (
         "space-self-contained",
         re.compile(r"^src/common/space/.*\.(?:[ch]|inc)$"),
         re.compile(r"^(?!(?:common/space/|stdint\.h$)).+"),
@@ -131,22 +126,23 @@ RULES = [
     ),
 ]
 
-# Reviewed direct dependencies: read-only mode/timing access, link keepalive
-# grammar, and the resident input dispatcher. They are not known violations.
+# Reviewed direct dependencies: read-only mode/timing access and the resident
+# input dispatcher. They are not known violations.
 INCLUDE_PORTS = {
     ("transport-no-session", "src/spectrum/transport/net.c", "spectrum/session/identity.h"),
     ("transport-no-session", "src/spectrum/transport/net.c", "spectrum/session/timing.h"),
-    ("transport-no-game-protocol", "src/spectrum/transport/keepalive_protocol.c", "common/protocol/game_protocol.h"),
     ("overlay-no-app", "src/spectrum/overlay/overlay.c", "spectrum/app/input_cmd.h"),
     ("overlay-no-app", "src/spectrum/overlay/recovery_ovl.c", "spectrum/app/time_view.h"),
-    # MQTT_TX owns the clock setters (resident before S9).
+    ("overlay-no-app", "src/spectrum/overlay/recovery_clock_ovl.c", "spectrum/app/time.h"),
+    # MQTT_TX and Spectranext's TIME own the clock setters (resident before S9).
     ("overlay-no-app", "src/spectrum/overlay/mqtt_tx_ovl.c", "spectrum/app/time.h"),
+    ("overlay-no-app", "src/spectrum/overlay/time_ovl.c", "spectrum/app/time.h"),
 }
 
 CONFIG_OPTIONS = frozenset("""notation movement_hints board_theme_index
     piece_set_index mqtt_code direct_host direct_port timezone timezone_last
     player_name_line link_match match_code_on review_flags review_every_x
-    audio_mute""".split())
+    audio_mute cpu_level""".split())
 # These share config storage but are runtime/render state, not saved options.
 CONFIG_RUNTIME_STATE = frozenset(
     "rtc_available board_light_attr board_dark_attr hinted_rows peer_name match_code".split())
@@ -171,12 +167,13 @@ CONFIG_WRITERS = {
     # NOTES and INFO and commits EVERY.
     "asm/overlay/time_config/entry_time_config.asm": {"notation", "movement_hints", "timezone", "timezone_last",
                                                       "review_flags", "review_every_x"},
-    # SETUP also switches SOUND in place.
+    # SETUP also switches SOUND and LEVEL in place.
     "asm/overlay/setup/entry_setup.asm": {"mqtt_code", "direct_host", "direct_port",
                                           "player_name_line", "review_flags",
-                                          "audio_mute"},
-    # THEME's MUTE/SOUND action switches SOUND in place.
-    "asm/spectrum/taboption.asm": {"audio_mute"},
+                                          "audio_mute", "cpu_level"},
+    # THEME's MUTE/SOUND action switches SOUND in place; on the Next, GAME's
+    # THINK switches LEVEL's THINK ten in place.
+    "asm/spectrum/taboption.asm": {"audio_mute", "cpu_level"},
     "asm/spectrum/board_theme.inc": {"board_theme_index", "board_light_attr", "board_dark_attr"},
     "asm/next/board_theme.inc": {"board_theme_index", "board_light_attr", "board_dark_attr"},
     "asm/app/rules_hints_coordinator.inc": {"hinted_rows"},
@@ -199,8 +196,9 @@ CONFIG_READ_BORROWERS = {
                                           "player_name_line", "peer_name",
                                           "match_code"},
     "asm/overlay/input_edit/setup_edit_line.asm": {"mqtt_code", "direct_host"},
-    # MENU_CONFIG reads SOUND's value byte through HL.
-    "asm/overlay/menu_config/entry_menu_config.asm": {"direct_host", "audio_mute"},
+    # MENU_CONFIG reads SOUND's and LEVEL's value bytes through HL.
+    "asm/overlay/menu_config/entry_menu_config.asm": {"direct_host", "audio_mute",
+                                                      "cpu_level"},
     "asm/overlay/mqtt_connect/entry_mqtt_connect.asm": {"mqtt_code"},
     # The Setup dispatcher reads the first byte to spot an empty JOIN field.
     "asm/app/screen_dispatch.inc": {"mqtt_code", "direct_host"},
@@ -208,6 +206,7 @@ CONFIG_READ_BORROWERS = {
     "src/spectrum/overlay/recovery_ovl.c": {"peer_name"},
     "asm/spectrum/board_hints_view.inc": {"hinted_rows"},
     "asm/next/board_hints_view.inc": {"hinted_rows"},
+    "asm/ula/board_hints_view_core.inc": {"hinted_rows"},
     "asm/next/board_hints_next_view.inc": {"hinted_rows"},
 }
 CONFIG_SYMBOL_RE = re.compile(r"\b_?netchesszx_(" + "|".join(sorted(CONFIG_SYMBOLS)) + r")\b")
@@ -252,6 +251,7 @@ OVERLAY_SOURCE_RE = re.compile(r"^src/spectrum/overlay/.*\.(?:[ch]|inc)$")
 OVERLAY_UI_INCLUDE_ALLOWLIST = {
     ("src/spectrum/overlay/input_edit_ovl.c", "spectrum/ui/editor.h"),
     ("src/spectrum/overlay/input_edit_ovl.c", "spectrum/ui/chess_promotion.inc"),
+    ("src/spectrum/overlay/status_ovl.c", "spectrum/ui/help_keys.inc"),
     ("src/spectrum/overlay/fileui_ovl.c", "spectrum/ui/layout.h"),
     ("src/spectrum/overlay/gui_log_ovl.c", "spectrum/ui/layout.h"),
     ("src/spectrum/overlay/status_ovl.c", "spectrum/ui/layout.h"),
@@ -345,7 +345,7 @@ ASM_LOWRAM_EQUS = {
     (
         "asm/esxdos/overlay_loader.asm",
         "spxn_overlay_chunk",
-    ): "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE",
+    ): "NETCHESSZX_LOWRAM_SPXN_LOAD_CHUNK_SIZE",
     (
         "asm/next/overlay_loader_next.asm",
         "_spectrum_overlay_context",

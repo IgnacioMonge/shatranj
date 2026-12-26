@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 from test_classic_boot import UI_LAYOUT
 import gen_overlay_atlas as atlas
 from package_classic_boot import BOOT_SYMBOLS
@@ -206,6 +206,11 @@ def check_assignment() -> int:
     grown[names.index("BOARD")] = atlas.DIV_TAIL_LIMIT + 1
     slot = atlas.div_slots(names, grown)[names.index("BOARD")]
     assert slot & 0xF8 != 0x38, hex(slot)
+    # The build stops when a hot overlay finds no slot: STUDY once outgrew
+    # its tail slot by 5 bytes and MENU_LOGIC silently went back to the SD.
+    assert atlas.div_lost(names, sizes) == []
+    crowded = [atlas.DIV_TAIL_LIMIT + 1 if size else 0 for size in sizes]
+    assert atlas.div_lost(names, crowded) == atlas.DIV_PRIORITY[12:]
     # Missing or empty overlays are skipped; no names means SD only.
     assert atlas.div_slots(["SETUP"], [100]) == [0]
     assert atlas.div_slots(["DIRECT"], [0]) == [0]
@@ -218,7 +223,7 @@ def check_assignment() -> int:
             offset += size
         atlas.write_table(table, entries, b"div", names)
         text = table.read_text()
-        body = text.split("ovl_div_slots:\n", 1)[1].splitlines()
+        body = text.split("ovl_div_slots:\n", 1)[1].split("ENDIF", 1)[0].splitlines()
         assert [int(line.split()[1].split(";")[0], 16) for line in body] == slots
         assert "ovl_div_sig_addr EQU 0x3de0" in text
     return 6

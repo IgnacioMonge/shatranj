@@ -1774,7 +1774,8 @@ static const char restore_phase_over[] = {SESSION_PHASE_OVER, '\0'};
 #define RESTORE_PARTIAL_RECEIVE \
     { "restore asks consent", \
       EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
-      { OBS_DECISION(SESSION_REQUEST_RESTORE, 0u) }, 1u }, \
+      { OBS_DECISION(SESSION_REQUEST_RESTORE, 0u), \
+        OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL) }, 2u }, \
     { "restore consent sends permission", EV_DECISION(SESSION_DECISION_ACCEPT), \
       { OBS_SEND("RY", SESSION_ROUTE_GAME, 0u, 1u), \
         OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 2u }, \
@@ -2648,8 +2649,9 @@ static const MqttTranscriptStep restore_replace_prompt_steps[] = {
     {
         "old peer restore request opens prompt",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
-        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
-        1u
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u),
+         OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL)},
+        2u
     },
     {
         "replacement closes old restore prompt",
@@ -2672,8 +2674,9 @@ static const MqttTranscriptStep restore_replace_prompt_steps[] = {
     {
         "new peer restore request opens a fresh prompt",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
-        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
-        1u
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u),
+         OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL)},
+        2u
     }
 };
 
@@ -2682,8 +2685,9 @@ static const MqttTranscriptStep restore_replace_prompt_steps[] = {
     { \
         "remote restore request opens prompt", \
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
-        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)}, \
-        1u \
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u), \
+         OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL)}, \
+        2u \
     }, \
     { \
         "accepted restore request sends permission", \
@@ -2728,8 +2732,9 @@ static const MqttTranscriptStep restore_replace_partial_steps[] = {
     {
         "new peer can open restore after partial discard",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
-        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
-        1u
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u),
+         OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL)},
+        2u
     }
 };
 
@@ -2890,8 +2895,9 @@ static const MqttTranscriptStep restore_host_remote_apply_steps[] = {
     { \
         "remote restore request asks application", \
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
-        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)}, \
-        1u \
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u), \
+         OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL)}, \
+        2u \
     }, \
     { \
         "rejected restore request sends refusal", \
@@ -2923,11 +2929,10 @@ static const MqttTranscriptStep restore_host_remote_apply_steps[] = {
         result, \
         { \
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
-            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), \
             OBS_CLOSE(1u), \
             OBS_SESSION(SESSION_CHANGED_ENDED) \
         }, \
-        4u \
+        3u \
     }
 
 static const MqttTranscriptStep restore_reject_offline_ok_steps[] = {
@@ -5111,46 +5116,26 @@ static const MqttTranscriptStep bye_local_handshake_steps[] = {
         1u
     },
     {
-        "local bye may preempt before peer ready",
+        "local bye during probe closes locally without BYE or F",
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_HANDSHAKE),
         {
-            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
-            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+            OBS_CLOSE(1u),
+            OBS_SESSION_END(SESSION_END_REASON_LOCAL_BYE)
         },
         2u
-    },
-    {
-        "pre-peer bye handoff closes directly",
-        EV_TX_OK,
-        {
-            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
-            OBS_CLOSE(1u),
-            OBS_SESSION(SESSION_CHANGED_ENDED)
-        },
-        3u
     }
 };
 
 static const MqttTranscriptStep bye_local_empty_room_steps[] = {
     {"guest link up", EV_LINK_UP(1u), NO_OBSERVATIONS},
     {
-        "local bye may leave an empty room",
+        "local bye in empty room closes locally without BYE or F",
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_HANDSHAKE),
         {
-            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
-            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
-        },
-        2u
-    },
-    {
-        "empty-room bye handoff closes directly",
-        EV_TX_OK,
-        {
-            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
             OBS_CLOSE(1u),
             OBS_SESSION_END(SESSION_END_REASON_LOCAL_BYE)
         },
-        3u
+        2u
     }
 };
 

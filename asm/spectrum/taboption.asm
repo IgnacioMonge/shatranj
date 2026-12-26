@@ -5,8 +5,11 @@
 ;   +1: DEFW general_labels_ptr ; NUL-terminated general tab labels back-to-back
 ;   +3: DEFW sub_labels_ptr     ; 5-char child labels per group tab (root is copied
 ;                               ; from general_labels_ptr and space-padded to 5)
-;   +5: DEFB sub_count[tab_count] ; 0 = direct callback tab, N >= 1 = group tab
-;   +5+tab_count: DEFW callbacks[...] ; 1 callback per direct tab, N per group tab
+;   +5: DEFW callbacks_ptr      ; one per child label, then one per direct tab
+;   +7: DEFB tabs[tab_count]    ; first * 8 + count. A group tab has count >= 1
+;                               ; children from label and callback `first`; a
+;                               ; direct tab has count 0 and callback `first`
+; Game actions 16..19 use the CPU labels after the shared callbacks.
 
 PUBLIC _taboption_set_menu
 PUBLIC _spectrum_gui_hide_menu
@@ -30,6 +33,7 @@ EXTERN _menu_note
 EXTERN _menu_flip
 IFDEF NETCHESSZX_BOARD_3D
 EXTERN _menu_view
+EXTERN _fileui_load_open
 ENDIF
 EXTERN _menu_theme
 EXTERN _menu_asset
@@ -88,7 +92,6 @@ _netchesszx_asm_menu_roll:
     call taboption_copy_label
     ld a,(taboption_focus_addr)
     call taboption_find_tab
-    ld b,5
     pop hl
     ld de,mr_after_tr
     push de
@@ -126,6 +129,11 @@ taboption_copy_label:
     add hl,bc
     ex de,hl
     push hl
+IFDEF NETCHESSZX_BOARD_3D
+    bit 4,c
+    ld hl,taboption_cpu_labels - 16 * 5
+    jr nz,tcl_offset
+ENDIF
     ld hl,(taboption_menu_ptr)
     inc hl
     inc hl
@@ -134,13 +142,13 @@ taboption_copy_label:
     inc hl
     ld h,(hl)
     ld l,a
+tcl_offset:
     add hl,de
     pop de
     ld bc,5
     ldir
     ret
 tcl_root:
-    push de
     ld hl,(taboption_menu_ptr)
     inc hl
     ld a,(hl)
@@ -159,7 +167,6 @@ tcl_root_skip:
     jr nz,tcl_root_skip
     djnz tcl_root_skip
 tcl_root_copy:
-    pop de
     ld b,5
 tcl_pad_loop:
     ld a,(hl)
@@ -332,13 +339,17 @@ taboption_key_enter:
     ld a,(taboption_item_addr)
     dec a
 tke_idx:
-    add a,e
+    add a,d
     add a,a
-    add a,b
-    add a,5
     ld e,a
     ld d,0
     ld hl,(taboption_menu_ptr)
+    ld bc,5
+    add hl,bc
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
     add hl,de
     ld e,(hl)
     inc hl
@@ -358,40 +369,28 @@ taboption_select_root:
 ; Output:
 ;   B = tab_count
 ;   C = sub_count of focused tab
-;   D = child_label_base of focused tab (0-based in sub_labels_ptr)
-;   E = base callback index of focused tab
+;   D = first child label and callback of focused tab
 taboption_focus_info:
     ld hl,(taboption_menu_ptr)
     ld b,(hl)
-    ld de,5
+    ld de,7
     add hl,de
-    ld e,d
     ld a,(taboption_focus_addr)
     cp b
     jr c,tfi_focus_ok
     xor a
     ld (taboption_focus_addr),a
 tfi_focus_ok:
-    ld c,a
-    inc c
-    jr tfi_next
-tfi_loop:
-    ld a,(hl)
-    or a
-    jr z,tfi_direct
-    add a,d
-    ld d,a
-    ld a,(hl)
-    DEFB 0xfe
-tfi_direct:
-    inc a
-    add a,e
     ld e,a
-    inc hl
-tfi_next:
-    dec c
-    jr nz,tfi_loop
-    ld c,(hl)
+    add hl,de
+    ld a,(hl)
+    and 7
+    ld c,a
+    xor (hl)
+    rrca
+    rrca
+    rrca
+    ld d,a
     ret
 
 ; Input: A = tab index
@@ -470,18 +469,43 @@ taboption_menu:
     DEFB 6
     DEFW taboption_game_labels
     DEFW taboption_game_sub_labels
+    DEFW taboption_game_callbacks
+    DEFB 14 * 8, 0 * 8 + 2, 2 * 8 + 4
 IFDEF NETCHESSZX_BOARD_3D
-    DEFB 0, 2, 4, 6, 0, 2
+    DEFB 6 * 8 + 6
 ELSE
-    DEFB 0, 2, 4, 4, 0, 2
+    DEFB 6 * 8 + 4
 ENDIF
-    DEFW _fileui_open
+    DEFB 15 * 8, 12 * 8 + 2
+
+taboption_game_callbacks:
     DEFW _menu_disconnect, _menu_reset
-    DEFW _menu_takeback, _menu_draw, _menu_resign, _menu_note
+    DEFW _menu_takeback
+    DEFW _menu_draw, _menu_resign, _menu_note
     DEFW _menu_theme, _menu_asset, _menu_hints, _menu_flip
 IFDEF NETCHESSZX_BOARD_3D
     DEFW _menu_view
-    DEFW taboption_menu_audio
+ELSE
+    DEFW 0
 ENDIF
-    DEFW _game_stats_open
+    DEFW taboption_menu_audio
     DEFW _help_open, _about_open
+    DEFW _fileui_open, _game_stats_open
+
+IFDEF NETCHESSZX_BOARD_3D
+PUBLIC _taboption_computer_menu
+    DEFW _fileui_open, _fileui_load_open, _menu_reset, _menu_disconnect
+taboption_cpu_labels:
+    DEFM "SAVE LOAD RESETLEAVE"
+_taboption_computer_menu:
+    DEFB 6
+    DEFW taboption_computer_tabs
+    DEFW taboption_game_sub_labels
+    DEFW taboption_game_callbacks
+    DEFB 16 * 8 + 2, 18 * 8 + 2, 3 * 8 + 3, 6 * 8 + 6, 15 * 8
+    DEFB 12 * 8 + 2
+taboption_computer_tabs:
+    ; Root width sets the cursor, spacing and roll width (4 for FILE, 5 else).
+    DEFM "FILE", 0, "GAME ", 0, "OFFER", 0, "THEME", 0, "STATS", 0
+    DEFM "INFO ", 0
+ENDIF

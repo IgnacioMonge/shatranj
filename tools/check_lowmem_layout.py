@@ -191,6 +191,82 @@ def classic_frame_clock_end(text, bss_end, defines=frozenset()):
     return bss_end
 
 
+def assert_computer_layout(text, target):
+    """CX5 takes this RAM while loaded/thinking (asm/spectrum/computer_*.asm|inc)."""
+    first, end = {"classic": (0x9000, 0xB600), "next": (0x0000, 0xC000),
+                  "spectranext": (0x9000, 0xB000)}[target]
+    names = ["_computer_load", "_computer_search", "_computer_think",
+             "_computer_wait_frame", "_app_workspace", "__BSS_END_tail",
+             "ponder_state", "ponder_move", "_side_to_move",
+             "_netchesszx_cpu_level",
+             "_spectrum_gui_side_panels_visible_state"]
+    names += {
+        "classic": ["frame_clock_isr", "_computer_unload", "_computer_cancel",
+                    "_uart_ring", "_spectrum_net_runtime_wait_frame",
+                    "_timer_roll_tick", "_session_begin_event",
+                    "_spectrum_net_payload_scratch", "_status_show_endpoint",
+                    "_netchesszx_session_peer_ready",
+                    "_netchesszx_session_peer_mark_ready",
+                    "_spectrum_net_last_ip", "_netchesszx_session_send_text"],
+        "spectranext": ["_computer_unload", "_computer_cancel",
+                        "_spectrum_spxn_frame_wait", "spxn_call",
+                        "spxn_resume", "spxn_pause", "spxn_driver",
+                        "_spectrum_net_runtime_wait_frame",
+                        "_timer_roll_tick", "_session_begin_event",
+                        "_spectrum_net_payload_scratch", "_status_show_endpoint",
+                        "_netchesszx_session_peer_ready",
+                        "_netchesszx_session_peer_mark_ready",
+                        "_spectrum_net_last_ip", "_netchesszx_session_send_text"],
+        "next": ["nextreg_read", "computer_gate"],
+    }[target]
+    if parse_symbol(text, "_computer_search") < parse_symbol(text, "_computer_load"):
+        raise SystemExit("[ERR] the CPU bridge no longer starts at _computer_load")
+    for name in names:
+        address = parse_symbol(text, name)
+        if first <= address < end:
+            raise SystemExit("[ERR] %s at 0x%04x is in the RAM the CPU engine "
+                             "takes (0x%04x..0x%04x)" % (name, address, first, end - 1))
+    if target in ("classic", "spectranext"):
+        hot_end = parse_symbol(text, "_session_begin_event")
+        if hot_end >= first:
+            raise SystemExit("[ERR] _session_begin_event at 0x%04x must remain below 0x%04x"
+                             % (hot_end, first))
+        post_hot = parse_symbol(text, "_timer_roll_tick")
+        if post_hot < end:
+            raise SystemExit("[ERR] _timer_roll_tick at 0x%04x must start at/above 0x%04x"
+                             % (post_hot, end))
+        # Here: tests import this module without tools/ on their path.
+        import build_cx5
+        ws_limit, work_end = {
+            "classic": (build_cx5.CLASSIC_WORKSPACE, build_cx5.CLASSIC_WORK_END),
+            "spectranext": (build_cx5.SPXN_WORKSPACE, build_cx5.SPXN_WORK_END),
+        }[target]
+        stack_top = parse_first_symbol(
+            text, ("__register_sp", "TAR__register_sp")) or 0x10000
+        gap = stack_top - work_end
+        if gap < MIN_SP_GAP:
+            raise SystemExit("[ERR] GAME: CPU leaves %d stack bytes above 0x%04x, "
+                             "below %d byte floor" % (gap, work_end, MIN_SP_GAP))
+        print("[OK] GAME: CPU stack gap: %d >= %d bytes" % (gap, MIN_SP_GAP))
+        ram_end = max(
+            v for v in (
+                parse_optional_symbol(text, k)
+                for k in ("__BSS_END_tail", "__DATA_END_tail",
+                          "__bss_lib_tail", "__bss_stdlib_tail",
+                          "__bss_string_tail")
+            ) if v is not None
+        )
+        if ram_end > ws_limit:
+            raise SystemExit("[ERR] %s RAM top 0x%04x exceeds CX5 workspace 0x%04x"
+                             % (target, ram_end, ws_limit))
+        expected_ponder = 0x65C0 if target == "classic" else 0x6500
+        ponder_state = parse_symbol(text, "ponder_state")
+        ponder_move = parse_symbol(text, "ponder_move")
+        if ponder_state != expected_ponder or ponder_move != expected_ponder + 6:
+            raise SystemExit("[ERR] %s ponder state 0x%04x/0x%04x != expected 0x%04x"
+                             % (target, ponder_state, ponder_move, expected_ponder))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--map", required=True)
@@ -202,6 +278,7 @@ def main():
     with open(args.map, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
 
+    assert_computer_layout(text, args.target)
     overlay_slot = parse_symbol(text, "_overlay_code_slot")
     is_next = args.target == "next"
     is_spectranext = args.target == "spectranext"
@@ -347,9 +424,9 @@ def main():
             * parse_const(layout_path, "classic_cache_slot_size")
             + cold_slot
         )
-        if bank_tail_end > 0xF980:
+        if bank_tail_end > 0xF9D7:
             raise SystemExit(
-                "[ERR] Classic paged cache tail 0x%04x exceeds 0xF980 ceiling"
+                "[ERR] Classic paged cache tail 0x%04x exceeds 0xF9D7 ceiling"
                 % bank_tail_end)
     if overlay_slot != expected_slot:
         raise SystemExit(
@@ -447,10 +524,17 @@ def main():
             lowram_path, "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_ADDR", defines)
         header_chunk = parse_const(
             lowram_path, "NETCHESSZX_LOWRAM_SPXN_OVERLAY_STAGE_SIZE", defines)
-        if (stage != header_stage or chunk != header_chunk or
+        boot = parse_const(loader_path, "spxn_boot_org", defines)
+        load_chunk = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_LOAD_CHUNK_SIZE", defines)
+        if (stage != header_stage or chunk != load_chunk or
                 stage < spxn_page_table + page_count or
-                stage + chunk + 2 > backend_start):
+                stage + chunk + 2 > boot or
+                parse_symbol(text, "__spxn_boot_head") != boot or
+                parse_symbol(text, "__spxn_boot_tail") > stage + header_chunk or
+                stage + header_chunk + 2 > backend_start):
             raise SystemExit("[ERR] Spectranext overlay staging overlaps low CODE")
+        chunk = header_chunk
         # VIEW 3D cache: the stage tail below app_workspace (lowram_map.h).
         workspace_size = parse_const(
             lowram_path, "NETCHESSZX_LOWRAM_SPXN_APP_WORKSPACE_SIZE", defines)
@@ -567,6 +651,15 @@ def main():
         assert_no_overlap("game stats slot", game_stats, game_stats_size, label, start, size)
         assert_no_overlap("player identity", identity, identity_size,
                           label, start, size)
+    if not is_next:
+        ponder_state = parse_symbol(text, "ponder_state")
+        ponder_move = parse_symbol(text, "ponder_move")
+        if ponder_state < stream or ponder_move + 6 > identity:
+            raise SystemExit("[ERR] ponder block 0x%04x..0x%04x leaves idle MQTT slot 0x%04x..0x%04x"
+                             % (ponder_state, ponder_move + 5, stream, identity - 1))
+        if is_spectranext and ponder_move + 6 > pending:
+            raise SystemExit("[ERR] Spectranext ponder block 0x%04x..0x%04x overlaps DIRECT recv 0x%04x"
+                             % (ponder_state, ponder_move + 5, pending))
     if timer_roll_state != overlay_context + overlay_context_size or \
             timer_roll_state + timer_roll_state_size > hinted_rows:
         raise SystemExit("[ERR] timer roll state exceeds its fixed low-RAM gap")
@@ -709,7 +802,7 @@ def main():
     bss_candidates = [
         parse_optional_symbol(text, name)
         for name in ("__BSS_END_tail", "__BSS_END", "__bss_end",
-                     "__bss_compiler_tail", "__bss_user_tail")
+                     "__bss_lib_tail", "__bss_compiler_tail", "__bss_user_tail")
     ]
     bss_end = max(value for value in bss_candidates if value is not None)
     stack_top = parse_first_symbol(text,
@@ -785,12 +878,26 @@ def main():
                 bss_user + bss_user_size > xfs_state or
                 low_bss_end > xfs_state):
             raise SystemExit("[ERR] Spectranext bss_user exceeds reserved range")
+        # The C variables, between the stage's first 1 KB and the CPU bridge's.
+        bss_c = parse_symbol(text, "__bss_compiler_head")
+        bss_c_end = parse_symbol(text, "__bss_compiler_tail")
+        bss_c_limit = parse_const(
+            lowram_path, "NETCHESSZX_LOWRAM_SPXN_BSS_LIMIT", defines)
+        if bss_c != parse_const(
+                lowram_path, "NETCHESSZX_LOWRAM_SPXN_BSS_ADDR", defines):
+            raise SystemExit("[ERR] Spectranext bss_compiler anchor mismatch")
+        if (bss_c_end > bss_c + bss_c_limit or
+                bss_c + bss_c_limit > parse_symbol(text, "computer_snapshot") or
+                parse_symbol(text, "computer_table") + 1024 > bss_c):
+            raise SystemExit("[ERR] Spectranext bss_compiler exceeds its range")
+        # The CX5 bridge takes the place of the overlay preloader after the boot.
+        if (parse_symbol(text, "computer_stage") != backend_start or
+                parse_symbol(text, "computer_stage_end") !=
+                parse_symbol(text, "ovl_spxn_map")):
+            raise SystemExit("[ERR] Spectranext CPU bridge range mismatch")
         if net_state != xfs_state_end or keepalive + 2 > 0x5C00:
             raise SystemExit("[ERR] Spectranext transport-state binding mismatch")
-        line_buf = parse_symbol(text, "_line_buf")
-        if line_buf != bss_user:
-            raise SystemExit("[ERR] Spectranext link-only line buffer moved")
-        for forbidden in ("_uart_ring", "_net_uart_init"):
+        for forbidden in ("_uart_ring", "_net_uart_init", "_line_buf"):
             if parse_optional_symbol(text, forbidden) is not None:
                 raise SystemExit(
                     "[ERR] Spectranext image retains inactive UART symbol %s"
@@ -803,6 +910,8 @@ def main():
                xfs_state, xfs_state_end - 1,
                net_state, keepalive + 1)
         )
+        print("[OK] Spectranext C variables: 0x%04x..0x%04x, %d bytes free"
+              % (bss_c, bss_c_end - 1, bss_c + bss_c_limit - bss_c_end))
     return 0
 
 

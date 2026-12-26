@@ -13,7 +13,7 @@
 
 
 #ifndef NETCHESSZX_TZ
-#define NETCHESSZX_TZ 2
+#define NETCHESSZX_TZ 0
 #endif
 
 #define LINE_MAX SPECTRUM_NET_LINE_MAX
@@ -46,27 +46,73 @@ __at(NETCHESSZX_LOWRAM_LAST_IP_ADDR) char last_ip[LAST_IP_SIZE];
 char last_ip[LAST_IP_SIZE];
 #endif
 uint8_t line_pos;
+#ifndef ESP_AT_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_SPECTRANEXT)
+#define ESP_AT_ASM 1
+#else
+#define ESP_AT_ASM 0
+#endif
+#endif
+
+#if ESP_AT_ASM
+typedef char esp_at_asm_contract[
+    LINE_MAX == 48u &&
+    WAIT_INIT_CMD == 30 &&
+    LAST_IP_SIZE == 18u &&
+    LAST_IP_TEXT_SIZE == 16u &&
+    LAST_IP_RECOVERY_STATE == 17u &&
+#ifdef NETCHESSZX_NEXT
+    ESCAPE_GUARD_FRAMES == 66u &&
+#else
+    ESCAPE_GUARD_FRAMES == 55u &&
+#endif
+    '"' == 0x22 &&
+    sizeof(const char *) == 2u &&
+    sizeof(uint16_t) == 2u &&
+    sizeof(uint8_t) == 1u ? 1 : -1];
+#else
 static const char at_ate0[] = "ATE0";
 static const char spectrum_net_at_cipclose[] = "AT+CIPCLOSE";
 static const char spectrum_net_at_cipmode_0[] = "AT+CIPMODE=0";
 static const char spectrum_net_at_cipmux_0[] = "AT+CIPMUX=0";
 static const char spectrum_net_at_cipserver_0[] = "AT+CIPSERVER=0";
+#endif
 
 void net_wait_frame(void)
 {
     spectrum_net_runtime_wait_frame();
 }
 
+#if ESP_AT_ASM
+void reset_line_buf(void) __naked
+{
+#asm
+    xor a
+    ld (_line_pos),a
+    ld hl,_line_buf
+    ld b,6
+erlb_zero:
+    ld (hl),a
+    inc hl
+    djnz erlb_zero
+    ret
+#endasm
+}
+#else
 void reset_line_buf(void)
 {
     line_pos = 0u;
     memset(line_buf, 0, 6u);
 }
+#endif
 
+#ifndef NETCHESSZX_SDCC_IY
 const char *spectrum_net_last_ip(void)
 {
     return last_ip;
 }
+#endif
 
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 typedef char read_line_native_contract[
@@ -238,6 +284,53 @@ static uint8_t line_has(const char *needle) NETCHESSZX_FASTCALL
 }
 #endif
 
+#if ESP_AT_ASM
+static void capture_ip_from_line(void) __naked
+{
+#asm
+    EXTERN _netchess_after_prefix
+    ld hl,ecip_prefix
+    push hl
+    ld hl,_line_buf
+    push hl
+    call _netchess_after_prefix
+    ld a,h
+    or l
+    ret z
+    ld de,_last_ip
+    ld b,15
+ecip_copy:
+    ld a,(hl)
+    or a
+    jr z,ecip_term
+    cp 0x22
+    jr z,ecip_term
+    ld (de),a
+    inc hl
+    inc de
+    djnz ecip_copy
+ecip_term:
+    xor a
+    ld (de),a
+    ld hl,ecip_zero_ip
+    push hl
+    ld hl,_last_ip
+    push hl
+    call _netchess_after_prefix
+    ld a,h
+    or l
+    ret z
+    xor a
+    ld (_last_ip),a
+    ret
+ecip_prefix:
+    defm "+CIFSR:STAIP,"
+    defb 0x22,0
+ecip_zero_ip:
+    defm "0.0.0.0",0
+#endasm
+}
+#else
 static void capture_ip_from_line(void)
 {
     const char *q = netchess_after_prefix(line_buf, "+CIFSR:STAIP,\"");
@@ -256,6 +349,7 @@ static void capture_ip_from_line(void)
         last_ip[0] = '\0';
     }
 }
+#endif
 
 #ifdef NETCHESSZX_HOST_TEST
 #include "spectrum/transport/msdos_time.h"
@@ -299,6 +393,68 @@ uint8_t netchesszx_esp_at_test_validate_msdos_time(uint16_t date,
 }
 #endif
 
+#if ESP_AT_ASM
+static uint8_t wait_for_ok(uint16_t frames) NETCHESSZX_FASTCALL __naked
+{
+    (void)frames;
+#asm
+    EXTERN _netchesszx_asm_line_has
+ewfo_loop:
+    ld a,h
+    or l
+    ret z
+    dec hl
+    push hl
+    ld hl,1
+    call _read_line
+    ld a,l
+    or a
+    jr z,ewfo_next
+    call _capture_ip_from_line
+    ld hl,ewfo_ok
+    call ewfo_check
+    jr nz,ewfo_ret1
+    ld hl,ewfo_ready
+    call ewfo_check
+    jr nz,ewfo_ret1
+    ld hl,ewfo_error
+    call ewfo_check
+    jr nz,ewfo_ret0
+    ld hl,ewfo_fail
+    call ewfo_check
+    jr nz,ewfo_ret0
+    ld hl,ewfo_closed
+    call ewfo_check
+    jr nz,ewfo_ret0
+ewfo_next:
+    pop hl
+    jr ewfo_loop
+ewfo_ret1:
+    pop hl
+    ld l,1
+    ret
+ewfo_ret0:
+    pop hl
+    ld l,0
+    ret
+ewfo_check:
+    call _netchesszx_asm_line_has
+    ld a,l
+    or a
+    ret
+ewfo_ok:
+    defm "OK",0
+ewfo_ready:
+    defm "ready",0
+ewfo_error:
+    defm "ERROR",0
+ewfo_fail:
+    defm "FAIL",0
+ewfo_closed:
+    defm "CLOSED",0
+#endasm
+}
+#else
 static uint8_t wait_for_ok(uint16_t frames) NETCHESSZX_FASTCALL
 {
     while (frames-- != 0u) {
@@ -317,11 +473,245 @@ static uint8_t wait_for_ok(uint16_t frames) NETCHESSZX_FASTCALL
     }
     return 0u;
 }
+#endif
 
 #if defined(NETCHESSZX_SPECTRANEXT) || defined(NETCHESSZX_HOST_TEST)
 #include "spectrum/transport/esp_prompt.inc"
 #endif
 
+#if ESP_AT_ASM
+uint8_t spectrum_net_at_cmd(const char *cmd, uint16_t frames)
+    NETCHESSZX_CALLEE __naked
+{
+    (void)cmd;
+    (void)frames;
+#asm
+    pop bc
+    pop hl
+    pop de
+    push bc
+    push de
+    push hl
+    call _reset_line_buf
+    pop hl
+    call _spectrum_uart_send_string
+    ld a,l
+    or a
+    jr z,eatc_fail
+    call _spectrum_uart_send_crlf
+    ld a,l
+    or a
+    jr z,eatc_fail
+    pop hl
+    jp _wait_for_ok
+eatc_fail:
+    pop hl
+    ld l,0
+    ret
+#endasm
+}
+
+void spectrum_net_guard_wait(uint16_t frames) NETCHESSZX_FASTCALL __naked
+{
+    (void)frames;
+#asm
+egw_loop:
+    ld a,h
+    or l
+    ret z
+    dec hl
+    push hl
+    call _net_wait_frame
+    pop hl
+    jr egw_loop
+#endasm
+}
+
+static void drop_rx_available(uint16_t cap) NETCHESSZX_FASTCALL __naked
+{
+    (void)cap;
+#asm
+edra_loop:
+    ld a,h
+    or l
+    jr z,edra_done
+    dec hl
+    push hl
+    call _spectrum_uart_ready
+    ld a,l
+    or a
+    jr z,edra_pop_done
+    call _spectrum_uart_read
+    pop hl
+    jr edra_loop
+edra_pop_done:
+    pop hl
+edra_done:
+    jp _reset_line_buf
+#endasm
+}
+
+static void flush_all_rx_buffers(void) __naked
+{
+#asm
+    ld hl,510
+    jp _drop_rx_available
+#endasm
+}
+
+static void wait_drain(uint8_t frames) NETCHESSZX_FASTCALL __naked
+{
+    (void)frames;
+#asm
+ewd_loop:
+    ld a,l
+    or a
+    ret z
+    dec l
+    push hl
+    call _net_wait_frame
+    ld hl,255
+    call _drop_rx_available
+    pop hl
+    jr ewd_loop
+#endasm
+}
+
+static void escape_transparent_mode(void) __naked
+{
+#ifdef NETCHESSZX_NEXT
+#asm
+    ld l,66
+#endasm
+#else
+#asm
+    ld l,55
+#endasm
+#endif
+#asm
+    call _wait_drain
+    ld hl,eesc_plus
+    call _spectrum_uart_send_string
+#endasm
+#ifdef NETCHESSZX_NEXT
+#asm
+    ld l,66
+#endasm
+#else
+#asm
+    ld l,55
+#endasm
+#endif
+#asm
+    call _wait_drain
+    jp _flush_all_rx_buffers
+eesc_plus:
+    defm "+++",0
+#endasm
+}
+
+static void hard_at_cmd(const char *cmd) NETCHESSZX_FASTCALL __naked
+{
+    (void)cmd;
+#asm
+    ld de,30
+    push de
+    push hl
+    call _spectrum_net_at_cmd
+    jp _reset_line_buf
+#endasm
+}
+
+uint8_t spectrum_net_ensure_command_mode(void) __naked
+{
+#asm
+    ld hl,10
+    call _spectrum_net_guard_wait
+    call _spectrum_uart_init
+#endasm
+#ifdef NETCHESSZX_NEXT
+#asm
+    ld hl,1
+    call _spectrum_uart_flush
+#endasm
+#endif
+#asm
+    call _flush_all_rx_buffers
+    ld hl,8
+    push hl
+    ld hl,eecm_at
+    push hl
+    call _spectrum_net_at_cmd
+    ld a,l
+    or a
+    jr nz,eecm_ret1
+    call _escape_transparent_mode
+    ld hl,eecm_cipmode_0
+    call _hard_at_cmd
+    ld hl,eecm_cipclose
+    call _hard_at_cmd
+    ld hl,eecm_ate0
+    call _hard_at_cmd
+    ld hl,eecm_cipserver_0
+    call _hard_at_cmd
+    ld hl,eecm_cipmux_0
+    call _hard_at_cmd
+#endasm
+#ifdef NETCHESSZX_NEXT
+#asm
+    call eecm_at_180
+    ld a,l
+    or a
+    jr nz,eecm_ret1
+    ld hl,_last_ip + 17
+    ld a,(hl)
+    or a
+    jr nz,eecm_hard_reset
+    ld l,0
+    ret
+eecm_hard_reset:
+    ld (hl),0
+    call _spectrum_uart_hard_reset
+    call _spectrum_uart_init
+    ld hl,25
+    call _spectrum_uart_flush
+    call _flush_all_rx_buffers
+#endasm
+#endif
+#asm
+eecm_at_180:
+    ld hl,180
+    push hl
+    ld hl,eecm_at
+    push hl
+    call _spectrum_net_at_cmd
+    ret
+eecm_ret1:
+    ld l,1
+    ret
+eecm_at:
+    defm "AT",0
+eecm_cipmode_0:
+    defm "AT+CIPMODE=0",0
+eecm_cipclose:
+    defm "AT+CIPCLOSE",0
+eecm_ate0:
+    defm "ATE0",0
+eecm_cipserver_0:
+    defm "AT+CIPSERVER=0",0
+eecm_cipmux_0:
+    defm "AT+CIPMUX=0",0
+    PUBLIC _spectrum_net_at_cipmode_0
+    PUBLIC _spectrum_net_at_cipclose
+    PUBLIC _spectrum_net_at_cipserver_0
+    PUBLIC _spectrum_net_at_cipmux_0
+    defc _spectrum_net_at_cipmode_0 = eecm_cipmode_0
+    defc _spectrum_net_at_cipclose = eecm_cipclose
+    defc _spectrum_net_at_cipserver_0 = eecm_cipserver_0
+    defc _spectrum_net_at_cipmux_0 = eecm_cipmux_0
+#endasm
+}
+#else
 uint8_t spectrum_net_at_cmd(const char *cmd, uint16_t frames)
     NETCHESSZX_CALLEE
 {
@@ -415,13 +805,16 @@ uint8_t spectrum_net_ensure_command_mode(void)
     return spectrum_net_at_cmd("AT", 180u);
 #endif
 }
+#endif
 
 #if !defined(NETCHESSZX_NEXT) && !defined(NETCHESSZX_SPECTRANEXT)
-void spectrum_net_apply_rtc_clock(void)
+uint8_t spectrum_net_apply_rtc_clock(void)
 {
-#ifndef NETCHESSZX_HOST_TEST
-    (void)spectrum_overlay_exec_cached(SPECTRUM_OVL_MQTT_TX,
-                                       SPECTRUM_OVL_MQTT_TX_APPLY_CLOCK);
+#ifdef NETCHESSZX_HOST_TEST
+    return 0u;
+#else
+    return spectrum_overlay_exec_cached(SPECTRUM_OVL_MQTT_TX,
+                                        SPECTRUM_OVL_MQTT_TX_RTC_CLOCK);
 #endif
 }
 #endif

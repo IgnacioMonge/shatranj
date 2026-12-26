@@ -153,7 +153,7 @@ class SheetTests(unittest.TestCase):
     def test_escultura_uses_the_exact_approved_sheet(self):
         source = U.SOURCE / "escultura-v2.scr"
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
-                         "eeae1945baa2192cfd2d0ec22ab67afe86b32050afe44f2e3bafbdb83e17888c")
+                         "a8f2d847d9e907d310b58276bae6164da6f53f42e74cb2879b2b2f250e8f2d2e")
         dark, _ = S.read_sheet(source)
         art = S.escultura_art()
         for kind in U.KINDS:

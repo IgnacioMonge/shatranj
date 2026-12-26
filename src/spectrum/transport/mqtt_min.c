@@ -1,12 +1,6 @@
 #include "spectrum/transport/mqtt_min.h"
 #include "spectrum/transport/link.h"
 
-/* Host tests link the portable builder here. Firmware links it in MQTT_CONNECT. */
-#if defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
-#define MQTT_SUBSCRIBE_BUILDER
-#endif
-#include "spectrum/transport/mqtt_build.inc"
-
 void spectrum_mqtt_broker_keepalive_reset(
     spectrum_mqtt_broker_keepalive_t *keepalive) NETCHESSZX_FASTCALL
 {
@@ -29,155 +23,16 @@ uint8_t spectrum_mqtt_broker_keepalive_timeout(
     return SPECTRUM_MQTT_KEEPALIVE_SEND;
 }
 
-#ifndef MQTT_PUBLISH_ASM
-#define MQTT_PUBLISH_ASM 1
+/* Next and host tests retain one builder. Classic and SpectraNext link
+   PUBLISH into its two callers and keep the receive parser here. */
+#if defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_HOST_TEST)
+#define MQTT_PUBLISH_BUILDER
 #endif
-
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT) && MQTT_PUBLISH_ASM
-#if SPECTRUM_MQTT_TOPIC_MAX != 48u || SPECTRUM_MQTT_PAYLOAD_MAX != 96u
-#error Update PUBLISH builder ASM constants for the MQTT limits
+#if defined(NETCHESSZX_HOST_TEST) && !defined(NETCHESSZX_SPECTRANEXT)
+#define MQTT_SUBSCRIBE_BUILDER
 #endif
-uint8_t spectrum_mqtt_publish(uint8_t *out,
-                               uint8_t cap,
-                               uint16_t packet_id,
-                               const char *topic,
-                               const char *payload,
-                               uint8_t retain) __naked
-{
-    (void)out; (void)cap; (void)packet_id; (void)topic; (void)payload; (void)retain;
-__asm
-    ; Caller cleanup; IX anchors arguments and IY remains untouched.
-    push ix
-    ld ix,0
-    add ix,sp
-    ld l,(ix+9)
-    ld h,(ix+10)
-    call _netchesszx_asm_mqtt_strlen8
-    ; strlen8 returns only L; the second call clobbers B and HL.
-    push hl
-    ld l,(ix+11)
-    ld h,(ix+12)
-    call _netchesszx_asm_mqtt_strlen8
-    pop bc
-    ld b,l
-    ld a,c
-    cp 49
-    jr nc,mqtt_build_publish_bad
-    ld a,b
-    cp 97
-    jr nc,mqtt_build_publish_bad
-    ld a,(ix+7)
-    or (ix+8)
-    jr z,mqtt_build_publish_bad
-    ld a,b
-    add a,c
-    add a,4
-    ld h,a
-    add a,2
-    bit 7,h
-    jr z,mqtt_build_publish_length
-    inc a
-mqtt_build_publish_length:
-    ld l,a
-    ld a,(ix+6)
-    cp l
-    jr c,mqtt_build_publish_bad
-    ; H = Remaining Length, L = packet length; all errors precede stores.
-    push hl
-    ld e,(ix+4)
-    ld d,(ix+5)
-    ld a,(ix+13)
-    or a
-    ld a,0x32
-    jr z,mqtt_build_publish_header
-    inc a
-mqtt_build_publish_header:
-    ld (de),a
-    inc de
-    ld a,h
-    ld (de),a
-    inc de
-    bit 7,h
-    jr z,mqtt_build_publish_topic
-    ld a,1
-    ld (de),a
-    inc de
-mqtt_build_publish_topic:
-    xor a
-    ld (de),a
-    inc de
-    ld a,c
-    ld (de),a
-    inc de
-    push bc
-    ld b,0
-    ld l,(ix+9)
-    ld h,(ix+10)
-    or a
-    jr z,mqtt_build_publish_id
-    ldir
-mqtt_build_publish_id:
-    ld a,(ix+8)
-    ld (de),a
-    inc de
-    ld a,(ix+7)
-    ld (de),a
-    inc de
-    pop bc
-    ld c,b
-    ld b,0
-    ld l,(ix+11)
-    ld h,(ix+12)
-    ld a,c
-    or a
-    jr z,mqtt_build_publish_done
-    ldir
-mqtt_build_publish_done:
-    pop hl
-    pop ix
-    ret
-mqtt_build_publish_bad:
-    ld l,0
-    pop ix
-    ret
-__endasm;
-}
-#else
-/* Portable implementation and opcode oracle. */
-uint8_t spectrum_mqtt_publish(uint8_t *out,
-                               uint8_t cap,
-                               uint16_t packet_id,
-                               const char *topic,
-                               const char *payload,
-                               uint8_t retain)
-{
-    uint8_t topic_len = mqtt_strlen8(topic);
-    uint8_t payload_len = mqtt_strlen8(payload);
-    uint8_t remaining = (uint8_t)(2u + topic_len + 2u + payload_len);
-    uint8_t pos = (uint8_t)(remaining < 128u ? 2u : 3u);
-    uint8_t packet_len = (uint8_t)(pos + remaining);
-
-    if (packet_id == 0u || topic_len > SPECTRUM_MQTT_TOPIC_MAX ||
-        payload_len > SPECTRUM_MQTT_PAYLOAD_MAX ||
-        cap < packet_len) {
-        return 0u;
-    }
-    out[0u] = (uint8_t)(0x32u | (retain ? 1u : 0u));
-    out[1u] = remaining;
-    if (pos == 3u) {
-        out[2u] = 1u;
-    }
-    out[pos++] = 0u;
-    out[pos++] = topic_len;
-    mqtt_copy(out + pos, (const uint8_t *)topic, topic_len);
-    pos = (uint8_t)(pos + topic_len);
-    out[pos++] = (uint8_t)(packet_id >> 8);
-    out[pos++] = (uint8_t)packet_id;
-    mqtt_copy(out + pos, (const uint8_t *)payload, payload_len);
-    return packet_len;
-}
-#endif
+#include "spectrum/transport/mqtt_build.inc"
+#undef MQTT_PUBLISH_BUILDER
 
 #ifdef NETCHESSZX_HOST_TEST
 /* Only the C reference of MQTT_CONNECT calls this; firmware runs the ASM. */
@@ -210,29 +65,30 @@ int16_t spectrum_mqtt_parse_publish(const uint8_t *packet,
     (void)packet; (void)len; (void)payload; (void)payload_cap;
     (void)packet_id; (void)flags;
 __asm
+    EXTERN ___sdcc_enter_ix
+    EXTERN _netchesszx_asm_ld_hl_ix4
+    EXTERN _netchesszx_asm_ld_hl_ix_d
     ; Normal caller-cleanup ABI. IX anchors arguments; IY is untouched.
-    push ix
-    ld ix,0
-    add ix,sp
-    ld l,(ix+10)
-    ld h,(ix+11)
+    call ___sdcc_enter_ix
+    call _netchesszx_asm_ld_hl_ix_d
+    defb 10
     xor a
     ld (hl),a
     inc hl
     ld (hl),a
-    ld e,(ix+12)
-    ld d,(ix+13)
+    call _netchesszx_asm_ld_hl_ix_d
+    defb 12
+    ex de,hl
     ld (de),a
     ; Preserve the C write order: zero ID/flags, then retained after type.
     ld a,(ix+6)
     cp 4
-    jp c,mqtt_publish_bad
-    ld l,(ix+4)
-    ld h,(ix+5)
+    jr c,mqtt_publish_bad_j
+    call _netchesszx_asm_ld_hl_ix4
     ld a,(hl)
     and 0xf0
     cp 0x30
-    jp nz,mqtt_publish_bad
+    jr nz,mqtt_publish_bad_j
     ld a,(hl)
     and 1
     ld (de),a
@@ -247,11 +103,11 @@ __asm
     jr z,mqtt_publish_remaining
     ld a,(ix+6)
     cp 5
-    jp c,mqtt_publish_bad
+    jr c,mqtt_publish_bad_j
     inc hl
     ld a,(hl)
     cp 2
-    jp nc,mqtt_publish_bad
+    jr nc,mqtt_publish_bad_j
     rrca
     or b
     ld b,a
@@ -261,32 +117,35 @@ mqtt_publish_remaining:
     ld a,160
     sub c
     cp b
-    jp c,mqtt_publish_bad
+    jr c,mqtt_publish_bad_j
     ld a,(ix+6)
     sub c
     cp b
-    jp c,mqtt_publish_bad
+    jr c,mqtt_publish_bad_j
     ld a,e
     rrca
     and 3
     cp 2
-    jp nc,mqtt_publish_bad
+    jr nc,mqtt_publish_bad_j
     ld e,a
     ld a,b
     cp 2
-    jp c,mqtt_publish_bad
+    jr c,mqtt_publish_bad_j
     inc hl
     ; E = QoS; HL advances through the topic, B counts unconsumed bytes.
     ld a,(hl)
     or a
-    jp nz,mqtt_publish_bad
+    jr nz,mqtt_publish_bad_j
     inc hl
     ld c,(hl)
     inc hl
     ld a,b
     sub 2
     cp c
-    jp c,mqtt_publish_bad
+    jr nc,mqtt_publish_topic_ok
+mqtt_publish_bad_j:
+    jr mqtt_publish_bad
+mqtt_publish_topic_ok:
     sub c
     ld b,a
     push bc
@@ -322,8 +181,8 @@ mqtt_publish_route_side:
     ld a,(hl)
     cp d
     jr nz,mqtt_publish_route_pop
-    ld l,(ix+12)
-    ld h,(ix+13)
+    call _netchesszx_asm_ld_hl_ix_d
+    defb 12
     set 1,(hl)
 mqtt_publish_route_pop:
     pop hl
@@ -334,7 +193,7 @@ mqtt_publish_route_done:
     jr z,mqtt_publish_payload
     ld a,b
     cp 2
-    jp c,mqtt_publish_bad
+    jr c,mqtt_publish_bad
     ld e,(ix+10)
     ld d,(ix+11)
     ld c,(hl)
@@ -367,8 +226,7 @@ mqtt_publish_copy_done:
     pop bc
     pop hl
     ld e,c
-    ld a,c
-    or a
+    or c
     jr z,mqtt_publish_valid
     xor a
     cpir

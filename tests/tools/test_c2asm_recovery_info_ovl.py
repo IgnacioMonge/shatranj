@@ -6,8 +6,9 @@ as the hand-written Z80 of Classic and Next and as its C
 transports, names of every length, FAT dates with month and day 0, months
 13..15, Februaries, year wraps and day deltas both ways, every result notice
 (empty, NULL, already set, game not over), and every CAPTURE outcome (encode
-failure, SAVE, checkpoint with and without PLAYED). Both must return the same
-value, leave the same INFO, context and scratch, and call the FAT clock,
+failure, SAVE with its name stamp, checkpoint with and without PLAYED). Both
+must return the same value, leave the same INFO, context, scratch and six
+bytes after the payload, and call the FAT clock,
 time snapshot, encoder and WRITE in the same order with the same arguments
 (the meta and live position by content, since the frames differ). The ASM
 may not reach deeper into the stack than the C, and seeded mutants of the
@@ -18,12 +19,13 @@ from __future__ import annotations
 import random
 import re
 import struct
+import subprocess
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import helpers
-from test_spectrum_asm_vectors import ROOT
+from c2asm_calls import FILL_STACK, LOG_A, RESULT_START, helpers, result_next
+from c2asm_vectors import ALL_TARGETS as TARGETS
+from c2asm_vectors import Vector, compile_functions
 
 SOURCE = "src/spectrum/overlay/recovery_ovl.c"
 ASM_NAMES = (
@@ -37,32 +39,26 @@ C_NAMES = (
     "recovery_info_name",
     "recovery_month_days",
     "recovery_info_date",
+    "recovery_b32",
+    "recovery_save_stamp",
     "recovery_info_start",
     "recovery_info_result",
     "recovery_capture_live_ovl",
 )
 # Overlay scratch per target (src/spectrum/lowram_map.h).
-SCRATCH = {"Classic": 0x672B, "Next": 0x3C78}
+SCRATCH = {"Classic": 0x672B, "Next": 0x3C78, "SpectraNext": 0x672B}
+LINK_MATCH = 0x5BD7  # read only on SpectraNext, seeded with castle bit 0
 BOARD = 0x5F60
-CASE = 81
+CASE = 82
 LOG = 96  # D Y T S, B + snapshot pointer + meta + buffer + position, W + ctx
-RECORD = 1 + LOG + 32 + 8 + 160 + 2 + 6
+RECORD = 1 + LOG + 32 + 8 + 160 + 6 + 2 + 6
 BATCH = 70
 POOL = 416
 SEED = 0x5EC0
 
-HARNESS = """
+HARNESS = f"""
 SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld ix,0x1234
-    ld iy,0x5c3a
-    ld hl,case_data
-    ld (case_ptr),hl
-    ld hl,result_data
-    ld (result_ptr),hl
-    ld hl,(case_count)
-    ld (case_left),hl
+{RESULT_START}
 next_case:
     ld hl,(case_ptr)
     ld de,c_rec
@@ -88,6 +84,8 @@ next_case:
     ldir
     ld a,(c_link)
     ld (_spectrum_stj_info + 20),a
+    ld a,(c_sday)
+    ld (_spectrum_stj_info + 24),a
     ld a,(c_result)
     ld (_spectrum_stj_info + 21),a
     ld a,(c_time)
@@ -121,6 +119,8 @@ next_case:
     ld (_side_to_move),a
     ld a,(c_castle)
     ld (_castle_rights),a
+    and 1
+    ld (LINK_MATCH),a
     ld a,(c_ep)
     ld (_ep_square),a
     ld hl,c_player
@@ -149,12 +149,7 @@ text_set:
     ld hl,(result_ptr)
     inc hl
     ld (log_ptr),hl
-    ld hl,0xfe00
-    ld b,0xf0
-fill_stack:
-    ld (hl),0xa5
-    inc hl
-    djnz fill_stack
+{FILL_STACK}
     ld hl,ctx_buf
     push hl
     ld a,(c_flags)
@@ -185,6 +180,11 @@ fill_stack:
     ld hl,SCRATCH
     ld bc,160
     ldir
+    ld hl,(c_ctx)                   ; OUT + 60: the name stamp of a SAVE
+    ld bc,60
+    add hl,bc
+    ld bc,6
+    ldir
     ld hl,0xfe00
     ld b,0xf0
 scan_stack:
@@ -203,34 +203,14 @@ scanned:
     ld hl,saved_sp
     ld bc,6
     ldir
-    ld (result_ptr),de
-    ld hl,(case_left)
-    dec hl
-    ld (case_left),hl
-    ld a,h
-    or l
-    jp nz,next_case
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{result_next("next_case")}
 pool_at:
     ld l,a
     ld h,0
     ld bc,pool
     add hl,bc
     ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
+{LOG_A}
 ; Log B bytes from HL.
 log_copy:
     ld a,(hl)
@@ -343,6 +323,7 @@ c_time: defb 0
 c_scratch: defb 0
 c_state: defb 0
 c_link: defb 0
+c_sday: defb 0
 c_result: defb 0
 c_local: defb 0
 c_transport: defb 0
@@ -389,10 +370,15 @@ LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_"
 # record of the probe cases.
 MUTANTS = (
     (r"(ld\s+a,\(_spectrum_stj_info \+ )20\)", r"\g<1>21)"),
+    (r"(ld\s+a,\(_spectrum_stj_info \+ )24\)", r"\g<1>28)"),
     (r"(jr\s+)nz(,rcl_result\n)", r"\g<1>z\2"),
     (r"(jr\s+)z(,rcl_names)", r"\g<1>nz\2"),
-    (r"(dec\s+a\n\s+ld\s+a,)1(\n\s+jr\s+nz,rcl_link)", r"\g<1>2\2"),
-    (r"(ld\s+a,c\n\s+)dec(\s+a\n\s+ld\s+a,1)", r"\g<1>inc\2"),
+    (r"(ELSE\n\s+ld\s+a,)1(\n\s+jr\s+nz,rcl_link)", r"\g<1>2\2", "Classic", "Next"),
+    (r"(ld\s+a,)2(\n\s+jr\s+z,rcl_link)", r"\g<1>1\2", "SpectraNext"),
+    (r"(_recovery_link_match\)\n\s+)or(\s+a)", r"\g<1>cp\2", "SpectraNext"),
+    (r"(ld\s+a,)3(\n\s+jr\s+nz,rcl_link)", r"\g<1>2\2", "SpectraNext"),
+    (r"(ld\s+a,)1(\n\s*ELSE)", r"\g<1>0\2", "SpectraNext"),
+    (r"(ld\s+a,c\n\s+)dec(\s+a\n\s*IF)", r"\g<1>inc\2"),
     (r"(and\s+)0x1f", r"\g<1>0x0f"),
     (r"xor(\s+l\n\s+srl)", r"and\1"),
     (r"srl\s+h(\n\s+rr\s+a)", r"nop\1"),
@@ -465,6 +451,23 @@ MUTANTS = (
         r"\g<1>_recovery_record_snapshot\2",
     ),
     (r"(ld\s+\(hl\),d\n\s+inc\s+hl\n\s+inc\s+hl\n\s+)inc(\s+hl)", r"\g<1>nop\n dec\2"),
+    (r"(ld\s+hl,)60", r"\g<1>59"),
+    (r"(sub\s+)80", r"\g<1>82"),
+    (r"(cp\s+)64", r"\g<1>66"),
+    (r"(jr\s+)c(,rcl_stamp_time)", r"\g<1>nc\2"),
+    (r"(ld\s+hl,)0x5000", r"\g<1>0x5200"),
+    (r"(push\s+hl\n\s+ld\s+h,)l", r"\g<1>h"),
+    (r"(sub\s+)40", r"\g<1>41"),
+    (r"(and\s+)15", r"\g<1>7"),
+    (r"(ld\s+a,l\n\s+rrca\n\s+rrca\n\s+)rrca", r"\g<1>nop"),
+    (r"(and\s+)31", r"\g<1>15"),
+    (r"(and\s+)63", r"\g<1>31"),
+    (r"(ld\s+b,)0x2f", r"\g<1>0x30"),
+    (r"(sub\s+)10", r"\g<1>9"),
+    (r"(add\s+a,)0x3a", r"\g<1>0x39"),
+    (r"(ld\s+\(hl\),)b([^\n]*\n\s+inc\s+hl\n\s+ld\s+\(hl\),a\n\s+ret)", r"\g<1>a\2"),
+    (r"(rcl_b32:\n\s+cp\s+)10", r"\g<1>11"),
+    (r"(add\s+a,)7", r"\g<1>6"),
 )
 
 
@@ -473,13 +476,14 @@ def pack(case: dict) -> bytes:
     assert len(text) <= 22
     text_field = bytes((case["guard"],)) + text + bytes(23 - len(text))
     return struct.pack(
-        "<15BHHhH B24s11s11s8s3B",
+        "<16BHHhH B24s11s11s8s3B",
         case["board"],
         case["stj"],
         case["time"],
         case["scratch"],
         case["state"],
         case["link"],
+        case["sday"],
         case["result"],
         case["local"],
         case["transport"],
@@ -520,7 +524,8 @@ def fat_date(year: int, month: int, day: int) -> int:
 
 
 def base(rng: random.Random, record: int) -> dict:
-    out = rng.choice((0, 0, rng.randrange(1, 0x10000), record, 0x0100))
+    # OUT stays in the screen or the scratch: SAVE writes the stamp after it.
+    out = rng.choice((0, 0, rng.randrange(0x4000, 0x5700), record, 0x4100))
     ctx = bytes((out & 0xFF, out >> 8)) + bytes(rng.randrange(256) for _ in range(6))
     return {
         "board": rng.randrange(256),
@@ -529,6 +534,8 @@ def base(rng: random.Random, record: int) -> dict:
         "scratch": rng.randrange(256),
         "state": rng.randrange(256),
         "link": rng.choice((0, 0, 1, 2, 3, 0x80)),
+        # SAVE leaves a started CPU game with LINK 0 and its date.
+        "sday": rng.choice((0, 0, 0, 0x7E)),
         "result": rng.choice((0, 0, 0, 1, 3)),
         "local": rng.choice((0, 0, 1, 1, 2, 0x80)),
         "transport": rng.choice((0, 1, 1, 2, 0xFF)),
@@ -562,6 +569,7 @@ def directed(rng: random.Random, record: int) -> list[dict]:
 
     def add(**fields) -> None:
         case = base(rng, record)
+        case["sday"] = 0
         case.update(fields)
         cases.append(case)
 
@@ -577,6 +585,9 @@ def directed(rng: random.Random, record: int) -> list[dict]:
             )
     for length in range(12):
         add(link=0, player=name(rng, length), peer=name(rng, 11 - length))
+    for sday in (1, 0x1F, 0xE0, 0xFF):
+        for local in (0, 1):
+            add(link=0, sday=sday, local=local)
     # Dates: zero day or month, months 13..15, every month both ways.
     for date in (
         fat_date(46, 0, 5),
@@ -609,6 +620,20 @@ def directed(rng: random.Random, record: int) -> list[dict]:
     add(link=0, date=fat_date(0, 1, 9), delta=-1500)
     add(link=0, date=fat_date(46, 11, 30), delta=32767)
     add(link=0, date=fat_date(46, 11, 30), delta=-32768)
+    # The name stamp of a SAVE: every month, day, hour and tens of minutes,
+    # both ends of 2020..2051, and no clock.
+    for year in (0, 39, 40, 41, 46, 70, 71, 72, 127):
+        for month, day in ((1, 1), (12, 31), (0, 5), (7, 0)):
+            add(ctx=bytes((0, 0x50)) + bytes(6), restore=1, delta=0,
+                date=fat_date(year, month, day))
+    for month in range(1, 13):
+        for day in (9, 10, 11, month + 19):
+            add(ctx=bytes((0, 0x51)) + bytes(6), restore=1, delta=0,
+                date=fat_date(46, month, day),
+                ftime=((month * 2 + day) % 24) << 11 | (day * 5 + month) % 60 << 5)
+    for hour, minute in ((0, 0), (9, 9), (10, 10), (23, 59), (12, 40), (18, 30)):
+        add(ctx=bytes((0, 0x52)) + bytes(6), restore=1, delta=1,
+            date=fat_date(46, 11, 30), ftime=hour << 11 | minute << 5 | 29)
     # Result: every notice, colour and skip.
     for text in TEXTS:
         for local in (0, 1, 0x80):
@@ -631,7 +656,7 @@ def directed(rng: random.Random, record: int) -> list[dict]:
         add(link=rng.choice((0, 1)), over=over, result=result, text_on=text_on)
     # CAPTURE: encoder failure, SAVE, checkpoint with every PLAYED input.
     for restore in (0, 1, 0x80, 0xFF):
-        for out in (0, 0x1234, record):
+        for out in (0, 0x4234, record):
             for ply in (0, 1, 0x100, 0xFFFF):
                 for flags in (0, 1, 2, 3, 0xFD, 0xFF):
                     ctx = bytes((out & 0xFF, out >> 8)) + bytes(
@@ -700,15 +725,20 @@ def date_model(date: int, days: int) -> tuple[int, set[str]]:
     return (year << 9 | month << 5 | day) & 0xFFFF, seen
 
 
-def branches(case: dict, want: bytes) -> set[str]:
+def branches(case: dict, want: bytes, match: bool) -> set[str]:
     """Branches of the C reference this case takes (checked on its record)."""
     seen = set()
     stj = want[1 + LOG : 1 + LOG + 32]
     if case["link"]:
         seen.add("start_skip")
+    elif case["sday"]:
+        seen.add("start_skip_cpu")
+        assert stj[20] == 0 and stj[24] == case["sday"], (case, stj.hex())
     else:
         seen.add("start_white" if case["local"] == 0 else "start_black")
-        seen.add("link_mqtt" if case["transport"] == 1 else "link_direct")
+        link = 2 if case["transport"] == 1 else 3 if match and case["castle"] & 1 else 1
+        assert stj[20] == link, (case, stj.hex())
+        seen.add({1: "link_direct", 2: "link_mqtt", 3: "link_match"}[link])
         for key in ("player", "peer"):
             seen.add("name_full" if 0 not in case[key][:10] else "name_short")
         date, more = date_model(case["date"], case["delta"])
@@ -743,6 +773,15 @@ def branches(case: dict, want: bytes) -> set[str]:
         seen.add("encode_failed")
     elif out:
         seen.add("save")
+        date, _ = date_model(case["date"], case["delta"])
+        valid = 40 <= date >> 9 < 72
+        seen.add("stamp" if valid else "stamp_none")
+        date, time = (date, case["ftime"]) if valid else (40 << 9, 0)
+        digits = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+        stamp = "".join(digits[v] for v in (
+            (date >> 9) - 40, date >> 5 & 15, date & 31, time >> 11))
+        stamp += f"{time >> 5 & 63:02d}"
+        assert want[-14:-8] == stamp.encode(), (case, want[-14:-8], stamp)
     elif case["ply"] and not case["flags"] & 2:
         seen.add("write_played")
     elif case["ply"]:
@@ -754,6 +793,7 @@ def branches(case: dict, want: bytes) -> set[str]:
 
 BRANCHES = {
     "start_skip",
+    "start_skip_cpu",
     "start_white",
     "start_black",
     "link_mqtt",
@@ -789,6 +829,8 @@ BRANCHES = {
     "not_flipped",
     "encode_failed",
     "save",
+    "stamp",
+    "stamp_none",
     "write_played",
     "write_over",
     "write_no_ply",
@@ -837,12 +879,12 @@ def build(
     return vector
 
 
-def run(vector: Vector, batch: list[bytes]) -> list[bytes]:
+def run(vector: Vector, batch: list[bytes], timeout=None) -> list[bytes]:
     def seed(patch):
         patch("case_count", len(batch).to_bytes(2, "little"))
         patch("case_data", b"".join(batch))
 
-    ram = vector.run(seed, counter=2_000_000_000)
+    ram = vector.run(seed, counter=2_000_000_000, timeout=timeout)
     data = ram.data("result_data", len(batch) * RECORD)
     return [data[i * RECORD : (i + 1) * RECORD] for i in range(len(batch))]
 
@@ -890,6 +932,7 @@ def main() -> None:
             where = {
                 "BOARD": BOARD,
                 "SCRATCH": scratch,
+                "LINK_MATCH": LINK_MATCH,
                 "PLAYER": aliases["_recovery_player_name"],
                 "PEER": aliases["_recovery_peer_name"],
                 "RESULT_PTR": aliases["_recovery_result_text"],
@@ -907,11 +950,14 @@ def main() -> None:
             records = [record for chunk in want for record in chunk]
             seen: set[str] = set()
             for case, record in zip(script, records):
-                seen |= branches(case, record)
-            assert seen == BRANCHES, (BRANCHES - seen, seen - BRANCHES)
+                seen |= branches(case, record, target == "SpectraNext")
+            expected = BRANCHES | ({"link_match"} if target == "SpectraNext" else set())
+            assert seen == expected, (expected - seen, seen - expected)
             probe_batches = (probe + BATCH - 1) // BATCH
             caught = 0
-            for n, (pattern, repl) in enumerate(MUTANTS):
+            for n, (pattern, repl, *only) in enumerate(MUTANTS):
+                if only and target not in only:
+                    continue
                 assert len(re.findall(pattern, asm)) == 1, ("mutant pattern", pattern)
                 mutated = re.sub(pattern, repl, asm)
                 # Built outside the try: a mutant that does not assemble aborts.
@@ -920,8 +966,10 @@ def main() -> None:
                 )
                 try:
                     for index in range(probe_batches):
-                        compare(run(vector, batches[index]), want[index], "mutant")
-                except AssertionError:
+                        compare(run(vector, batches[index], 20), want[index],
+                                "mutant")
+                # A mutant that unbalances the stack may run away for ever.
+                except (AssertionError, subprocess.TimeoutExpired):
                     caught += 1
                     continue
                 raise AssertionError(f"{target}: mutant {pattern!r} survived")

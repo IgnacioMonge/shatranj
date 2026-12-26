@@ -1,3 +1,4 @@
+#include "check.h"
 #include "pc/client/desktop_session_adapter.h"
 
 #include "common/protocol/platform_protocol.h"
@@ -6,16 +7,6 @@
 #include <cstring>
 
 #include <QCoreApplication>
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 static const DesktopOwnedAction *findAction(const DesktopActionBatch &batch,
                                          uint8_t type)

@@ -108,6 +108,7 @@ extern "C" {
 #define SESSION_DIRECT_HELLO_RETRIES 5u
 #define SESSION_DIRECT_REPLY_RETRIES 5u
 #define SESSION_DIRECT_PING_MISSES 2u
+#define SESSION_DIRECT_HOST_PING_MISSES 3u
 #define SESSION_PAYLOAD_MAX 192u
 #define SESSION_ACTION_CAPACITY 6u
 #define SESSION_DIRECT_TX_CAPACITY_MIN 48u
@@ -254,6 +255,8 @@ typedef struct SessionState {
     uint8_t last_rx_kind;
     uint8_t last_result;
     uint8_t accepted_draw;
+    uint8_t accepted_reset; /* Bit 0: accepted RESET; bit 1: accepted remote TAKEBACK (current_ply + 1). */
+    uint8_t rejected_draw;
     uint8_t delivery_id;
     uint8_t restore_phase;
     uint8_t restore_mask;

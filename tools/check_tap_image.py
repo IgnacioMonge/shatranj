@@ -10,6 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+if __package__:
+    from .next_bundle_codec import CodecError, decompress_classic_zx0
+else:
+    from next_bundle_codec import CodecError, decompress_classic_zx0
+
+
+CLASSIC_PACKED_END = 0xF800
 MAP_SYMBOL = re.compile(r"^(\w+)\s+=\s+\$([0-9A-Fa-f]+)\s+;", re.MULTILINE)
 
 
@@ -79,15 +86,25 @@ def tape_header(
     )
 
 
-def basic_loader(clear_address: int, load_count: int, entry_address: int) -> bytes:
-    body = bytearray((0xFD, 0xB0, 0x22))  # CLEAR VAL "
-    body.extend(str(clear_address).encode("ascii"))
-    body.extend((0x22, 0x3A))
-    for _ in range(load_count):
-        body.extend((0xEF, 0x22, 0x22, 0xAF, 0x3A))  # LOAD "" CODE:
-    body.extend((0xF9, 0xC0, 0xB0, 0x22))  # RANDOMIZE USR VAL "
-    body.extend(str(entry_address).encode("ascii"))
-    body.extend((0x22, 0x0D))
+def basic_loader(
+    clear_address: int, load_count: int, entry_address: int, intro_address: int | None = None,
+) -> bytes:
+    def val(number: int) -> bytes:
+        return b'\xb0"' + str(number).encode("ascii") + b'"'  # VAL "n"
+
+    load = b'\xef""\xaf:'  # LOAD "" CODE:
+    body = b""
+    if intro_address is not None:
+        # Black ink on black paper hides the ROM's "Bytes:" lines.
+        body = b"".join(bytes((token,)) + val(0) + b":" for token in (0xE7, 0xDA, 0xD9))  # BORDER, PAPER, INK
+    body += b"\xfd" + val(clear_address) + b":"  # CLEAR
+    if intro_address is not None:
+        # The first block draws the loading screen. PRINT AT 11,0; keeps the
+        # later "Bytes:" lines on rows 12 and 14, which INTRO leaves alone.
+        body += load + b"\xf9\xc0" + val(intro_address) + b":\xf5\xac" + val(11) + b"," + val(0) + b";:"
+        load_count -= 1
+    body += load * load_count
+    body += b"\xf9\xc0" + val(entry_address) + b"\r"  # RANDOMIZE USR
     return bytes((0, 10)) + len(body).to_bytes(2, "little") + body
 
 
@@ -98,19 +115,26 @@ def code_pair(name: str, payload: bytes, load_address: int) -> bytes:
 
 def validate_classic_boot_tap(
     tap: bytes, boot_code: bytes, boot_org: int, resident_org: int,
-    clear_address: int, entry_address: int,
+    clear_address: int, entry_address: int, packed_org: int | None = None,
+    intro_code: bytes = b"",
 ) -> None:
     blocks = parse_blocks(tap)
-    if len(blocks) != 6:
+    origins = (boot_org, resident_org)
+    if packed_org is not None:
+        origins = (CLASSIC_PACKED_END, boot_org, packed_org)
+    if len(blocks) != 2 + 2 * len(origins):
         raise TapImageError(
-            f"Classic boot TAP must contain BASIC and two CODE pairs, found "
+            f"Classic boot TAP must contain BASIC and {len(origins)} CODE pairs, found "
             f"{len(blocks)} blocks"
         )
     basic_header, basic_data = blocks[0], blocks[1]
     if basic_header[0] != 0 or len(basic_header[1]) != 17 \
             or basic_header[1][0] != 0 or basic_data[0] != 0xFF:
         raise TapImageError("Classic boot TAP does not start with BASIC")
-    expected_loader = basic_loader(clear_address, 2, entry_address)
+    expected_loader = basic_loader(
+        clear_address, len(origins), entry_address,
+        None if packed_org is None else CLASSIC_PACKED_END,
+    )
     if basic_data[1] != expected_loader:
         raise TapImageError("Classic boot BASIC loader bytes differ")
     header = basic_header[1]
@@ -119,7 +143,8 @@ def validate_classic_boot_tap(
             or int.from_bytes(header[15:17], "little") != len(expected_loader):
         raise TapImageError("Classic boot BASIC header differs")
 
-    for index, expected_org in ((2, boot_org), (4, resident_org)):
+    for pair, expected_org in enumerate(origins, 1):
+        index = 2 * pair
         header_flag, code_header = blocks[index]
         data_flag, payload = blocks[index + 1]
         if header_flag != 0 or len(code_header) != 17 or code_header[0] != 3 \
@@ -129,12 +154,23 @@ def validate_classic_boot_tap(
         load_address = int.from_bytes(code_header[13:15], "little")
         if load_address != expected_org or declared != len(payload):
             raise TapImageError("Classic boot TAP CODE order or length differs")
-    if blocks[3][1] != boot_code:
+    if blocks[3 if packed_org is None else 5][1] != boot_code:
         raise TapImageError("Classic boot capsule payload differs")
     if clear_address != boot_org - 1:
         raise TapImageError("Classic boot CLEAR must end immediately below capsule")
-    if entry_address != resident_org:
-        raise TapImageError("Classic boot must enter the resident CRT")
+    if packed_org is None:
+        if intro_code or entry_address != resident_org:
+            raise TapImageError("Classic boot must enter the resident CRT")
+    else:
+        if not intro_code or blocks[3][1] != intro_code:
+            raise TapImageError("Classic INTRO payload differs")
+        if not boot_org <= entry_address < boot_org + len(boot_code):
+            raise TapImageError("Classic unpacker entry outside boot capsule")
+        if (
+            packed_org <= resident_org
+            or packed_org + len(blocks[7][1]) != CLASSIC_PACKED_END
+        ):
+            raise TapImageError("Classic packed CODE span differs")
     if boot_org + len(boot_code) > resident_org:
         raise TapImageError("Classic boot capsule reaches resident ORG")
 
@@ -173,12 +209,15 @@ def validate_image(
     load_org: int | None = None, low_code: bytes = b"",
     boot_code: bytes = b"", boot_org: int | None = None,
     clear_address: int | None = None, entry_address: int | None = None,
+    zx0_map: dict[str, int] | None = None,
+    intro_code: bytes = b"",
 ) -> TapImage:
     data_compiler_tail = required_symbol(symbols, "__data_compiler_tail")
     data_end = required_symbol(symbols, "__DATA_END_tail")
     bss_head = required_symbol(symbols, "__BSS_head")
     ram_end = max(
         required_symbol(symbols, "__BSS_END_tail"),
+        symbols.get("__bss_lib_tail", 0),
         symbols.get("__bss_compiler_tail", 0),
         symbols.get("__bss_user_tail", 0),
     )
@@ -201,7 +240,32 @@ def validate_image(
         raise TapImageError("low CODE section reaches resident ORG")
     expected_payload = low_code + bytes(prefix_size - len(low_code)) + code
 
-    declared, payload = find_code_block(tap, load_org)
+    packed_org = None
+    if zx0_map is None:
+        declared, payload = find_code_block(tap, load_org)
+    else:
+        if not boot_code or low_code or load_org != org or entry_address is not None:
+            raise TapImageError("ZX0 requires a Classic boot capsule and its linked entry")
+        entry_address = required_symbol(zx0_map, "classic_unpack")
+        packed_org = required_symbol(zx0_map, "cbz_source")
+        intro_end = CLASSIC_PACKED_END + len(intro_code)
+        if (
+            required_symbol(zx0_map, "loading_start") != CLASSIC_PACKED_END
+            or required_symbol(zx0_map, "loading_end") != intro_end
+            or intro_end > required_symbol(symbols, "REGISTER_SP")
+        ):
+            raise TapImageError("Classic INTRO span differs from pre-CRT stack space")
+        if required_symbol(zx0_map, "cbz_input_end") != CLASSIC_PACKED_END or \
+                required_symbol(zx0_map, "cbz_size") != len(code):
+            raise TapImageError("Classic decoder limits differ from linked image")
+        packed_size, stream = find_code_block(tap, packed_org)
+        try:
+            payload, consumed = decompress_classic_zx0(stream, max_output=len(code))
+        except CodecError as exc:
+            raise TapImageError(str(exc)) from exc
+        if consumed != packed_size:
+            raise TapImageError("trailing bytes in Classic ZX0 stream")
+        declared = len(payload)
     if declared != len(expected_payload):
         raise TapImageError(
             f"TAP CODE length {declared} != expected {len(expected_payload)}"
@@ -217,7 +281,8 @@ def validate_image(
         if boot_org is None or clear_address is None or entry_address is None:
             raise TapImageError("Classic boot validation arguments are incomplete")
         validate_classic_boot_tap(
-            tap, boot_code, boot_org, org, clear_address, entry_address,
+            tap, boot_code, boot_org, org, clear_address, entry_address, packed_org,
+            intro_code,
         )
 
     return TapImage(
@@ -238,6 +303,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--load-org", type=lambda value: int(value, 0))
     parser.add_argument("--low-code-bin", type=Path)
     parser.add_argument("--boot-bin", type=Path)
+    parser.add_argument("--intro-bin", type=Path)
+    parser.add_argument("--boot-zx0-map", type=Path)
     parser.add_argument("--boot-org", type=lambda value: int(value, 0))
     parser.add_argument("--clearaddr", type=lambda value: int(value, 0))
     parser.add_argument("--usraddr", type=lambda value: int(value, 0))
@@ -255,6 +322,8 @@ def main(argv: list[str]) -> int:
             args.boot_org,
             args.clearaddr,
             args.usraddr,
+            parse_map(args.boot_zx0_map.read_text()) if args.boot_zx0_map else None,
+            args.intro_bin.read_bytes() if args.intro_bin else b"",
         )
     except (OSError, TapImageError) as exc:
         print(f"[ERR] TAP image contract: {exc}", file=sys.stderr)

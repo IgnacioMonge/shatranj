@@ -14,6 +14,7 @@ static unsigned rx_pos, rx_len;
 static uint8_t pump_during_wait;
 static uint8_t continuous_rx;
 static unsigned raw_reads;
+uint8_t setup_restart_requested;
 
 void spectrum_frame_wait(void)
 {
@@ -162,6 +163,20 @@ int main(void)
     pump_during_wait = 0u;
     check(rx_pos == 2u && !spectrum_uart_ready(),
           "flush discards bytes pumped during every frame wait");
+    spectrum_uart_init();
+    memcpy(rx, "AB", 2u);
+    rx_len = 2u;
+    setup_restart_requested = 4u;
+    spectrum_uart_background_pump();
+    check(rx_pos == 0u, "background pump skips HW RX during GAME: CPU");
+    rx_len = 0u;
+    check(!spectrum_uart_ready(), "paused pump leaves the RX ring empty");
+    rx_len = 2u;
+    setup_restart_requested = 0u;
+    spectrum_uart_background_pump();
+    check(rx_pos == 2u && spectrum_uart_ready() &&
+          spectrum_uart_read() == 'A' && spectrum_uart_read() == 'B',
+          "background pump resumes once GAME: CPU ends");
 #ifdef NETCHESSZX_NEXT
     spectrum_uart_init();
     tx_calls = tx_len = 0u;

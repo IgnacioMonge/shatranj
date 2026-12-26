@@ -17,8 +17,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_presence_res import APP_DEFINES, SOURCE, helpers
+from c2asm_calls import APP_DEFINES, SOURCE, helpers
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 ENTRY = "session_presence_reannounce"
 LOG = 0xB000

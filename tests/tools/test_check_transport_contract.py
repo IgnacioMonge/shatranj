@@ -26,7 +26,7 @@ static uint8_t send_local_chat(const char *text)
 }
 """
 
-NET_C = """\
+SCRATCH_C = """\
 char *spectrum_net_payload_scratch(void)
 {
     if (netchesszx_transport_is_mqtt()) {
@@ -34,6 +34,9 @@ char *spectrum_net_payload_scratch(void)
     }
     return (char *)SPECTRUM_MQTT_PACKET_SCRATCH;
 }
+"""
+
+NET_C = SCRATCH_C + """\
 
 #include "spectrum/transport/mqtt_stream_mode.inc"
 
@@ -146,6 +149,7 @@ def tree(
         "src/spectrum/transport/net.c": NET_C
         % {"contract": contract, "asm_stream": asm_stream, "c_stream": c_stream},
         "src/spectrum/transport/mqtt_stream_mode.inc": STREAM_MODE_INC,
+        "src/spectrum/platform/platform.c": SCRATCH_C,
     }
 
 
@@ -185,8 +189,25 @@ class TransportContractGuardTests(unittest.TestCase):
     def test_asm_body_must_compare_before_reading(self):
         self.assert_rejected(tree(asm_stream=ASM_READ_FIRST), "ASM")
 
+    def test_socket_pump_follows_the_same_rule(self):
+        self.run_checker(tree(asm_stream=ASM_OK.replace("_spectrum_uart_read  ", "_spxn_recv")))
+        self.assert_rejected(
+            tree(asm_stream=ASM_READ_FIRST.replace("_spectrum_uart_read  ", "_spxn_recv")), "ASM"
+        )
+
     def test_asm_body_needs_the_stream_max_contract(self):
         self.assert_rejected(tree(contract=""), "MQTT_STREAM_MAX")
+
+    def test_both_scratch_definitions_are_checked(self):
+        active = SCRATCH_C.replace("direct_rx_payload", "SWAP").replace(
+            "SPECTRUM_MQTT_PACKET_SCRATCH", "direct_rx_payload").replace(
+            "SWAP", "SPECTRUM_MQTT_PACKET_SCRATCH")
+        queued = SCRATCH_C.replace("direct_rx_payload", "direct_rx_payload2")
+        for path in ("src/spectrum/transport/net.c", "src/spectrum/platform/platform.c"):
+            for bad in (active, queued):
+                files = tree()
+                files[path] = files[path].replace(SCRATCH_C, bad)
+                self.assert_rejected(files, path)
 
     def test_c_comments_do_not_satisfy_chat_scratch(self):
         self.assert_rejected(tree(scratch="local_chat_buffer"), "scratch")

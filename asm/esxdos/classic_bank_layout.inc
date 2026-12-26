@@ -25,11 +25,11 @@ classic_review_capacity  EQU classic_cache_bank_slots * classic_cache_slot_size
 classic_piece_tail_addr  EQU classic_cache_end
 ; MENU_CONFIG's cold block (option rows, value lists, BOARD line, marker
 ; glyphs) runs from the MOVE_LOG/CHAT_LOG arena, dead while Setup runs. It
-; takes a 384-byte DAT slot right after the third piece set, so the capsule
-; reads it as a fourth set into bank 7's tail (DAT page 7).
+; follows the third piece set in the DAT. The last read fills bank 7's
+; tail, leaving 1061 bytes up to the initial SP while that bank is mapped.
 ; tools/gen_assets.py and tools/gen_ula_3d_kernel.py read these literals.
 classic_menu_cold_dat    EQU 2041
-classic_menu_cold_slot   EQU 384
+classic_menu_cold_slot   EQU 471
 classic_menu_cold_arena  EQU 0x5cb6 ; NETCHESSZX_LOWRAM_MOVE_LOG_ADDR
 classic_menu_cold_bank   EQU classic_cache_bank7
 classic_menu_cold_addr   EQU classic_piece_tail_addr

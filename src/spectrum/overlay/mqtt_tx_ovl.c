@@ -4,6 +4,11 @@
 #include "spectrum/transport/net.h"
 #include "spectrum/config/session.h"
 #include "spectrum/lowram_map.h"
+#if !defined(NETCHESSZX_NEXT) && !defined(NETCHESSZX_HOST_TEST)
+#define MQTT_PUBLISH_BUILDER
+#include "spectrum/transport/mqtt_build.inc"
+#endif
+
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_SPECTRANEXT)
 #include "spectrum/app/time.h"
 
@@ -25,7 +30,7 @@ void spectrum_net_runtime_set_fat_stamp(uint16_t date, uint16_t time)
 }
 
 #ifndef NETCHESSZX_NEXT
-/* Classic RTC: TIME_CONFIG left seconds, minutes, hours and the FAT date
+/* Classic RTC: rtc_probe.asm left seconds, minutes, hours and the FAT date
    in ctx[0..4]. */
 uint8_t mqtt_tx_apply_clock_ovl(void)
 {
@@ -41,6 +46,9 @@ uint8_t mqtt_tx_apply_clock_ovl(void)
 #endif
 
 extern uint16_t mqtt_next_id;
+#ifdef NETCHESSZX_NEXT
+extern uint8_t setup_restart_requested;
+#endif
 extern char line_buf[];
 extern uint8_t read_line(uint16_t frames) __z88dk_fastcall;
 extern void reset_line_buf(void);
@@ -127,6 +135,68 @@ uint8_t mqtt_tx_clock_retry_poll_ovl(void) { return 0u; }
 static const char mqtt_sntp_cfg[] = "AT+CIPSNTPCFG=1,";
 static const char mqtt_sntp_query[] = "AT+CIPSNTPTIME?";
 
+/* The clock retry, the SNTP wait and the SNTP command run in hand-written
+   Z80 on Classic and Next; tests/tools/test_c2asm_mqtt_clock_ovl.py runs them
+   against the C below. A test may predefine 0 for the C. */
+#ifndef MQTT_CLOCK_ASM
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
+#define MQTT_CLOCK_ASM 1
+#else
+#define MQTT_CLOCK_ASM 0
+#endif
+#endif
+
+#if MQTT_CLOCK_ASM
+#if NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR == 0x3c78u
+#define MTX_PKT 0x3c78
+#elif NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR == 0x672bu
+#define MTX_PKT 0x672b
+#else
+#error "MQTT_CLOCK_ASM: unknown overlay scratch address"
+#endif
+#define MTX_CTX NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR
+/* "add a,11 / cp 25" is the timezone range, and RTC falls outside it. */
+typedef char mqtt_clock_asm_contract[
+    NETCHESSZX_TIMEZONE_MIN == -11 && NETCHESSZX_TIMEZONE_MAX == 13 &&
+    NETCHESSZX_TIME_RTC > NETCHESSZX_TIMEZONE_MAX &&
+    (uint16_t)MQTT_TX_PACKET == MTX_PKT ? 1 : -1];
+
+/* L = timezone. Writes "AT+CIPSNTPCFG=1,<zone>" at the packet scratch, zone
+   0 when out of range or RTC; HL = the end of the text. */
+static char *mqtt_format_sntp_cfg_ovl(int8_t timezone) __z88dk_fastcall __naked
+{
+    (void)timezone;
+#asm
+    ld a,l
+    add a,11
+    cp 25
+    jr c,mfs_zone
+    ld l,0
+mfs_zone:
+    ld c,l
+    push bc
+    ld hl,_mqtt_sntp_cfg
+    push hl
+    ld hl,MTX_PKT
+    push hl
+    call _spectrum_append_text
+    pop bc
+    ld a,c
+    or a
+    jp p,mfs_digits
+    ld (hl),0x2d
+    inc hl
+    neg
+mfs_digits:
+    ld c,a
+    ld b,0
+    push bc
+    push hl
+    call _spectrum_append_u16
+    ret
+#endasm
+}
+#else
 static char *mqtt_format_sntp_cfg_ovl(int8_t timezone) __z88dk_fastcall
 {
     char *p = (char *)MQTT_TX_PACKET;
@@ -143,6 +213,7 @@ static char *mqtt_format_sntp_cfg_ovl(int8_t timezone) __z88dk_fastcall
     }
     return spectrum_append_u16(p, (uint8_t)timezone);
 }
+#endif
 
 #ifndef MQTT_TIME_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
@@ -506,6 +577,256 @@ static uint8_t mqtt_time_payload_ovl(const char *p) __z88dk_fastcall
 }
 #endif
 
+#define CLOCK_RETRY_IDLE 0u
+#define CLOCK_RETRY_CONFIG 1u
+#define CLOCK_RETRY_DELAY 2u
+#define CLOCK_RETRY_QUERY 3u
+#define CLOCK_RETRY_CONFIG_WAIT 150u
+#define CLOCK_RETRY_QUERY_WAIT 150u
+#define CLOCK_RETRY_SETTLE_WAIT 100u
+#define CLOCK_RETRY_REPEAT_WAIT 50u
+#define CLOCK_RETRY_QUERY_COUNT 3u
+
+typedef struct mqtt_clock_retry_state {
+    uint16_t ticks;
+    uint8_t phase;
+    uint8_t queries;
+} mqtt_clock_retry_state_t;
+
+#if MQTT_CLOCK_ASM
+typedef char mqtt_clock_retry_asm_contract[
+    offsetof(mqtt_clock_retry_state_t, ticks) == 0 &&
+    offsetof(mqtt_clock_retry_state_t, phase) == 2 &&
+    offsetof(mqtt_clock_retry_state_t, queries) == 3 &&
+    CLOCK_RETRY_IDLE == 0 && CLOCK_RETRY_CONFIG == 1 &&
+    CLOCK_RETRY_DELAY == 2 && CLOCK_RETRY_QUERY == 3 &&
+    CLOCK_RETRY_CONFIG_WAIT == 150 && CLOCK_RETRY_QUERY_WAIT == 150 &&
+    CLOCK_RETRY_SETTLE_WAIT == 100 && CLOCK_RETRY_REPEAT_WAIT == 50 &&
+    CLOCK_RETRY_QUERY_COUNT == 3 ? 1 : -1];
+
+/* HL = the AT command: clear line_buf, send it and CRLF. L = 1 when both
+   went out, else 0. */
+static uint8_t mqtt_send_at_ovl(const char *cmd) __z88dk_fastcall __naked
+{
+    (void)cmd;
+#asm
+    push hl
+    call _reset_line_buf
+    pop hl
+    call _spectrum_uart_send_string
+    ld a,l
+    or a
+    ret z
+    call _spectrum_uart_send_crlf
+    ld a,l
+    or a
+    ret z
+    ld l,1
+    ret
+#endasm
+}
+
+/* HL = frames: read lines until one sets the clock (L = 1) or the frames
+   run out, then L = spectrum_net_runtime_clock_ready(). mqtt_capture_time
+   gives L = 1 when line_buf holds "+CIPSNTPTIME:" with a usable time. */
+static uint8_t mqtt_wait_time_ovl(uint16_t frames) __z88dk_fastcall __naked
+{
+    (void)frames;
+#asm
+mwt_loop:
+    ld a,h
+    or l
+    jp z,_spectrum_net_runtime_clock_ready
+    dec hl
+    push hl
+    ld hl,1
+    call _read_line
+    ld a,l
+    or a
+    call nz,mqtt_capture_time
+    ld a,l
+    or a
+    pop hl
+    jr z,mwt_frame
+    ld l,1
+    ret
+mwt_frame:
+    push hl
+    call _net_wait_frame
+    pop hl
+    jr mwt_loop
+mqtt_capture_time:
+    ld hl,mqtt_sntp_token
+    push hl
+    ld hl,_line_buf
+    push hl
+    call _netchess_after_prefix
+    ld a,h
+    or l
+    jp nz,_mqtt_time_payload_ovl
+    ld l,a
+    ret
+mqtt_sntp_token:
+    DEFM "+CIPSNTPTIME:"
+    DEFB 0
+#endasm
+}
+
+/* The state sits at the address in ctx[0..1]. Phase 0 clears it, then
+   the SNTP configuration goes out; on success CONFIG waits 150 frames. */
+uint8_t mqtt_tx_clock_retry_start_ovl(void) __naked
+{
+#asm
+    ld hl,(MTX_CTX)
+    push hl
+    inc hl
+    inc hl
+    ld (hl),0
+    ld a,(_netchesszx_timezone)
+    ld l,a
+    call _mqtt_format_sntp_cfg_ovl
+    ld hl,MTX_PKT
+    call _mqtt_send_at_ovl
+    pop de
+    ld a,l
+    or a
+    ret z
+    ex de,hl
+    ld (hl),150
+    inc hl
+    ld (hl),0
+    inc hl
+    ld (hl),a
+    inc hl
+    ld (hl),0
+    ld l,a
+    ret
+#endasm
+}
+
+/* One frame of the retry. L = 1 while it goes on, 0 once idle. */
+uint8_t mqtt_tx_clock_retry_poll_ovl(void) __naked
+{
+#asm
+    ld hl,(MTX_CTX)
+    inc hl
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,mcr_ret
+    dec hl
+    dec hl
+    cp 2
+    jr nz,mcr_read
+; DELAY: count down, then query.
+    call mcr_tick
+    jr nz,mcr_one
+    push hl
+    ld hl,_mqtt_sntp_query
+    call _mqtt_send_at_ovl
+    ld a,l
+    pop hl
+    inc hl
+    inc hl
+    or a
+    jr z,mcr_idle
+    inc hl
+    inc (hl)
+    dec hl
+    ld (hl),3
+    ld de,150
+    jr mcr_ticks
+mcr_read:
+    push hl
+    ld hl,0
+    call _read_line
+    ld a,l
+    or a
+    jr z,mcr_count
+    pop hl
+    push hl
+    inc hl
+    inc hl
+    ld a,(hl)
+    dec a
+    jr nz,mcr_capture
+; CONFIG: an OK starts the settle delay.
+    ld hl,mcr_ok
+    push hl
+    ld hl,_line_buf
+    push hl
+    call _netchess_after_prefix
+    ld a,h
+    or l
+    jr z,mcr_count
+    pop hl
+    ld de,100
+    jr mcr_delay
+mcr_capture:
+    call mqtt_capture_time
+    ld a,l
+    or a
+    jr z,mcr_count
+    pop hl
+    inc hl
+    inc hl
+    jr mcr_idle
+mcr_count:
+    pop hl
+    call mcr_tick
+    jr nz,mcr_one
+    inc hl
+    inc hl
+    ld a,(hl)
+    dec a
+    jr z,mcr_idle
+    inc hl
+    ld a,(hl)
+    dec hl
+    cp 3
+    jr z,mcr_idle
+    dec hl
+    dec hl
+    ld de,50
+; HL = the state, DE = frames: wait in DELAY.
+mcr_delay:
+    inc hl
+    inc hl
+    ld (hl),2
+; HL = the phase, DE = frames.
+mcr_ticks:
+    dec hl
+    ld (hl),d
+    dec hl
+    ld (hl),e
+mcr_one:
+    ld l,1
+    ret
+; HL = the phase.
+mcr_idle:
+    xor a
+    ld (hl),a
+mcr_ret:
+    ld l,a
+    ret
+; HL = the state: ticks - 1, Z when it reaches 0. HL survives.
+mcr_tick:
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    dec de
+    ld (hl),d
+    dec hl
+    ld (hl),e
+    ld a,d
+    or e
+    ret
+mcr_ok:
+    DEFM "OK"
+    DEFB 0
+#endasm
+}
+#else
 static uint8_t mqtt_capture_time_ovl(void)
 {
     /* ATE0 lines start with the response token; mqtt_time_payload_ovl still
@@ -524,22 +845,6 @@ static uint8_t mqtt_send_at_ovl(const char *cmd) __z88dk_fastcall
     return (uint8_t)(spectrum_uart_send_string(cmd) &&
                      spectrum_uart_send_crlf());
 }
-
-#define CLOCK_RETRY_IDLE 0u
-#define CLOCK_RETRY_CONFIG 1u
-#define CLOCK_RETRY_DELAY 2u
-#define CLOCK_RETRY_QUERY 3u
-#define CLOCK_RETRY_CONFIG_WAIT 150u
-#define CLOCK_RETRY_QUERY_WAIT 150u
-#define CLOCK_RETRY_SETTLE_WAIT 100u
-#define CLOCK_RETRY_REPEAT_WAIT 50u
-#define CLOCK_RETRY_QUERY_COUNT 3u
-
-typedef struct mqtt_clock_retry_state {
-    uint16_t ticks;
-    uint8_t phase;
-    uint8_t queries;
-} mqtt_clock_retry_state_t;
 
 static mqtt_clock_retry_state_t *mqtt_clock_retry_state_ovl(void)
 {
@@ -630,6 +935,7 @@ static uint8_t mqtt_wait_time_ovl(uint16_t frames) __z88dk_fastcall
     }
     return spectrum_net_runtime_clock_ready();
 }
+#endif
 
 #ifdef NETCHESSZX_NEXT
 #ifdef NETCHESSZX_HOST_TEST
@@ -728,6 +1034,10 @@ uint8_t mqtt_tx_sync_time_ovl(void)
         if (rtc_selected) {
             timezone = netchesszx_timezone_last;
             netchesszx_timezone = timezone;
+        }
+        /* Offline cold-boot probe (SETUP_LINK_OFFLINE_BIT): never stall on SNTP AT. */
+        if (setup_restart_requested & 0x02u) {
+            return 0u;
         }
     }
 #endif

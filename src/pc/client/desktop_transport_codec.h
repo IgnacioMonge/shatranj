@@ -51,6 +51,13 @@ public:
     void clearMqtt();
     void clear();
 
+    struct MqttFeedEvent {
+        QByteArray packet;
+        uint16_t discardedQos1PacketId = 0u;
+    };
+
+    QVector<MqttFeedEvent> feedMqttOrdered(const QByteArray &data,
+                                           bool *malformed);
     QVector<QByteArray> feedMqtt(const QByteArray &data,
                                  bool *malformed,
                                  QVector<uint16_t> *discardedQos1Ids = nullptr);

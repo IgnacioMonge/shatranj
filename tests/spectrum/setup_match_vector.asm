@@ -38,21 +38,23 @@ PUBLIC _edit_buf
 PUBLIC _edit_max
 PUBLIC _spectrum_next_3d_start_view
 PUBLIC _netchesszx_audio_mute
+PUBLIC _netchesszx_cpu_level
+PUBLIC _setup_restart_requested
 PUBLIC _netchesszx_review_flags
 PUBLIC _netchesszx_review_every_x
 
 EXTERN _setup_step_ovl_entry
 EXTERN _setup_compute_visible_ovl_entry
+EXTERN setup_row_step
 
 INCLUDE "asm/app/link_match_layout.inc"
 
 CTX_KEY EQU 0x5fe0
+test_visible_out EQU CTX_KEY
 CTX_CLEAR EQU 0x5fe3
 CTX_FLAGS EQU 0x5fe6
 CTX_NOTICE EQU 0x5fe5
 
-KEY_UP EQU 0x81
-KEY_DOWN EQU 0x82
 KEY_LEFT EQU 0x83
 KEY_RIGHT EQU 0x84
 
@@ -125,15 +127,14 @@ test_start:
     cp LINK_FOCUS_MQTT
     jp nz, test_bad_cycle
 
-    ; CREATE, first LINK answer MATCH over a stale MQTT choice: DIRECT plus
-    ; the flag, both endpoint rows answered, cursor straight to TIME.
+    ; CREATE, stepping LINK from DIRECT to MATCH: DIRECT plus the flag, both
+    ; endpoint rows answered, cursor stays on LINK.
     xor a
     ld (_setup_choice), a
     ld (LINK_MATCH), a
-    ld a, 1
     ld (_setup_choice + 1), a
-    ld a, LINK_FOCUS_MATCH
-    call test_select_link_fresh
+    ld a, LINK_FOCUS_DIRECT
+    call test_select_link_step
     ld a, (LINK_MATCH)
     cp 1
     jp nz, test_bad_create_match
@@ -145,7 +146,7 @@ test_start:
     cp 0x0e
     jp nz, test_bad_create_match
     ld a, (_setup_cursor)
-    cp 4
+    cp 1
     jp nz, test_bad_create_match
     ld a, (_setup_room_editing)
     or a
@@ -153,15 +154,17 @@ test_start:
 
     ; Navigation reaches the CODE row (2) but never PORT (3): TIME up is
     ; CODE, CODE up is LINK.
-    ld hl, 0x001f
+    ld a, 4
+    ld (_setup_cursor), a
+    ld hl, 0x0fff
     ld (_setup_visible_mask), hl
-    ld a, KEY_UP
-    call test_step
+    xor a
+    call test_nav
     ld a, (_setup_cursor)
     cp 2
     jp nz, test_bad_nav
-    ld a, KEY_UP
-    call test_step
+    xor a
+    call test_nav
     ld a, (_setup_cursor)
     cp 1
     jp nz, test_bad_nav
@@ -259,24 +262,26 @@ test_start:
     ld a, 1
     ld (_setup_cursor), a
 
-    ; JOIN+MATCH needs no IP either.
+    ; JOIN+MATCH needs no IP either: stepping DIRECT -> MATCH answers rows 2-3
+    ; and keeps cursor on LINK.
     ld a, 1
     ld (_setup_choice), a
     xor a
     ld (_netchesszx_direct_host), a
     ld (LINK_MATCH), a
-    ld a, LINK_FOCUS_MATCH
-    call test_select_link_fresh
+    ld (_setup_choice + 1), a
+    ld a, LINK_FOCUS_DIRECT
+    call test_select_link_step
     ld a, (_setup_cursor)
-    cp 4
+    cp 1
     jp nz, test_bad_join_match
     ld a, (_setup_defined_mask)
     and 0x0c
     cp 0x0c
     jp nz, test_bad_join_match
 
-    ; A complete JOIN+MATCH menu reveals ACTION with an empty IP; the same
-    ; record as plain DIRECT does not.
+    ; A complete JOIN menu shows ACTION in MATCH and in DIRECT, also while
+    ; the IP is missing (TIME_CONFIG stops SAVE and START there).
     ld a, 1
     ld (LINK_MATCH), a
     ld bc, 0x03df
@@ -286,15 +291,15 @@ test_start:
     jp z, test_bad_join_action
     xor a
     ld (LINK_MATCH), a
-    ld bc, 0x03df
+    ld bc, 0x03d3
     call test_visible
     ld a, h
     and 0x04
-    jp nz, test_bad_join_action
+    jp z, test_bad_join_action
 
     ; CREATE DIRECT -> MATCH changes only the flag. It must still count as a
-    ; change: MATCH answers the endpoint rows itself and clears from row 2;
-    ; the cursor stays on LINK (an unchanged LINK would clear nothing).
+    ; change: MATCH answers the endpoint rows itself and requests endpoint
+    ; redraw (0xfe); the cursor stays on LINK.
     xor a
     ld (_setup_choice), a
     ld (_setup_choice + 1), a
@@ -302,9 +307,8 @@ test_start:
     ld (LINK_MATCH), a
     ld a, 1
     ld (_setup_cursor), a
-    ld hl, 0x0007
+    ld hl, 0x0fff
     ld (_setup_defined_mask), hl
-    ld hl, 0x001f
     ld (_setup_visible_mask), hl
     ld a, LINK_FOCUS_DIRECT
     ld (LINK_FOCUS), a
@@ -314,7 +318,7 @@ test_start:
     cp 1
     jp nz, test_bad_flag_change
     ld a, (CTX_CLEAR)
-    cp 2
+    cp 0xfe
     jp nz, test_bad_flag_change
     ld a, (_setup_defined_mask)
     and 0x0c
@@ -410,11 +414,11 @@ test_start:
     ld a, (CTX_NOTICE)
     or a
     jp nz, test_bad_no_match
-    ld a, KEY_DOWN
+    ld a, KEY_LEFT
     call test_step
     ld a, (_setup_cursor)
-    cp 1
-    jp z, test_bad_no_match
+    or a
+    jp nz, test_bad_no_match
     ld a, (CTX_NOTICE)
     cp 1
     jp nz, test_bad_no_match
@@ -444,12 +448,11 @@ test_start:
     xor a
     jr test_store_result
 
-; A = LINK focus. Fresh menu with GAME answered, cursor on LINK, then SELECT.
-test_select_link_fresh:
+; A = current LINK focus. Complete menu with cursor on LINK, then SELECT.
+test_select_link_step:
     ld (LINK_FOCUS), a
-    ld hl, 0x0001
+    ld hl, 0x0fff
     ld (_setup_defined_mask), hl
-    ld hl, 0x0003
     ld (_setup_visible_mask), hl
     ld a, 1
     ld (_setup_cursor), a
@@ -461,10 +464,15 @@ test_step:
     ld (CTX_KEY), a
     jp _setup_step_ovl_entry
 
+; A = 0 up / 1 down, the row walk MENU_CONFIG gives UP and DOWN.
+test_nav:
+    call setup_row_step
+    ld (_setup_cursor), a
+    ret
+
 ; BC = defined mask. Returns HL = visible mask.
 test_visible:
     ld (test_visible_out), bc
-    ld de, test_visible_out
     call _setup_compute_visible_ovl_entry
     ld hl, (test_visible_out)
     ret
@@ -507,8 +515,6 @@ test_result:
     defb 0xff
 test_port_default:
     defb "5000", 0
-test_visible_out:
-    defw 0
 
 _setup_choice:
     defs 7, 0
@@ -544,6 +550,9 @@ _netchesszx_direct_port:
     defw 5000
 _spectrum_next_3d_start_view:       ; VIEW 2D/3D (Spectranext has the ULA 3D board)
     defb 0
+_setup_restart_requested:
+    defb 0
+_netchesszx_cpu_level:
 _netchesszx_audio_mute:             ; SOUND ON/OFF
     defb 0
 _netchesszx_review_flags:

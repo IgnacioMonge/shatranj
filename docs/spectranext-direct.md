@@ -26,7 +26,7 @@ No `%fs`, no installer and no copy to local XFS run.
 
 The Spectranext TAP (`tools/package_spectranext_tap.py`) loads its CODE, then
 the installer's picture (`assets/spectrum/installer.scr`) as SCREEN$, pauses
-two seconds and starts, as SpecTalkZX does; the installed copy uses the same
+half a second and starts, as SpecTalkZX does; the installed copy uses the same
 TAP.
 
 ## Publication
@@ -38,18 +38,20 @@ Releases publish the folder at the root of the public GitHub Pages site,
 `https://ignaciomonge.github.io/shatranj/`, with the landing page as its
 `index.html`; the guided installer lives under `install/` (the SpecTalkZX
 layout). `make spectranext-pages SPXN_DIR=...` assembles that tree in
-`build/spectranext-pages/`; publish it as one Pages deployment. Pages serves
-each file with `Cache-Control: max-age=600`, so for up to ten minutes after an
-update a start may combine cached and new files. The OVL atlas fingerprint
-rejects an OVL that does not match the TAP; a stale DAT beside a new TAP is
-not detected. This residual risk is accepted, as in SpecTalkZX.
+`build/spectranext-pages/`; publish it as one Pages deployment. Pages serves each file with `Cache-Control: max-age=600`, so for up to ten
+minutes after an update a start may combine cached and new files. Startup
+verifies both `SHATRANJ.OVL` and `SHATRANJ.DAT` against the build's atlas
+fingerprint and fills the five CPU-borrowed overlay pages from `SHATRANJ.DAT`
+(omitted from `SHATRANJ.OVL` to avoid storing them twice), so a stale OVL or
+DAT fails closed at boot; a stale TAP without matching OVL or DAT is also
+rejected by the fingerprint check.
 
 Before a release date is known, keep the changes under `Unreleased`, set
 `VERSION` to the candidate version, and stage locally without a dated entry:
 
 ```sh
 make spectranext-port-build spectranext-direct SPXN_DIR=/path/to/SpectraNext/driver
-python3 tools/build_spectranext_pages.py --preview-codename "Move by Move"
+python3 tools/build_spectranext_pages.py --preview-codename "Thinking Ahead"
 python3 tests/tools/test_spectranext_pages.py
 ```
 

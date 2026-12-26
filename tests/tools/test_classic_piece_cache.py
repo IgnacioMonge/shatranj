@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from test_classic_boot import assemble
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 
 
 HARNESS = r"""
@@ -15,7 +15,6 @@ ORG 0x8000
 DEFC NETCHESSZX_CLASSIC_BOOT = 1
 DEFC _spectrum_classic_128k = 0xfa00
 DEFC ovl_piece_cache_ready = 0xfa01
-DEFC asset_set_index = 0xfa02
 DEFC ovl_handle = 0xfa03
 DEFC asset_load_addr = 0x6001
 DEFC asset_piece_offset = 889
@@ -115,6 +114,7 @@ isr:
     ei
     reti
 ovl_close_overlay_file:
+    ld a, 0xee
     ld hl, metadata
     inc (hl)
     ret
@@ -224,9 +224,10 @@ emit_char:
 def main():
     source = (ROOT / "asm/esxdos/overlay_loader.asm").read_text()
     piece = source.split("_netchesszx_piece_set_load:", 1)[1].split(
-        "IFNDEF NETCHESSZX_CLASSIC_BOOT\n_spectrum_assets_fatal:", 1)[0]
+        "IFNDEF NETCHESSZX_CLASSIC_BOOT\nIFDEF NETCHESSZX_SPECTRANEXT\n"
+        "SECTION spxn_boot\nENDIF\n_spectrum_assets_fatal:", 1)[0]
     results = source.split("assets_success:", 1)[1].split(
-        "assets_fail_close:", 1)[0]
+        "IFNDEF NETCHESSZX_SPECTRANEXT\nassets_fail_close:", 1)[0]
     failure = source.split("assets_fail:\n", 1)[1].split(
         "_netchesszx_piece_set_load:", 1)[0]
     copy = source.split("ovl_bank_copy:", 1)[1].split("ovl_bank_ports:", 1)[0]

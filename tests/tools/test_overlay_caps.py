@@ -182,6 +182,32 @@ def main() -> int:
             f"unassigned overlay source: {unassigned.relative_to(fixture).as_posix()}"
             in result.stderr
         )
+        unassigned.unlink()
+        # Any overlay source outside the known folders and names is reported,
+        # every symbol of an EXTERN list counts, and a shared source answers
+        # to each overlay that links it.
+        unknown = fixture / "asm/overlay/future/probe.asm"
+        unknown.parent.mkdir(parents=True)
+        unknown.write_text("", encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1
+        assert "unassigned overlay source: asm/overlay/future/probe.asm" in result.stderr
+        unknown.unlink()
+        assembly = fixture / "asm/overlay/mqtt_connect/probe.asm"
+        assembly.write_text(
+            "EXTERN _spectrum_append_text, _spectrum_uart_flush ; two\n", encoding="utf-8")
+        shared = fixture / "asm/overlay/edit/edit_buf.asm"
+        shared.parent.mkdir(parents=True)
+        shared.write_text("EXTERN _edit_len, _edit_pos\n", encoding="utf-8")
+        result = run_checker(fixture, policy)
+        assert result.returncode == 1 and "unassigned" not in result.stderr
+        assert ("overlay mqtt_connect: asm/overlay/mqtt_connect/probe.asm imports "
+                "_spectrum_uart_flush (uart)") in result.stderr
+        for group in ("setup", "time_config"):
+            assert (f"overlay {group}: asm/overlay/edit/edit_buf.asm imports "
+                    "_edit_pos (resident)") in result.stderr
+        assembly.unlink()
+        shared.unlink()
         # Every new study group must be checked in both C and ASM sources.
         for group in ("review_io", "review", "study", "review_pgn",
                       "pgn_text", "pgn_tag", "pgn_san"):

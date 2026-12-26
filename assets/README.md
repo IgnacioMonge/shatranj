@@ -22,6 +22,17 @@ The current Spectrum renderer uses 16x16 pixel board squares, so these sprites
 drop directly into the board path without rescaling. Compression is intentionally
 disabled until the visual set is validated on hardware.
 
+## Classic loading screen
+
+[`spectrum/loading.bin`](spectrum/loading.bin) stores the white pawn, black
+pawn and shared mask in that order. Each pawn is 12×23 pixels, centered
+in 16 bits per row, MSB first. The three planes take 138 bytes.
+
+INTRO pads each row to three bytes and builds eight horizontal shifts in
+the hidden upper third of the screen. The same two drawings move two pixels
+per step, with both bases at y=158 throughout the 20-step turn. The mask
+hides the rear pawn at crossings. The only caption is `loading`.
+
 ## Torneo pieces for the ULA 3D board
 
 The [Torneo set](spectrum/board3d_sets/torneo/) includes six editable

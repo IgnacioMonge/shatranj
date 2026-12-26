@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -88,7 +88,7 @@ int main(int argc, char **argv)
 HARNESS = r"""
 SECTION code_user
 EXTERN ENTRY
-PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
+PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 
 test_start:
@@ -289,6 +289,7 @@ def directed_wires() -> list[tuple[str, bytes, bool | None]]:
         ("duplicate white king", 8, 0x0F, 0x60),
         ("white pawn on rank 8", 0, 0x0F, 0x10),
         ("black pawn on rank 1", 31, 0xF0, 0x08),
+        ("33 pieces", 8, 0x0F, 0x20),
         ("idle king in check", 26, 0x0F, 0xC0),
     )
     for name, offset, mask, value in negatives:
@@ -490,7 +491,7 @@ def compile_z80(source: Path, output: Path, *extra: str) -> None:
         "-DNETCHESSZX_RECOVERY",
         "-DNETCHESSZX_FIXED_LOW_RAM",
         f"-I{ROOT / 'src'}",
-        f"-custom-copt-rules={ROOT / 'tools/netchesszx_overlay_copt'}",
+        f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
         *extra,
         "-S",
         str(source),

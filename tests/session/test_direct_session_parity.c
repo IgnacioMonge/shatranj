@@ -7,10 +7,17 @@
 volatile uint8_t
     netchesszx_host_overlay_context[SPECTRUM_OVERLAY_CONTEXT_SIZE];
 uint8_t spectrum_journal_pend, spectrum_journal_warning;
+uint8_t mqtt_payload_count;
 uint8_t spectrum_stj_info_load[33];
 static uint8_t host_stj_info_clears, host_stj_info_arms;
 void spectrum_stj_info_clear(void) { ++host_stj_info_clears; }
 void spectrum_stj_info_arm(void) { ++host_stj_info_arms; }
+void spectrum_journal_new_game(void)
+{
+    spectrum_journal_pend = 0x80u;
+    spectrum_journal_warning = 0u;
+    spectrum_stj_info_clear();
+}
 #ifdef NETCHESSZX_NEXT
 uint8_t net_uart_flow_supported(void) { return 0u; }
 void net_uart_flow_enable(void) {}
@@ -1764,7 +1771,7 @@ void spectrum_gui_notify_msg(uint16_t packed)
         break;
     }
 
-    if (kind > SPECTRUM_GUI_MSG_KIND_SUCCESS) {
+    if (kind > SPECTRUM_GUI_MSG_KIND_ERROR_BRIEF) {
         host_failed = 1u;
     }
     if (!host_ready_seen && netchesszx_session_peer_ready() &&
@@ -2604,7 +2611,7 @@ static void check_turn_grant_clears_stale_cursor(void)
     local_turn = 0u;
     host_redraw_square_calls = 0u;
 
-    turn_set_notice(1u, 0u);
+    turn_set_notice(TURN_NOTICE(1u, 0u));
     check(host_redraw_square_calls != 0u && spectrum_ux_selected_position() == 0xffffu,
           "turn grant clears stale board cursor before repositioning");
 
@@ -2635,7 +2642,12 @@ static void check_setup_preview_skips_first_start_redraw(void)
     check(host_animate_calls == 0u && host_pieces_visible,
           "first start keeps setup pieces without redraw");
 
+    game_start_state();
+    check(host_animate_calls == 1u && host_pieces_visible,
+          "RESET during play animates the pieces");
+
     host_animate_calls = 0u;
+    netchesszx_session_state.game_status_active = 0u;
     netchesszx_session_state.game_over = 1u;
     host_status_phase_calls = 0u;
     game_start_state();
@@ -2643,6 +2655,14 @@ static void check_setup_preview_skips_first_start_redraw(void)
           "GAME START paints the status and turn once");
     check(host_animate_calls == 1u && host_pieces_visible,
           "rematch still animates pieces onto the board");
+
+    netchesszx_session_state.game_status_active = 0u;
+    netchesszx_session_state.game_over = 0u;
+    host_pieces_visible = 0u;
+    host_animate_calls = 0u;
+    game_start_state();
+    check(host_animate_calls == 1u && host_pieces_visible,
+          "first start reveals a hidden board without a flip");
 
     netchesszx_session_state.game_status_active = 0u;
     netchesszx_session_state.game_over = 0u;
@@ -3510,7 +3530,7 @@ static void check_takeback_board_lost(void)
     spectrum_board_reset();
     netchesszx_session_state.game_status_active = 1u;
     netchesszx_session_state.game_ply = 2u;
-    takeback_snapshot_save(2u, 0u);
+    takeback_snapshot_save(2u);
     netchesszx_session_state.takeback_pending_ply = 2u;
     confirm_action = CONFIRM_TAKEBACK_ACCEPT;
     spectrum_board_host_fail = 1u;
@@ -3527,7 +3547,8 @@ static void check_takeback_board_lost(void)
     netchesszx_session_peer_mark_ready();
     netchesszx_session_state.game_status_active = 1u;
     netchesszx_session_state.game_ply = 2u;
-    takeback_snapshot_save(2u, 1u);
+    takeback_snapshot_save(2u);
+    takeback_snapshot_local = 1u;
     netchesszx_session_state.takeback_pending_ply = 2u;
     check(session_control_handle_event(NETCHESSZX_SESSION_EVENT_ACK_MOVE,
                                        (char *)"ACK 2") ==
@@ -4223,6 +4244,81 @@ static void check_load_newer_version(void)
 }
 #endif
 
+static void check_move_blocked_during_load_pending(void)
+{
+    DirectParityTrace trace;
+    netchesszx_session_ping_t ping;
+    char move1[] = "MOVE 1 e2e4";
+    char move2[] = "MOVE 2 e7e5";
+    char dup1[] = "MOVE 1 e2e4";
+    uint8_t rc;
+
+    /* A5: with local RQ pending (RESTORE_TX_PENDING = 0x80), a fresh MOVE must
+       be NACKed BUSY without advancing the board or clearing the mask. */
+    memset(&trace, 0, sizeof(trace));
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    host_trace = &trace;
+    host_failed = 0u;
+    host_fail_length = 0u;
+    confirm_action = CONFIRM_NONE;
+    local_turn = 0u;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_status_active = 1u;
+    netchesszx_session_state.game_over = 0u;
+    netchesszx_session_state.game_ply = 0u;
+    netchesszx_session_state.restore_rx_mask = RESTORE_TX_PENDING;
+    spectrum_board_reset();
+    netchesszx_session_ping_reset(&ping);
+    trace.count = 0u;
+    rc = session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, move1, &ping);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.game_ply == 0u &&
+              netchesszx_session_state.restore_rx_mask == RESTORE_TX_PENDING &&
+              trace.count == 1u &&
+              strcmp(trace.observations[0].payload, "NACK 1 BUSY") == 0,
+          "A5 DIRECT fresh MOVE during local RQ pending returns NACK BUSY");
+
+    /* Duplicate already-committed MOVE during RESTORE_TX_PENDING still ACKs. */
+    netchesszx_session_state.game_ply = 1u;
+    trace.count = 0u;
+    rc = session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, dup1, &ping);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.game_ply == 1u &&
+              netchesszx_session_state.restore_rx_mask == RESTORE_TX_PENDING &&
+              trace.count == 1u &&
+              strcmp(trace.observations[0].payload, "ACK 1") == 0,
+          "A5 DIRECT duplicate MOVE during local RQ pending still ACKs");
+
+    /* Fresh MOVE during remote RESTORE_RX_RECEIVE (0x10) also NACKs BUSY. */
+    netchesszx_session_state.restore_rx_mask = RESTORE_RX_RECEIVE;
+    trace.count = 0u;
+    rc = session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, move2, &ping);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.game_ply == 1u &&
+              netchesszx_session_state.restore_rx_mask == RESTORE_RX_RECEIVE &&
+              trace.count == 1u &&
+              strcmp(trace.observations[0].payload, "NACK 2 BUSY") == 0,
+          "A5 DIRECT fresh MOVE during RESTORE_RX_RECEIVE returns NACK BUSY");
+
+    /* Once applied (RESTORE_RX_APPLIED = 0x20), a fresh MOVE is accepted. */
+    netchesszx_session_state.game_ply = 0u;
+    netchesszx_session_state.restore_rx_mask = RESTORE_RX_APPLIED;
+    local_turn = 0u;
+    spectrum_board_reset();
+    strcpy(move1, "MOVE 1 e2e4");
+    trace.count = 0u;
+    rc = session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, move1, &ping);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.game_ply == 1u &&
+              trace.count >= 1u &&
+              strcmp(trace.observations[trace.count - 1u].payload, "ACK 1") == 0,
+          "A5 DIRECT fresh MOVE after RESTORE_RX_APPLIED is accepted");
+    host_trace = 0;
+}
+
 int main(int argc, char **argv)
 {
     DirectParityTrace reference;
@@ -4282,6 +4378,7 @@ int main(int argc, char **argv)
     check_mqtt_peer_identity_reset();
     check_direct_guest_disconnect_forgets_side();
     check_disconnect_clears_cursor();
+    check_move_blocked_during_load_pending();
     for (i = 0u; i < direct_parity_scenario_count; ++i) {
         const DirectParityScenario *scenario = &direct_parity_scenarios[i];
 

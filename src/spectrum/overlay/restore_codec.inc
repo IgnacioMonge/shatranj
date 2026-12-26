@@ -296,7 +296,7 @@ static uint8_t restore_unpack_wire(spectrum_board_snapshot_t *snap,
     inc hl
     or (hl)
     push de                     ; keep snap; restore_unpack_fail pops it
-    jr z,restore_unpack_fail    ; meta == 0
+    jp z,restore_unpack_fail    ; meta == 0, out of jr range
     ld a,d
     or e
     jr z,restore_unpack_fail
@@ -345,7 +345,7 @@ restore_unpack_pair:
     djnz restore_unpack_pair
     ex de,hl                    ; HL = cells + 64, scanned downwards
     ld de,0xffff                ; D = white king square, E = black king square
-    ld b,64                     ; square = B - 1
+    ld bc,0x401f                ; square = B - 1; C - 1 = 30 pieces besides the kings
 restore_unpack_scan:
     dec hl
     ld a,(hl)
@@ -353,6 +353,10 @@ restore_unpack_scan:
     jr z,restore_unpack_white_king
     cp 'k'
     jr z,restore_unpack_black_king
+    cp '.'
+    jr z,restore_unpack_scan_next
+    dec c
+    jr z,restore_unpack_fail    ; more than 32 pieces: Next has 32 sprites
     or 0x20
     cp 'p'
     jr nz,restore_unpack_scan_next
@@ -566,6 +570,7 @@ static uint8_t restore_unpack_wire(spectrum_board_snapshot_t *snap,
     uint8_t black_kings = 0u;
     uint8_t white_king_sq = 0u;
     uint8_t black_king_sq = 0u;
+    uint8_t pieces = 0u;
     char piece;
 
     if (snap == 0 || meta == 0 || restore_wire[43] != NETCHESSZX_SAVE_WIRE_VERSION ||
@@ -592,6 +597,9 @@ static uint8_t restore_unpack_wire(spectrum_board_snapshot_t *snap,
     }
     for (i = 0u; i < 64u; ++i) {
         piece = snap->cells[i];
+        if (piece != '.') {
+            ++pieces;
+        }
         if (piece == 'K') {
             ++white_kings;
             white_king_sq = i;
@@ -603,7 +611,8 @@ static uint8_t restore_unpack_wire(spectrum_board_snapshot_t *snap,
             return 0u;
         }
     }
-    if (white_kings != 1u || black_kings != 1u) {
+    /* Next draws the pieces from 32 sprites. */
+    if (white_kings != 1u || black_kings != 1u || pieces > 32u) {
         return 0u;
     }
     packed = restore_wire[32];

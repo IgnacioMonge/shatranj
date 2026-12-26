@@ -150,6 +150,12 @@ def make_report(args: argparse.Namespace) -> dict[str, object]:
         "ovl": file_size(args.ovl),
         "dat": file_size(args.dat),
     }
+    if args.next_artifacts:
+        nex, extension = args.next_artifacts
+        artifacts["nex"] = nex.stat().st_size
+        artifacts["next_extension"] = extension.stat().st_size
+        if not artifacts["nex"] or not artifacts["next_extension"]:
+            raise SystemExit("Next NEX and extension must both be non-empty")
     overlay_sizes = read_overlay_sizes(args.overlay_sizes)
 
     report: dict[str, object] = {
@@ -277,7 +283,12 @@ def compare_reports(
         ("CODE_FULL", (("code", "full_bytes"),), "max", "bytes"),
         ("TAP", (("artifacts", "tap"),), "max", "bytes"),
         ("OVL_FILE", (("artifacts", "ovl"),), "max", "bytes"),
+        ("NEX", (("artifacts", "nex"),), "max", "bytes"),
+        ("NEXT_EXTENSION", (("artifacts", "next_extension"),), "max", "bytes"),
     ]
+
+    if "classic_cache" in baseline or "classic_cache" in current:
+        checks.append(("DAT", (("artifacts", "dat"),), "max", "bytes"))
 
     for label, paths, direction, style in checks:
         before = metric_first(baseline, paths)
@@ -374,6 +385,8 @@ def print_summary(report: dict[str, object]) -> None:
             dat=artifacts["dat"],
         )
     )
+    if "nex" in artifacts:
+        print(f"[SIZE] NEX {artifacts['nex']} bytes, NEXT_EXTENSION {artifacts['next_extension']} bytes")
     if isinstance(overlays, dict) and overlays:
         parts = [f"{name} {size}" for name, size in overlays.items() if name != "total"]
         print("[SIZE] OVL: " + ", ".join(parts))
@@ -400,6 +413,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tap", type=Path, required=True)
     parser.add_argument("--ovl", type=Path, required=True)
     parser.add_argument("--dat", type=Path, required=True)
+    parser.add_argument("--next-artifacts", type=Path, nargs=2, metavar=("NEX", "EXTENSION"))
     parser.add_argument("--overlay-sizes", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--baseline", type=Path)

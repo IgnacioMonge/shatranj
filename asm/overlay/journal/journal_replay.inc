@@ -33,7 +33,7 @@ ELSE
     call ja_open_src
     jp z, ja_replay_marker
 ENDIF
-    ld c, 0                    ; records remaining in the scratch chunk
+    ld bc, 0                   ; B = EOF seen, C = records left in chunk
 ja_replay_loop:
     push bc
     push hl
@@ -43,11 +43,18 @@ ja_replay_loop:
     ld a, c
     or a
     jr nz, ja_replay_record_ready
+    ld a, b
+    dec a
+    jr z, ja_replay_close      ; B == 1 -> A == 0 (previous < JA_CHUNK hit EOF)
     call ja_read_chunk
     jr c, ja_replay_error
     ld a, c
     or a
     jr z, ja_replay_close       ; only a successful zero-byte read is EOF
+    cp JA_CHUNK
+    jr z, ja_replay_full
+    ld b, 1                     ; ja_read_chunk stopped at true 0-byte EOF
+ja_replay_full:
     rrca                       ; reject a torn record, then count record pairs
     jr c, ja_replay_error
     ld c, a
@@ -76,7 +83,7 @@ ELSE
 ENDIF
     pop af
     or l                       ; a failed close also discards the visible prefix
-    jp nz, ja_replay_marker
+    jr nz, ja_replay_marker
     ld a, (ja_replay_pass)
     or a
     jr nz, ja_replay_done
@@ -114,9 +121,9 @@ IFDEF NETCHESSZX_SPECTRANEXT
     ld (ja_off), hl             ; HL = 0: the render pass rereads NEW
 ELSE
     call ja_open_src
-    jp z, ja_replay_marker
+    jr z, ja_replay_marker
 ENDIF
-    ld c, 0
+    ld bc, 0
     jp ja_replay_loop
 ja_replay_done:
     call _spectrum_gui_side_panels_visible
@@ -202,7 +209,7 @@ ja_replay_count_drop:
 
 ja_replay_render:
     bit 7, d
-    jp nz, ja_replay_drop
+    jr nz, ja_replay_drop
     ld hl, (ja_replay_ply)
     inc hl
     ld (ja_replay_ply), hl
@@ -223,11 +230,11 @@ ja_replay_render:
     bit 0, c
     jr z, ja_replay_black
     call ja_replay_clear
-    jp ja_replay_text
+    jr ja_replay_text
 ja_replay_black:
     ld de, 18
     add hl, de
-    jp ja_replay_text
+    jr ja_replay_text
 
 ja_replay_drop:
     ld hl, (ja_replay_ply)
@@ -395,22 +402,46 @@ ja_read_path:
     or h
     jr nz, ja_read_close_fail
     ld hl, journal_append_buf
+    ld bc, JA_CHUNK
+ja_read_xfs_lp:
+    push hl
+    push bc
     ld (_esx_buf), hl
-    ld hl, JA_CHUNK
-    ld (_esx_count), hl
+    ld (_esx_count), bc
     call _esx_fread
     call _spxn_rom_error        ; CLOSE clears the transient read error
     ld a, l
+    pop bc
+    pop hl
     or a
-    jr z, ja_read_ok
+    jr z, ja_read_xfs_step
     cp 0x21
     jr nz, ja_read_close_fail
+ja_read_xfs_step:
+    ld de, (_esx_result)
+    ld a, d
+    or e
+    jr z, ja_read_ok
+    ld a, d
+    or a
+    jr nz, ja_read_close_fail
+    ld a, c
+    sub e
+    jr c, ja_read_close_fail
+    add hl, de
+    ld c, a
+    jr nz, ja_read_xfs_lp
 ja_read_ok:
+    ld a, JA_CHUNK
+    sub c
+    ld c, a
+    ld b, 0
+    push bc
     call _esx_fclose
     ld a, l
+    pop bc
     or a
     jr nz, ja_read_fail
-    ld bc, (_esx_result)
     ld hl, (ja_off)
     add hl, bc
     ld (ja_off), hl
@@ -424,16 +455,39 @@ ja_read_iy:
     ld iy, 0x5c3a               ; the drain between records needs IY
     ret
 ELSE
-; Also the adoption reader. The esxDOS wrapper (Classic and Next) returns
-; BC = _esx_result (zero on error); its POP IX/IY epilogue preserves Carry.
+; Also the adoption reader. Accumulates up to JA_CHUNK bytes into
+; journal_append_buf across short reads until full or a 0-byte EOF read.
+; Returns BC = bytes read with NC on success, Carry on read error.
 ja_read_chunk:
     ld hl, journal_append_buf
     ld bc, JA_CHUNK
+ja_read_lp:
+    push hl
+    push bc
     ld a, (ja_src)
     ld (_esx_handle), a
     ld (_esx_buf), hl
     ld (_esx_count), bc
-    jp _esx_fread
+    call _esx_fread
+    pop bc
+    pop hl
+    ret c
+    ld de, (_esx_result)
+    ld a, d
+    or e
+    jr z, ja_read_done
+    add hl, de
+    ld a, c
+    sub e
+    ld c, a
+    jr nz, ja_read_lp
+ja_read_done:
+    ld a, JA_CHUNK
+    sub c
+    ld c, a
+    ld b, 0
+    or a                        ; NC
+    ret
 ENDIF
 
 ja_replay_ply:

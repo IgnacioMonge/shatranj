@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import required_tool, symbol_address
+from asm_harness import required_tool, symbol_address
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,7 +24,8 @@ def check_dispatch(work, source):
     production = block(
         source,
         "SECTION bss_user",
-        "IFNDEF NETCHESSZX_CLASSIC_BOOT\n_spectrum_assets_load:",
+        "IFNDEF NETCHESSZX_CLASSIC_BOOT\nIFDEF NETCHESSZX_SPECTRANEXT\n"
+        "SECTION spxn_boot\nENDIF\n_spectrum_assets_load:",
     )
     production += block(source, "assets_fail:", "_netchesszx_piece_set_load:")
     production += block(source, "ovl_call_loaded:",
@@ -312,8 +313,8 @@ clear_{fails}:
 
 # 128K cache: id, then its atlas size (None = id past the atlas). Ids 2 and 10
 # use slots 2 and 3 of banks 0 and 1, so their flat-memory sources differ.
-BANK_SIZES = [100, 100, 300] + [100] * 7 + [2047]
-BANK_CASES = [(2, 300), (10, 2047), (len(BANK_SIZES), None)]
+BANK_SIZES = [100, 100, 300, 0, 1, 2048, 2049] + [100] * 3 + [2047]
+BANK_CASES = [(i, BANK_SIZES[i]) for i in (2, 3, 4, 5, 6, 10)] + [(len(BANK_SIZES), None)]
 
 BANK_HARNESS = """
 SECTION code_user
@@ -428,13 +429,14 @@ def check_bank_load(work, source, flag):
         load_size = int.from_bytes(
             ram[symbol_address(symbols, "ovl_load_size"):][:2], "little")
         interrupts = (byte("bank_i"), byte("bank_iff"))
-        if size is None or flag == 1:
+        invalid = size is None or not 1 <= size <= 2048
+        if invalid or flag == 1:
             assert interrupts == (0x3F, 0), (flag, ovl_id, interrupts)
         else:
             assert interrupts == (0xFE, 4), (flag, ovl_id, interrupts)
-        if size is None:
+        if invalid:
             assert state == (0, 1, 0, 0, 0xFF, 0), (ovl_id, state)
-            assert load_size == 0x5555, (ovl_id, load_size)
+            assert load_size == (0x5555 if size is None else size), (ovl_id, load_size)
             assert ram[0x6800:0x7001] == b"\xA5" * 2049, ovl_id
             continue
         assert state == (0, 0, 0, 1, ovl_id, 1), (ovl_id, state)
@@ -1036,6 +1038,7 @@ MOVE_STUBS = r"""
 #define SPECTRUM_GUI_TURN_BLACK 1u
 #define SPECTRUM_GUI_TURN_WHITE_CHECK 2u
 #define SPECTRUM_GUI_TURN_BLACK_CHECK 3u
+#define COMPUTER_ACTIVE() 0u
 #define NETCHESSZX_UI_PHASE_YOUR_TURN "Your turn"
 #define notify_info_msg(id) putchar('N')
 #define netchesszx_session_view() (&view)
@@ -1114,9 +1117,9 @@ def check_move_overlay_sequence(work, app):
     the game ports (game_ports.inc, game_move.inc)."""
     code = "".join(block(app, start, end) for start, end in (
         ("#define GAME_STATE_CLEAR()", "#define GAME_CURSOR_HOME"),
-        ("static void status_show_phase(", "static void status_show_endpoint("),
+        ("static void status_show_phase(", "/* status_refresh_game()"),
         ("static void status_refresh_game(", "static void pending_local_clear("),
-        ("static void turn_set_notice(", "static void local_controls_reset("),
+        ("#define TURN_NOTICE(", "static void local_controls_reset("),
         ("static void finish_applied_move(",
          "static const char *move_san_or_fallback("),
     ))
@@ -1163,7 +1166,6 @@ HOT_CLASSIFY_SRC = (
     "src/common/protocol/game_protocol_extra.c",
     "src/common/protocol/game_protocol_mach.c",
     "src/common/protocol/mqtt_session_protocol.c",
-    "src/spectrum/transport/keepalive_protocol.c",
     "src/spectrum/session/mqtt.c", "src/spectrum/session/event.c",
 )
 
@@ -1231,9 +1233,11 @@ def check_hot_classification(work):
 def check_gui_log_chat_interrupt(source):
     function = block(source, "_gui_log_add_chat_ovl:", "chat_new_row:")
     assert re.fullmatch(
-        r"_gui_log_add_chat_ovl:\s+IFDEF NETCHESSZX_SDCC_IY\s+"
-        r"IFNDEF NETCHESSZX_SPECTRANEXT\s+(;[^\n]*\s+)*ei\s+ENDIF\s+ENDIF\s+.*",
-        function,
+        r"_gui_log_add_chat_ovl:\s+ld a, \(_setup_restart_requested\)\s+and 4\s+"
+        r"jr z, gui_log_chat_enabled\s+ld l, 1\s+ret\s+gui_log_chat_enabled:\s+"
+        r"IFDEF NETCHESSZX_SDCC_IY\s+IFNDEF NETCHESSZX_SPECTRANEXT\s+"
+        r"ei\s+ENDIF\s+ENDIF\s+.*",
+        re.sub(r";[^\n]*", "", function),
         re.S,
     ), "Classic/Next GUI_LOG chat entry must enable interrupts before rendering"
 
@@ -1301,6 +1305,153 @@ def check_fileui_interrupts(source):
     )
 
 
+def check_close_and_dat_read_preserve_ix(work, source):
+    """esxDOS 0.9.0 F_CLOSE (0x9B) may clobber IX; Classic ovl_close,
+    ovl_close_overlay_file and ovl_dat_read must preserve IX, IY and CF."""
+    dat_read = block(source, "ovl_dat_read:", "piece_set_offsets:")
+    open_ro = block(source, "ovl_esx_open_readonly:",
+                    "ENDIF\novl_exec_after_xfs_helper:")
+    reader = block(source, "ovl_read_chunked:",
+                   "IFNDEF NETCHESSZX_SPECTRANEXT\novl_load_fail_close:")
+    close_fn = block(source, "ovl_close_overlay_file:",
+                     "IFDEF NETCHESSZX_SPECTRANEXT\nSECTION spxn_boot")
+    harness = """
+SECTION code_user
+    ld sp, 0xFF00
+    ld a, 254
+    ld (0xF800), a
+    ld a, 0xC3
+    ld (0x0008), a
+    ld hl, ix_rst8_stub
+    ld (0x0009), hl
+    ld iy, 0x5C3A
+
+    ; 1. ovl_close_overlay_file with open handle: F_CLOSE clobbers IX/IY.
+    ld a, 1
+    ld (ovl_file_open), a
+    ld a, 7
+    ld (ovl_handle), a
+    xor a
+    ld (close_calls), a
+    ld (close_carry), a
+    ld ix, 0xFDF8
+    call ovl_close_overlay_file
+    ld a, (close_calls)
+    cp 1
+    jp nz, ix_fail
+    ld a, (ovl_file_open)
+    or a
+    jp nz, ix_fail
+    call ix_check_regs
+
+    ; 2. ovl_close preserves CF from F_CLOSE as well as IX/IY.
+    ld a, 1
+    ld (close_carry), a
+    ld a, 7
+    ld (ovl_handle), a
+    ld ix, 0xFDF8
+    call ovl_close
+    jp nc, ix_fail
+    call ix_check_regs
+
+    ; 3. ovl_dat_read with open overlay handle: F_CLOSE + F_OPEN + F_SEEK +
+    ;    F_READ + F_CLOSE all clobber IX/IY (48K mc_cold_load / computer_load).
+    xor a
+    ld (close_carry), a
+    ld (close_calls), a
+    ld a, 1
+    ld (ovl_file_open), a
+    ld a, 9
+    ld (ovl_handle), a
+    ld ix, 0xFDF8
+    ld hl, 0x0379
+    ld de, 0x9000
+    ld bc, 0x0020
+    call ovl_dat_read
+    jp c, ix_fail
+    ld a, (close_calls)
+    cp 2
+    jp nz, ix_fail
+    ld a, (ovl_file_open)
+    or a
+    jp nz, ix_fail
+    call ix_check_regs
+
+    xor a
+    ld (0xF800), a
+    jp 0
+
+ix_check_regs:
+    push ix
+    pop hl
+    ld de, 0xFDF8
+    or a
+    sbc hl, de
+    jp nz, ix_fail
+    push iy
+    pop hl
+    ld de, 0x5C3A
+    or a
+    sbc hl, de
+    jp nz, ix_fail
+    ret
+
+ix_fail:
+    ld a, 255
+    ld (0xF800), a
+    jp 0
+
+ix_rst8_stub:
+    ex (sp), hl
+    ld e, (hl)
+    inc hl
+    ex (sp), hl
+    ld ix, 0x2345
+    ld iy, 0
+    ld a, e
+    cp 0x9b
+    jr nz, ix_rst8_not_close
+    ld hl, close_calls
+    inc (hl)
+    ld a, (close_carry)
+    rra
+    ret
+ix_rst8_not_close:
+    cp 0x9a
+    jr nz, ix_rst8_ok
+    ld a, 3
+ix_rst8_ok:
+    or a
+    ret
+
+_spectrum_uart_background_pump:
+    ret
+
+ovl_handle:    defb 0
+ovl_file_open: defb 0
+close_calls:   defb 0
+close_carry:   defb 0
+asset_filename:
+    defm "SHATRANJ.DAT"
+    defb 0
+"""
+    (work / "ix_preserve.asm").write_text(
+        harness + open_ro + dat_read + reader + close_fn)
+    for command in (
+        [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000",
+         "-DNETCHESSZX_SDCC_IY", "-O=.", "-o=ix_preserve.bin", "ix_preserve.asm"],
+        [required_tool("z88dk-ticks"), "-mz80", "-l", "0x8000", "-pc", "8000",
+         "-end", "0", "-counter", "1000000", "-output", "ix_preserve.ram",
+         "ix_preserve.bin"],
+    ):
+        result = subprocess.run(command, cwd=work, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+    ram = (work / "ix_preserve.ram").read_bytes()
+    assert ram[0xF800] == 0 and int.from_bytes(ram[0x10006:0x10008], "little") == 0, (
+        f"Classic ovl_close/ovl_dat_read IX preservation vector failed: {ram[0xF800]}"
+    )
+
+
 def check_bank_window(source):
     """While a cache bank is paged in, the top 16K is that bank's RAM: the
     copy may use only registers and LDIR, never a resident variable, the
@@ -1320,6 +1471,8 @@ if __name__ == "__main__":
         work = Path(directory)
         check_dispatch(work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
         check_read(work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
+        check_close_and_dat_read_preserve_ix(
+            work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
         check_load_retry(
             work, (ROOT / "asm/esxdos/overlay_loader.asm").read_text())
         for flag in (1, 2):

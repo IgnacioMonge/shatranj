@@ -19,9 +19,13 @@ namespace StockfishRelease {
 
 constexpr const char *kLatestUrl =
     "https://api.github.com/repos/official-stockfish/Stockfish/releases/latest";
+constexpr qint64 kMaxArchiveBytes = 256LL * 1024 * 1024;
 
 // Asset name prefixes in preference order, e.g. "stockfish-windows-x86-64".
 QStringList platformPrefixes(const QString &os, const QString &cpu, const QString &buildCpu);
+// HTTPS on a GitHub download host and without credentials; allowApi also
+// admits the API host.
+bool isAllowedUrl(const QUrl &url, bool allowApi);
 // Release tag and asset name become file names under the engines root.
 bool safePathComponent(const QString &name);
 bool pickAsset(const QByteArray &releaseJson, const QStringList &prefixes, StockfishAsset *out);

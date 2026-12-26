@@ -60,8 +60,6 @@ skp_symbol:
 
 skp_letters:
     ld hl, skp_letters_table
-    jp skp_scan_table
-
 ; Port high, mask-order offset, then five key results in priority order.
 ; 255 skips an absent key; zero is a real result that stops scanning.
 ; A zero port ends the table. C must be restored for modifier fallback.

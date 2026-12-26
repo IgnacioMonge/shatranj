@@ -2,7 +2,7 @@ defc ESX_FILEUI = 1
 INCLUDE "asm/esxdos/esx_fileio_spectalk.asm"
 
 ; Review favourites are separate empty .PGF/.STF files. No game is rewritten.
-PUBLIC _esx_fopen, _esx_fcreate, _esx_funlink, _esx_fread
+PUBLIC _esx_fopen, _esx_fcreate, _esx_fread
 _esx_fopen:
     ld b,1
     jr fileui_open
@@ -13,7 +13,7 @@ fileui_open:
     push ix
     push hl
     pop ix
-    ld a,'*'
+    ld a, ESX_DRIVE
 IFDEF NETCHESSZX_NEXT_BANKING
     DEFB 0xed, 0x91, 0x51, 0xff
 ENDIF
@@ -27,25 +27,6 @@ ENDIF
     xor a
     ld (_esx_handle),a
     jr esx_pop_ix_iy_ret
-_esx_funlink:
-    push iy
-    push ix
-    push hl
-    pop ix
-    ld a,'*'
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, 0xff
-ENDIF
-    rst 8
-    defb 0xad
-IFDEF NETCHESSZX_NEXT_BANKING
-    DEFB 0xed, 0x91, 0x51, next_extension_page
-ENDIF
-    sbc a,a
-    inc a
-    ld c,a
-    ld b,0
-    jr esx_io_ok
 
 ; Probe one byte: 0 means an empty marker, 1 means a foreign file,
 ; 0xffff means I/O failure. Shared directory epilogue keeps IX/IY intact.

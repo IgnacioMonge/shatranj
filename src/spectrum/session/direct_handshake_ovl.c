@@ -1,6 +1,5 @@
-/* HELLO and GAME START side checks, moved from resident direct.c and
-   direct_session_protocol.c. DIRECT runs them: direct_ovl.c includes
-   this file. kind 0 = HELLO, 1 = GAME START. */
+/* HELLO and GAME START side checks. DIRECT runs them on firmware
+   (direct_ovl.c includes this file), direct.c on the host. kind 0 = HELLO, 1 = GAME START. */
 #include "common/protocol/direct_session_protocol.h"
 #include "common/protocol/game_protocol.h"
 #include "spectrum/session/identity.h"

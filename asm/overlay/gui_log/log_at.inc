@@ -13,24 +13,13 @@ render_log_at:
     ld (move_ptr), hl
     or a
     sbc hl, de
-    ld d, b
+    ld a, b
     ld b, 0
-render_log_at_row_loop:
-    ld a, l
-    cp c
-    jr c, render_log_at_row_ready
-    sub c
-    ld l, a
-    inc b
-    jr render_log_at_row_loop
-render_log_at_row_ready:
-    ld a, d
-render_log_at_y_loop:
-    inc b
-    dec b
-    jr z, render_log_at_y_ready
+render_log_at_row_loop:         ; carry stays clear until HL runs out
+    sbc hl, bc
+    jr c, render_log_at_y_ready
     add a, NETCHESSZX_INFO_TIGHT_LINE_STEP
-    djnz render_log_at_y_loop
+    jr render_log_at_row_loop
 render_log_at_y_ready:
     ld (tmp_scan), a
     dec a

@@ -21,24 +21,42 @@ from __future__ import annotations
 
 import os
 import random
-import re
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from c2asm_calls import (
+    APP_DEFINES,
+    COMPARE_LOGS,
+    COVER_SIZE,
+    LOG_BYTES,
+    LOG_STR,
+    PAIR_ASM_RUN,
+    PAIR_START,
+    PAIR_STATE,
+    PAIR_VERDICT,
+    QUEUE_POP,
+    SCRAMBLE,
+    SOURCE,
+    STACK_WORD,
+    STUB_QUEUE,
+    check_abi,
+    check_covered,
+    compile_variants,
+    cover_hits,
+    helpers,
+    instrument,
+    log_vars,
+    mutate_flip,
+    names_for,
+    offsets,
+    run_cases,
+    step_case,
+)
+from c2asm_calls import marker_lines, seen  # noqa: F401  (for proto_parse)
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
 
-SOURCE = "src/spectrum/app/app.c"
 ENTRY = "session_control_handle_event"
 REFERENCE = "session_control_reference"
-# Production app.c defines outside c2asm_vectors.RESIDENT_FLAGS.
-APP_DEFINES = (
-    "-DNETCHESSZX_PORT=5000",
-    "-DNETCHESSZX_MQTT_HOST_TOKEN=broker.hivemq.com",
-    "-DNETCHESSZX_MQTT_PORT=1883",
-    "-DNETCHESSZX_MQTT_CODE_TOKEN=NC0000",
-)
 
 # Variables, in harness order: (label, size). Classic alone writes
 # disconnect_message (SESSION_APP_BOARD_LOST); the harness keeps it everywhere.
@@ -53,11 +71,7 @@ VARIABLES = (
     ("_disconnect_message", 2),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
-OFFSET = {}
-_at = 0
-for _name, _size in VARIABLES:
-    OFFSET[_name] = _at
-    _at += _size
+OFFSET = offsets(VARIABLES)
 STATE = OFFSET["_netchesszx_session_state"]
 PAYLOAD_SIZE = 24
 QUEUE_SIZE = 24
@@ -67,7 +81,6 @@ IMAGE_SIZE = MUTABLE + QUEUE_SIZE + MUT_SIZE
 CASE_SIZE = IMAGE_SIZE + 1
 BATCH_SIZE = 96
 LOG_SIZE = 2048
-COVER_SIZE = 1024
 
 # Stubs: (label, arguments, result, side effect). Arguments: "" none, "L",
 # "HL", "STR" (string at HL), "SW" (stack word), "SSTR" (string at a stack
@@ -108,7 +121,7 @@ STUBS = (
     ("_notify_wait_opponent", "", "v", ""),
     ("_restore_transfer_pending", "", "q", ""),
     ("_send_busy_move_reply", "BUSY", "q", ""),
-    ("_netchesszx_session_direct_apply_start_side", "SW", "q", ""),
+    ("_netchesszx_session_direct_apply_start_side", "HL", "q", ""),
     ("_session_tcp_control_reply", "STR", "q", ""),
     ("_netchesszx_session_peer_mark_ready", "", "v", "ready"),
     ("_session_send_mach", "", "v", ""),
@@ -298,15 +311,7 @@ VARIABLE_DEFS = "".join(f"{label}: DEFS {size}\n" for label, size in VARIABLES)
 
 def harness(cover: bool) -> str:
     return f"""
-SECTION code_user
-test_start:
-    ld sp,0xff00
-    ld hl,script
-    ld (case_ptr),hl
-    xor a
-    ld (case_index),a
-    ld (mismatch),a
-next_case:
+{PAIR_START}
     ld hl,log_ref
     ld (log_ptr),hl
     ld hl,_{REFERENCE}
@@ -316,60 +321,11 @@ next_case:
     ld hl,log_asm
     ld (log_ptr),hl
     ld hl,_{ENTRY}
-    call run_case
-    ld hl,(log_ptr)
-    ld (log_asm_end),hl
-    ld a,(abi_bad)
-    or a
-    jr nz,case_abi
-    ld hl,(log_ref_end)
-    ld de,log_ref
-    or a
-    sbc hl,de
-    ld b,h
-    ld c,l
-    ld hl,(log_asm_end)
-    ld de,log_asm
-    or a
-    sbc hl,de
-    or a
-    sbc hl,bc
-    jr nz,case_bad
-    ld hl,log_ref
-    ld de,log_asm
-compare_loop:
-    ld a,(de)
-    cp (hl)
-    jr nz,case_bad
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_loop
-    ld hl,(case_ptr)
-    ld de,{CASE_SIZE}
-    add hl,de
-    ld (case_ptr),hl
-    ld hl,case_index
-    inc (hl)
-    ld a,(case_count)
-    cp (hl)
+{PAIR_ASM_RUN}
+{COMPARE_LOGS}
+{step_case(CASE_SIZE)}
     jr nz,next_case
-    jr finish
-case_abi:
-    ld a,2
-    ld (mismatch),a
-    jr finish
-case_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-
+{PAIR_VERDICT}
 ; HL = entry. Seed the image, push (event, payload), call, log.
 run_case:
     ld (entry_call+1),hl
@@ -403,27 +359,7 @@ entry_call:
     ld (end_sp),sp
     ld (end_ix),ix
     ld (end_iy),iy
-    ld hl,(end_sp)
-    ld de,(run_sp)
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,run_abi_bad
-    ld hl,(end_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr z,run_log
-run_abi_bad:
-    ld a,1
-    ld (abi_bad),a
-run_log:
-    ld a,0xca
-    call log_a
+{check_abi("run_sp")}
     ld a,(result)
     call log_a
     ld hl,vars
@@ -435,93 +371,12 @@ run_log:
     sbc hl,de
     ld a,l
     jp log_a
-
-stack_word:
-    ld hl,4
-    add hl,sp
-    ld a,(hl)
-    inc hl
-    ld h,(hl)
-    ld l,a
-    ret
-
-log_a:
-    push hl
-    ld hl,(log_ptr)
-    ld (hl),a
-    inc hl
-    ld (log_ptr),hl
-    pop hl
-    ret
-
-log_hl:
-    ld a,l
-    call log_a
-    ld a,h
-    jr log_a
-
-log_block:
-    ld a,(hl)
-    call log_a
-    inc hl
-    djnz log_block
-    ret
-
-; Through the NUL, at most 40 bytes; keeps HL.
-log_str:
-    push hl
-    ld b,40
-log_str_loop:
-    ld a,(hl)
-    call log_a
-    or a
-    jr z,log_str_done
-    inc hl
-    djnz log_str_loop
-log_str_done:
-    pop hl
-    ret
-
-log_vars:
-    push hl
-    push bc
-    ld hl,vars
-    ld b,{VARS_SIZE}
-    call log_block
-    pop bc
-    pop hl
-    ret
-
-; Flip bit 0 of the scripted image byte after this call, if any.
-mutate:
-    push hl
-    push de
-    ld hl,(mut_ptr)
-    ld a,(hl)
-    inc hl
-    ld (mut_ptr),hl
-    cp {MUTABLE}
-    jr nc,mutate_done
-    ld e,a
-    ld d,0
-    ld hl,vars
-    add hl,de
-    ld a,(hl)
-    xor 1
-    ld (hl),a
-mutate_done:
-    pop de
-    pop hl
-    ret
-
-queue_pop:
-    push hl
-    ld hl,(queue_ptr)
-    ld a,(hl)
-    inc hl
-    ld (queue_ptr),hl
-    pop hl
-    ret
+{STACK_WORD}
+{LOG_BYTES}
+{LOG_STR}
+{log_vars(VARS_SIZE)}
+{mutate_flip(MUTABLE)}
+{QUEUE_POP}
 
 ; HL = buffer, A = cap (>= 3), B = scripted byte, C = tag: "<C><B'>",
 ; then 0xa5 up to the cap.
@@ -546,17 +401,7 @@ fill_pad:
     inc hl
     djnz fill_pad
     ret
-
-stub_queue:
-    call queue_pop
-    ld l,a
-keep_l:
-    push hl
-    call scramble
-    pop hl
-    ld h,b
-    ret
-
+{STUB_QUEUE}
 ; A scripted pick of the plies the dispatcher compares with, or 0/0xffff.
 stub_ply:
     call queue_pop
@@ -579,21 +424,7 @@ keep_hl:
     call scramble
     pop hl
     ret
-
-; Scramble A, BC, DE, HL and the flags.
-scramble:
-    ld hl,(junk)
-    ld de,0x3b5d
-    add hl,de
-    ld (junk),hl
-    ld b,h
-    ld c,l
-    ld d,l
-    ld e,h
-    ld a,h
-    xor l
-    ret
-
+{SCRAMBLE}
 ply_sources:
     DEFW _netchesszx_session_state+4, _netchesszx_session_state+2
     DEFW _netchesszx_session_state+6, _netchesszx_session_state
@@ -635,16 +466,7 @@ _msg_resignation_lost:
 _spectrum_app_overlay_load_error:
     DEFM "File read failed"
     DEFB 0
-
-test_result: DEFB 255
-mismatch: DEFB 0
-abi_bad: DEFB 0
-case_count: DEFB 0
-case_index: DEFB 0
-case_ptr: DEFW 0
-log_ptr: DEFW 0
-log_ref_end: DEFW 0
-log_asm_end: DEFW 0
+{PAIR_STATE}
 queue_ptr: DEFW 0
 mut_ptr: DEFW 0
 junk: DEFW 0
@@ -667,62 +489,6 @@ log_ref: DEFS {LOG_SIZE}
 log_asm: DEFS {LOG_SIZE}
 script: DEFS {CASE_SIZE * BATCH_SIZE}
 """
-
-
-def helpers() -> str:
-    text = (ROOT / "asm/spectrum/shrink_kernels.asm").read_text(encoding="ascii")
-    parts = [
-        text[
-            text.index("_netchesszx_asm_ld_hl_ix4:") : text.index(
-                "; Fixed RESTORE RS state kernel."
-            )
-        ]
-    ]
-    parts.extend(
-        path.read_text(encoding="ascii")
-        for path in sdcc_ix_helpers(required_tool("z80asm"))
-    )
-    return "\n".join(parts)
-
-
-CONDITIONAL = re.compile(r"^\s*(jr|jp|call|ret)\s+(z|nz|c|nc|po|pe|p|m)\b", re.IGNORECASE)
-LABEL = re.compile(r"^(\w+):\s*$")
-
-
-def instrument(body: str, first: int) -> tuple[str, list[int], int]:
-    """A marker after each code label and each conditional branch; every jr
-    becomes jp so the markers fit. A marker stores SP (never zero here) and
-    keeps every register and flag. Returns the text, the markers outside a
-    false IF and the next free marker."""
-    out, live, active = [], [], [True]
-    index = first
-    lines = body.split("\n")
-
-    def mark() -> None:
-        nonlocal index
-        out.append(f"    ld (cover+{2 * index}),sp")
-        if all(active):
-            live.append(index)
-        index += 1
-
-    for at, line in enumerate(lines):
-        stripped = line.strip()
-        word = stripped.split()[0].upper() if stripped else ""
-        if word == "IF":
-            active.append(stripped.split(None, 1)[1].strip() not in ("0", "0x00"))
-        elif word == "ENDIF":
-            active.pop()
-        line = re.sub(r"^(\s*)jr(\s)", r"\1jp\2", line, flags=re.IGNORECASE)
-        out.append(line)
-        if LABEL.match(stripped):
-            following = next((x.strip().split()[0].upper() for x in lines[at + 1 :]
-                              if x.strip()), "")
-            if following not in ("DEFM", "DEFB", "DEFS", "DEFW", "SECTION"):
-                mark()
-        elif CONDITIONAL.match(stripped):
-            mark()
-    assert 2 * index <= COVER_SIZE
-    return "\n".join(out), live, index
 
 
 HANDLED = (*range(0x04, 0x0D), *range(0x0E, 0x19), 0x1A, 0x25)
@@ -858,42 +624,15 @@ def compile_variant(defines: tuple[str, ...], native: int, tmp: Path) -> str:
     return body.replace(f"_{ENTRY}:", f"_{REFERENCE}:")
 
 
-def run_cases(label: str, vector: Vector, inputs, cover: bool = False) -> list[bytes]:
-    covers = []
-    for start in range(0, len(inputs), BATCH_SIZE):
-        batch = inputs[start : start + BATCH_SIZE]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("script", b"".join(record for _, record in batch))
-
-        ram = vector.run(seed, counter=400_000_000)
-        index = ram.byte("case_index")
-        if ram.byte("mismatch"):
-            case_name = batch[index][0]
-            ref_len = ram.word("log_ref_end") - vector.address("log_ref")
-            asm_len = ram.word("log_asm_end") - vector.address("log_asm")
-            want = ram.data("log_ref", ref_len)
-            got = ram.data("log_asm", asm_len)
-            raise AssertionError(
-                (label, case_name, "abi" if ram.byte("mismatch") == 2 else "log",
-                 batch[index][1].hex(), want.hex(), got.hex())
-            )
-        assert index == len(batch), (label, start, index)
-        if cover:
-            covers.append(ram.data("cover", COVER_SIZE))
-    return covers
-
-
 def run_target(label: str, defines: tuple[str, ...], native: str, reference: str,
                inputs) -> None:
-    names = [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"]
+    names = names_for(defines)
     with tempfile.TemporaryDirectory(prefix="c2asm_control_") as name:
         tmp = Path(name)
         vector = Vector(tmp, "control", harness(False) + stubs() + native + reference
                         + helpers(), names)
         assert len(vector.original) < 0x7000, "vector overlaps the stack"
-        run_cases(label, vector, inputs)
+        run_cases(label, vector, inputs, BATCH_SIZE)
         size = (
             vector.address("session_ctl_str_nack") + len("NACK GAME START BAD") + 1
             - vector.address(f"_{ENTRY}")
@@ -902,33 +641,12 @@ def run_target(label: str, defines: tuple[str, ...], native: str, reference: str
         reference_cover, reference_live, _ = instrument(reference, free)
         cover_vector = Vector(tmp, "control_cover", harness(True) + stubs() + native_cover
                               + reference_cover + helpers(), names)
-        hit = bytearray(COVER_SIZE)
-        for cover in run_cases(label + " cover", cover_vector, inputs, True):
-            for i, value in enumerate(cover):
-                hit[i] |= value
-        missed_native = [i for i in native_live if not seen(hit, i)]
-        missed_reference = [i for i in reference_live if not seen(hit, i)]
-        assert not missed_native, (label, "ASM markers missed", missed_native,
-                                   marker_lines(native_cover, missed_native))
-        assert not missed_reference, (label, "C markers missed", missed_reference,
-                                      marker_lines(reference_cover, missed_reference))
+        hit = cover_hits(run_cases(label + " cover", cover_vector, inputs, BATCH_SIZE))
+        check_covered(label, "ASM", hit, native_cover, native_live)
+        check_covered(label, "C", hit, reference_cover, reference_live)
         print(f"Control dispatcher C/ASM passed ({label}, {len(inputs)} cases; "
               f"ASM {size} B; {len(native_live)} ASM and {len(reference_live)} C "
               "branch markers reached)")
-
-
-def seen(hit: bytearray, index: int) -> bool:
-    return hit[2 * index] != 0 or hit[2 * index + 1] != 0
-
-
-def marker_lines(text: str, missed: list[int]) -> list[str]:
-    lines = text.split("\n")
-    found = []
-    for i, line in enumerate(lines):
-        match = re.search(r"cover\+(\d+)", line)
-        if match and int(match.group(1)) // 2 in missed:
-            found.append(lines[i - 1].strip())
-    return found
 
 
 def main() -> int:
@@ -942,16 +660,7 @@ def main() -> int:
     inputs = cases(random.Random(0xC7A1))
     # app.c takes minutes per compile: build the variants three at a time.
     with tempfile.TemporaryDirectory(prefix="c2asm_control_cc_") as name:
-        root = Path(name)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs = {
-                (label, native): pool.submit(
-                    compile_variant, defines, native, root / f"{index}-{native}"
-                )
-                for index, (label, defines) in enumerate(targets)
-                for native in (1, 0)
-            }
-            bodies = {key: job.result() for key, job in jobs.items()}
+        bodies = compile_variants(compile_variant, targets, Path(name), 3)
     for label, defines in targets:
         run_target(label, defines, bodies[label, 1], bodies[label, 0], inputs)
     return 0

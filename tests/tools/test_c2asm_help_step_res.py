@@ -117,12 +117,9 @@ fail:
     ld (test_result), a
     jp test_done
 
-; Callee: pops the packed ids (C = overlay, B = entry) and records the call.
+; Fastcall (L = overlay, H = entry): records the call.
 _spectrum_overlay_exec_cached:
-    pop hl
-    pop bc
-    push hl
-    ld (call_bc), bc
+    ld (call_bc), hl
     ld hl, calls
     inc (hl)
     ld hl, 0
@@ -222,7 +219,7 @@ def main() -> None:
         assert "hs_commit" in asm and "_help_draw" not in asm, asm
         c = compile_functions(
             SOURCE,
-            ("spectrum_help_step", "help_draw"),
+            ("spectrum_help_step", "help_keys", "help_draw"),
             (*CLASSIC, "-DHELP_STEP_ASM=0"),
             tmp,
         )
@@ -234,7 +231,7 @@ def main() -> None:
             + compile_functions(
                 "src/spectrum/overlay/overlay.c",
                 ("spectrum_render_help",),
-                CLASSIC,
+                (*CLASSIC, "-DOVERLAY_CALLS_ASM=0"),
                 tmp,
             )
         )

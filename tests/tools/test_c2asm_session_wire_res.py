@@ -5,7 +5,7 @@ app.c (which includes transitions.inc) is compiled with the production
 resident flags twice: with the hand-written Z80 of session_tcp_move_reply(),
 send_takeback_wire() and send_move_wire() (SESSION_WIRE_ASM=1) and with
 their C reference (SESSION_WIRE_ASM=0). Both run under the harness of
-test_c2asm_app_ux_res.py, with the real spectrum_append_text() and
+c2asm_calls.Family, with the real spectrum_append_text() and
 spectrum_append_u16() (asm/spectrum/text.asm), the real tcp_required() of
 the unit (linked as compiled, left out of the ASM size) and the protocol
 prefixes as src/common/protocol/game_protocol.c defines them. The senders
@@ -33,15 +33,15 @@ from __future__ import annotations
 import random
 import re
 
-from test_c2asm_app_ux_res import (
-    ROOT,
+from c2asm_calls import (
     Family,
     Layout,
-    harness,
-    stub_text,
+    instrument,
+    pair_harness,
+    pair_stub_text,
     vector_text,
 )
-from test_c2asm_session_control_res import instrument
+from asm_harness import ROOT
 
 ENTRIES = ("w22_reply", "send_takeback_wire", "send_move_wire")
 RETURNS = (1, 1, 1)
@@ -146,7 +146,7 @@ EXTRA = PREFIXES + text_helpers() + TRAMPOLINES
 
 
 def wire_harness(cover: bool, entries) -> str:
-    return harness(
+    return pair_harness(
         LAYOUT,
         cover,
         entries,
@@ -381,7 +381,7 @@ FAMILY = WireFamily(
     NATIVE,
     REFERENCE,
     wire_harness,
-    stub_text(STUBS, ARGUMENTS, RESULTS),
+    pair_stub_text(STUBS, ARGUMENTS, RESULTS),
     MUTANTS,
     BATCH,
     probe_batches=8,

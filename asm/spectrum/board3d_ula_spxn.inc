@@ -23,7 +23,8 @@ next3d_present:
     or a
     ret z
     ret m
-    push iy                         ; the ROM entries keep neither IX nor IY
+    push ix                         ; the ROM entries keep neither IX nor IY
+    push iy
     di
     ld a, i
     push af
@@ -52,5 +53,6 @@ next3d_present:
     pop af
     ld i, a
     pop iy
+    pop ix
     ei
     ret

@@ -21,7 +21,7 @@ from c2asm_vectors import (
     compile_module,
     link_and_run,
 )
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 sys.path.insert(0, str(ROOT / "tools"))
 from gen_ui_layout import layout_asm  # noqa: E402
@@ -196,6 +196,16 @@ def build_script() -> Script:
         s.text("PLAYER", local)
         s.text("PEER", peer)
         s.call(tag, review, vram)
+    s.poke("side_visible", 1)
+    s.poke("white_new", 1)
+    s.poke("black_new", 1)
+    s.text("PLAYER", b"ALICE")
+    s.text("PEER", b"SHATRANJ")
+    s.poke("_netchesszx_local_color", 0)
+    s.call("cpu_black", 0, 0x00)
+    s.poke("_netchesszx_local_color", 1)
+    s.call("cpu_white", 0, 0x5A)
+    s.call("cpu_review", 1, 0x00)
     return s
 
 
@@ -279,6 +289,9 @@ def run_target(
             ),
             ("white_only", 0, 1, b"Z", b"CONSTANTIN", 1, 0, b"Z", None),
             ("unchanged", 0, 1, b"A", b"B", 0, 0, None, None),
+            ("cpu_black", 0, 1, b"ALICE", b"SHATRANJ", 1, 1, b"ALICE", b"SHATRANJ"),
+            ("cpu_white", 0, 1, b"SHATRANJ", b"ALICE", 1, 1, b"SHATRANJ", b"ALICE"),
+            ("cpu_review", 1, 1, b"WHITE", b"BLACK", 1, 1, b"WHITE", b"BLACK"),
         )
     }
     for tag, review, vram in script.cases:

@@ -8,10 +8,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import ROOT, required_tool, symbol_address
+from asm_harness import ROOT, required_tool, symbol_address
 from gen_overlay_atlas import build_header, write_table
 from gen_ui_layout import layout_asm
-from package_classic_boot import BOOT_SYMBOLS
+from gen_assets import MENU_COLD_SLOT
+from package_classic_boot import BOOT_SYMBOLS, BOOT_TABLES
 
 UI_LAYOUT = layout_asm(ROOT / "src/spectrum/ui/layout_zx.h")
 
@@ -24,6 +25,7 @@ PORTS = (0x11, 0x13, 0x14, 0x16, 0x17)
 
 HARNESS = r"""
 ORG 0x7000
+harness_base:
 DEFC asset_load_addr = 0x6001
 DEFC asset_load_size = 1273
 DEFC asset_piece_offset = 889
@@ -180,11 +182,17 @@ zero_dat:
 read_piece_dat:
     ld hl, 0x2016
     inc (hl)
+    ld a, (hl)
+    cp 4
     ld hl, 384
+    ld a, (case_mode)
+    jr nz, check_piece_size
+    ld hl, {cold_size}
+    sub 2                               ; modes 12/13 fail the last read
+check_piece_size:
     or a
     sbc hl, bc
     jp nz, io_error
-    ld a, (case_mode)
     cp 10
     jp z, io_error
     cp 11
@@ -349,11 +357,14 @@ dump_piece_tail:
     ld a, (ix+0)
     out (c), a
     ld hl, 0xf800
+    cp 0x17
     ld bc, 384
+    jr nz, dump_tail_size_ready
+    ld bc, {cold_size}
+dump_tail_size_ready:
     ldir
     inc ix
-    ld a, d
-    cp 0x56                             ; 0x5000 + 4 * 384 = 0x5600
+    cp 0x17
     jr nz, dump_piece_tail
 no_piece_cache:
     ld bc, 0x7ffd
@@ -379,7 +390,7 @@ no_piece_cache:
     or a
     jr z, reported
     ld hl, 0x5000
-    ld de, 1536
+    ld de, {cache_size}
     call emit_block
 reported:
     ld a, 10
@@ -470,25 +481,29 @@ def check_count(count: int) -> int:
         write_table(work / "overlay_atlas_table.asm", entries,
                     b"classic-boot-regression")
         (work / "file.ovl").write_bytes(header + b"".join(payloads))
-        piece_dat = bytes((n * 13 + n // 384) & 255 for n in range(1536))
+        piece_dat = bytes((n * 13 + n // 384) & 255 for n in range(3 * 384 + MENU_COLD_SLOT))
         (work / "piece.dat").write_bytes(piece_dat)
         dump_table = "\n".join(
             f"    DEFB {PORTS[n // 7]}\n"
             f"    DEFW {0xc000 + n % 7 * 2048}, {size}"
             for n, size in enumerate(sizes))
-        constants = (*BOOT_SYMBOLS, "title_msg", "version_banner_msg",
+        constants = (*BOOT_SYMBOLS, *BOOT_TABLES, "title_msg", "version_banner_msg",
                      "banner_info_top_msg", "badge_pattern", "expand_2x",
                      "frame_clock_vector_pointer", "frame_clock_vector_page")
         source = work / "harness.asm"
         source.write_text(
             "PUBLIC " + ", ".join(constants) + "\n"
-            + HARNESS.format(payload_size=sum(sizes))
+            + HARNESS.format(payload_size=sum(sizes), cold_size=MENU_COLD_SLOT,
+                             cache_size=len(piece_dat))
             + "\nclassic_boot_frame_clock_isr:\n    "
             + "\n    ".join(isr) + "\novl_read_chunked:" + reader
             + "\ndump_table:\n" + dump_table + "\n    DEFB 0\n"
             + '\nfile_image:\n    BINARY "file.ovl"\n'
             + '\npiece_dat:\n    BINARY "piece.dat"\n'
-            + "ASSERT $ < 0xc000\n")
+            + "ASSERT $ < 0xc000\n"
+            # The capsule must read the tables only with the home bank mapped.
+            + "DEFS 0x7000 - ($ - harness_base)\n"
+            + 'INCLUDE "overlay_atlas_table.asm"\n')
         harness = work / "harness.bin"
         symbols = assemble(source, harness, work)
         # ticks has no divMMC: the 3D loader's alias probe sees bank 15 as
@@ -498,9 +513,8 @@ def check_count(count: int) -> int:
             for name in constants) + "\nDEFC c3d_resident_key = 0\n")
         capsule = work / "boot.bin"
         # Observe the terminal fatal path without replacing HALT, IRQs or paging.
-        # VIEW 3D and the C1 divMMC cache have their own tests
-        # (test_classic_boot_3d.py, test_classic_div_cache.py); this harness
-        # has no divMMC banks, so it leaves both out.
+        # This harness has no divMMC banks. test_classic_boot_3d and
+        # test_classic_div_cache model these calls.
         hot_calls = "    call classic_boot_load_3d\n    call classic_boot_div_preload\n"
         assert boot_source.count(hot_calls) == 1
         (work / "boot.asm").write_text(
@@ -533,7 +547,7 @@ def check_count(count: int) -> int:
             ("read-preload-fallback", "zx128", 7, 0, 0, None, 0),
         ]
         cases += [(f"piece-fault-{mode}", "zx128", mode, 0, 0, None, 2)
-                  for mode in (8, 9, 10, 11)]
+                  for mode in (8, 9, 10, 11, 12, 13)]
         for model in ("standard", "zx128"):
             for mode in (2, 3, 4):
                 cases.append((f"header-{mode}-{model}", model, mode,
@@ -586,11 +600,12 @@ def check_count(count: int) -> int:
             assert observed[4] == 0xfe and observed[5] == 4, (name, observed)
             assert word(18) > word(20) >= 0x1234, (name, "IM2 clock", observed)
             piece_attempt = bool(flag)
-            piece_ready = piece_attempt and mode not in (8, 9, 10, 11)
+            piece_ready = piece_attempt and mode not in (8, 9, 10, 11, 12, 13)
             assert observed[15] == piece_ready, (name, count, observed)
             assert observed[8] == 2 + piece_attempt, (name, count, observed)
             assert observed[9] == 2 + (piece_attempt and mode != 8), (name, observed)
-            piece_reads = 0 if not piece_attempt or mode in (8, 9) else                 1 if mode in (10, 11) else 4
+            piece_reads = (0 if not piece_attempt or mode in (8, 9) else
+                           1 if mode in (10, 11) else 4)
             assert observed[22] == piece_reads, (name, observed)
             if flag:
                 assert observed[10] == count + 1, (name, observed)
@@ -602,11 +617,11 @@ def check_count(count: int) -> int:
                     assert block[6:16] == b"\xfd" * 10, (name, bank, block)
                     assert block[16] == 0xfd, (name, bank, block)
                     assert block[17:29] == boot[bank_isr:bank_isr_end], (name, bank)
-                    # Banks 3, 4 and 6 keep set 0, 1, 2 in their tail and bank
-                    # 7 MENU_CONFIG's cold block; a short first read leaves
-                    # 383 bytes of set 0 in bank 3.
-                    tail = piece_dat[(bank - 1) * 384] if bank in (1, 2, 3, 4) and (
-                        piece_ready or (mode == 11 and bank == 1)) else 0xa5
+                    # A short read writes the first byte even though the cache
+                    # stays disabled. A failed last read leaves all three sets.
+                    written = 4 if piece_ready or mode == 13 else (
+                        3 if mode == 12 else 1 if mode == 11 else 0)
+                    tail = piece_dat[(bank - 1) * 384] if 1 <= bank <= written else 0xa5
                     assert block[29] == tail, (name, bank, "slot overrun")
             elif mode == 0:
                 assert observed[10] == 1 and observed[11] == 0, (name, observed)

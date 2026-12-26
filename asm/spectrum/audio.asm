@@ -96,6 +96,9 @@ _spectrum_audio_step:
     ld a, h
     or a
     ret z                               ; no cue playing
+    ld a, (_netchesszx_audio_mute)
+    or a
+    jr nz, audio_idle                   ; muted mid-cue: drop the rest
     ld a, (audio_due)
     ld b, a
     ld a, (0x5c78)

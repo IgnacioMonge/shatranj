@@ -123,17 +123,6 @@ extern netchesszx_session_state_t netchesszx_session_state;
     netchesszx_session_state.pending_local_ply = 0u; \
     netchesszx_session_state.pending_local_move[0] = '\0'; \
 } while (0)
-#define netchesszx_session_takeback_history_clear() do { \
-    netchesszx_session_state.takeback_pending_ply = 0u; \
-    netchesszx_session_state.last_accepted_takeback_ply = 0u; \
-    netchesszx_session_state.last_control_accept = CONTROL_ACCEPT_NONE; \
-} while (0)
-#define netchesszx_session_new_move_committed() do { \
-    netchesszx_session_state.control_pending = 0u; \
-    netchesszx_session_state.takeback_pending_ply = 0u; \
-    netchesszx_session_state.last_accepted_takeback_ply = 0u; \
-    netchesszx_session_state.last_control_accept = CONTROL_ACCEPT_NONE; \
-} while (0)
 #define netchesszx_session_game_started() do { \
     netchesszx_session_state.game_ply = 0u; \
     netchesszx_session_state.game_status_active = 1u; \
@@ -154,23 +143,6 @@ extern netchesszx_session_state_t netchesszx_session_state;
     netchesszx_session_state.start_pending = 0u; \
     netchesszx_session_state.resign_pending = 0u; \
     netchesszx_session_state.control_pending = 0u; \
-} while (0)
-/* Phase reset only; the app reports pending-move/undo disposal separately. */
-#define netchesszx_session_disconnected() do { \
-    netchesszx_session_state.game_status_active = 0u; \
-    netchesszx_session_state.game_over = 0u; \
-    netchesszx_session_state.start_pending = 0u; \
-    netchesszx_session_state.resign_pending = 0u; \
-    netchesszx_session_state.control_pending = 0u; \
-    netchesszx_session_state.restore_rx_mask = 0u; \
-} while (0)
-#define netchesszx_session_peer_wait() do { \
-    netchesszx_session_state.start_pending = 0u; \
-    netchesszx_session_state.control_pending = 0u; \
-    netchesszx_session_state.restore_rx_mask = 0u; \
-    netchesszx_session_state.game_over = 0u; \
-    netchesszx_session_state.game_status_active = 0u; \
-    netchesszx_session_state.game_ply = 0u; \
 } while (0)
 #define netchesszx_session_begin_setup() \
     (netchesszx_session_state.control_pending = 0u)

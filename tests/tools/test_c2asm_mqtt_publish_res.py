@@ -13,8 +13,9 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
+from c2asm_calls import PASS_COMPARE, PASS_END, PASS_RAN, pass_abi
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
+from asm_harness import ROOT, required_tool, sdcc_ix_helpers
 
 
 ARENA_SIZE = 768
@@ -80,16 +81,7 @@ entry_call:
     ld hl,10
     add hl,sp
     ld sp,hl
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    call check_abi
-    ld a,(mismatch)
-    or a
-    jp nz,finish
-    ld a,(pass)
-    or a
-    jr nz,compare_output
+{PASS_RAN}
     ld hl,(return_value)
     ld (reference_return),hl
     ld hl,arena
@@ -118,55 +110,14 @@ compare_output:
     dec (hl)
     jp nz,next_case
     jr finish
-output_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-check_abi:
-    ld hl,(saved_sp)
-    ld de,0xff00
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(callee_sp)
-    ld de,0xfef6
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr nz,abi_bad
+{PASS_END}
+{pass_abi("0xfef6")}
     ld hl,arg_packet
     ld de,args_after
     ld bc,10
     call compare_bytes
     ret z
-abi_bad:
-    ld a,2
-    ld (mismatch),a
-    ret
-compare_bytes:
-    ld a,(de)
-    cp (hl)
-    ret nz
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_bytes
-    ret
+{PASS_COMPARE}
 test_result: DEFB 255
 mismatch: DEFB 0
 case_count: DEFB 0
@@ -349,13 +300,26 @@ def helpers() -> str:
     parts = []
     for start, end in (
         ("_netchesszx_asm_ld_hl_ix4:", "; Fixed RESTORE RS state kernel."),
-        ("netchesszx_load_stack_args2:", "; DIRECT assembles the role-owner parser"),
-        ("_netchesszx_asm_mqtt_strlen8:", "; uint8_t netchess_text_is"),
+        ("netchesszx_load_stack_args2:", "_netchesszx_asm_proto_copy_token:"),
+        ("_netchesszx_asm_mqtt_strlen8:", "; const char *netchess_after_prefix"),
     ):
         parts.append(text[text.index(start) : text.index(end)])
-    # The C reference builders copy through mqtt_copy, which the firmware
-    # links only on SpectraNext, whose C builders are its sole callers.
-    parts[-1] = parts[-1].replace("IFDEF NETCHESSZX_SPECTRANEXT\n", "").replace("ENDIF\n", "")
+    # Only the C reference builders copy through mqtt_copy(dst, src, len).
+    parts.append(
+        """_netchesszx_asm_mqtt_copy:
+    call netchesszx_load_stack_args2
+    inc hl
+    ld a, (hl)
+    or a
+    ret z
+    push bc
+    ld c, a
+    ld b, 0
+    pop hl
+    ldir
+    ret
+"""
+    )
     parts.extend(
         path.read_text(encoding="ascii")
         for path in sdcc_ix_helpers(required_tool("z80asm"))
@@ -383,7 +347,7 @@ def run_target(label: str, defines: tuple[str, ...], inputs: list[Case]) -> None
             tmp,
             "publish",
             HARNESS + "".join(bodies) + helpers(),
-            [d[2:] for d in defines] + ["__SDCC_IX"],
+            [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"],
         )
         assert len(vector.original) < 0x7000, "batch overlaps caller stack"
         for start in range(0, len(inputs), BATCH_SIZE):

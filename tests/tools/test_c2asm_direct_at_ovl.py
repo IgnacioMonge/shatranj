@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/direct_ovl.c"
 OUT_SIZE = 50
@@ -1178,7 +1178,7 @@ def harness_text(spill: int, cmd: int, script: Script) -> str:
     # The recv header parser calls the real resident decimal parser.
     helpers = kernels[
         kernels.index("netchesszx_load_stack_args2:"):
-        kernels.index("; DIRECT assembles the role-owner parser")
+        kernels.index("_netchesszx_asm_proto_copy_token:")
     ] + kernels[
         kernels.index("_netchess_mqtt_session_parse_u16_token:"):
         kernels.index("_netchesszx_asm_line_has:")

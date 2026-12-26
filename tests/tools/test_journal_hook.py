@@ -26,6 +26,45 @@ def main() -> None:
             return run_journal_scenario(tmp, name, steps,
                                         resident_hook=True, **kwargs)
 
+        for nex in (False, True):
+            cpu = ("poke", "_setup_restart_requested", 4)
+            network = {"TMP": b"network", "NEW": b"pending"}
+            moves = [("move", "e2e4"), ("move", "e7e5")]
+            state = run("cpu_save", [cpu, *moves, ("save", "C1")],
+                        files=network, pend=0x80, next_target=nex)
+            assert all(state[key] == value for key, value in network.items())
+            assert state["LOAD"] == journal_body(["e2e4", "e7e5"])
+            assert state["last_open"] == "/SYS/CONFIG/C1000000.STJ", state["last_open"]
+            check_journal_stj(state["STJ"], ["e2e4", "e7e5"], True, "cpu")
+
+            # Comments, including deletion, belong to the CPU game only.
+            state = run("cpu_note", [cpu, ("poke", "_spectrum_game_stats", 9), ("note", "x"), *moves, ("note", ""),
+                        ("note", "plan"), ("save", "C1")],
+                        files=network, pend=0x80, next_target=nex)
+            records = [journal_note("x"), "e2e4", "e7e5", journal_note(""), journal_note("plan")]
+            assert all(state[key] == value for key, value in network.items())
+            assert state["LOAD"] == journal_body(records)
+            check_journal_stj(state["STJ"], records, True, "cpu notes")
+
+            # The note before the first move drops the stats of the last game.
+            assert state["stats_steps"][2] == bytes(33), state["stats_steps"][2].hex()
+
+            state = run("cpu_repeat", [cpu, *moves, ("save", "C1"), ("move", "g1f3"),
+                        ("save", "C2")], pend=0x80, next_target=nex)
+            assert state["last_open"] == "/SYS/CONFIG/C2000000.STJ", state["last_open"]
+            check_journal_stj(state["STJ"], ["e2e4", "e7e5"], True, "cpu original")
+            check_journal_stj(state["NEW"], ["e2e4", "e7e5", "g1f3"], True, "cpu second")
+
+            state = run("cpu_collision", [cpu, *moves, ("save", "C1")],
+                        files={"STJ": b"original"}, pend=0x80, next_target=nex)
+            assert state["STJ"] == b"original" and state["NEW"] is None
+
+            state = run("cpu_reset", [cpu, *moves, ("poke", "_spectrum_journal_pend", 0x80),
+                        ("move", "d2d4"), ("save", "C1")],
+                        files=network, pend=0x80, next_target=nex)
+            assert all(state[key] == value for key, value in network.items())
+            check_journal_stj(state["STJ"], ["d2d4"], True, "cpu reset")
+
         state = run("missing_middle", [
             ("move", "e2e4"), fail, ("move", "e7e5"), notify, notify,
             recover, ("move", "g1f3"), ("save", "01MID"),
@@ -164,7 +203,7 @@ def main() -> None:
         ], pend=0x80)
         assert state["info"] == bytes(32), state["info"]
         check_journal_stj(state["STJ"], ["e2e4"], True, "stj2_info_cleared")
-    print("[OK] journal resident hook: 13 failure/recovery scenarios, capture/undo "
+    print("[OK] journal resident hook: CPU archives and reset, 13 failure/recovery scenarios, capture/undo "
           "lifetime, STJ2 notes and INFO apply")
 
 

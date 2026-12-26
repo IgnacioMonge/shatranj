@@ -6,8 +6,7 @@ INCLUDE "asm/app/board3d_caps.inc"
 ; contract. The esxDOS-compatible API preserves IY; every RST 8 site also saves
 ; it defensively before returning to resident C or pumping the UART.
 ;
-; SDCC/IY: two uint8 args are packed into one stack word:
-;   SP+2 = ovl_id, SP+3 = entry_id.
+; Fastcall: L = ovl_id, H = entry_id.
 
 PUBLIC _spectrum_overlay_exec
 PUBLIC _spectrum_overlay_exec_cached
@@ -28,6 +27,7 @@ PUBLIC _spxn_overlay_page_table
 PUBLIC _spxn_overlay_loader_start
 PUBLIC _spxn_overlay_loader_end
 PUBLIC _spectrum_spxn_frame_wait
+PUBLIC spectrum_spxn_frame_woke
 PUBLIC _spxn_rom_held
 PUBLIC _spxn_dat_id
 ENDIF
@@ -82,8 +82,10 @@ spxn_reserve_page EQU 0x3E9F
 spxn_free_page EQU 0x3EA2
 spxn_overlay_owner EQU 0x4E
 spxn_overlay_stage EQU 0x6820
-spxn_overlay_chunk EQU 1502
+spxn_overlay_chunk EQU 1150             ; up to spxn_boot_org, with its length
+spxn_boot_org EQU 0x6ca0
 spxn_overlay_chunk_size EQU spxn_overlay_stage + spxn_overlay_chunk
+spxn_dat_fingerprint EQU 0x7dfc
 ELSE
 _overlay_code_slot EQU 0x6800
 ENDIF
@@ -109,6 +111,10 @@ PUBLIC c3d_spxn_pages
 EXTERN next3d_present
 ASSERT ovl_atlas_tail_pages = 2
 DEFC c3d_spxn_pages = _spxn_overlay_page_table + ovl_atlas_tail_page
+IFDEF ovl_atlas_relac_page
+PUBLIC spxn_relac_page_slot
+DEFC spxn_relac_page_slot = _spxn_overlay_page_table + ovl_atlas_relac_page
+ENDIF
 ENDIF
 ENDIF
 asset_load_addr EQU 0x6001
@@ -121,9 +127,6 @@ about_board_offset EQU asset_load_size
 piece_set_extra_offset EQU about_board_offset + about_board_size
 ELSE
 piece_set_extra_offset EQU asset_load_size
-; Classic's MENU_CONFIG cold block takes a set-sized slot after the third
-; set (classic_bank_layout.inc, asserted below); About follows it.
-about_board_offset EQU piece_set_extra_offset + (piece_sprite_set_size * 3)
 ENDIF
 about_ovl_id EQU 12
 about_render_entry EQU 0
@@ -135,12 +138,21 @@ ovl_atlas_fingerprint_size EQU 4
 SECTION bss_user
 IFDEF NETCHESSZX_SPECTRANEXT
 ORG 0x5B00
+; The C variables follow the 1 KB that the loading stage, the MATCH picker,
+; the review controller and the CPU game share. main() clears them after the
+; assets load, its first call; nothing before that reads or writes one.
+SECTION bss_compiler
+ORG 0x6C21
+SECTION bss_user
 ENDIF
 
 ovl_handle:   DEFS 1
-ovl_entry_id: DEFS 1
 ovl_id:       DEFS 1
+ovl_entry_id: DEFS 1
+ASSERT ovl_entry_id = ovl_id + 1
+IFNDEF NETCHESSZX_SPECTRANEXT
 ovl_cache_ready: DEFS 1
+ENDIF
 ovl_file_open: DEFS 1
 IFDEF NETCHESSZX_CLASSIC_BOOT
 ovl_piece_cache_ready: DEFS 1
@@ -155,7 +167,6 @@ ELSE
 ; Reject recursive dispatch before cache/id mutation or overwriting the slot.
 ovl_call_active: DEFS 1
 ENDIF
-asset_set_index: DEFS 1
 IFDEF NETCHESSZX_SPECTRANEXT
 _spectrum_overlay_loaded_id: DEFS 1
 ovl_load_size: DEFS 2
@@ -220,8 +231,7 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ovl_spxn_pages_ready EQU ovl_atlas_file_fingerprint
 ovl_spxn_page_count EQU _spectrum_overlay_loaded_id
 ovl_spxn_current_page EQU ovl_id
-ovl_spxn_return_value EQU ovl_entry_id
-ASSERT ovl_id = ovl_entry_id + 1
+ovl_spxn_return_value EQU ovl_id        ; both bytes
 ovl_spxn_copy_dst EQU ovl_atlas_file_fingerprint + 1
 ; Page lengths are preload-only; the mapped overlay's base is call-only.
 ovl_spxn_base EQU ovl_load_size
@@ -232,33 +242,31 @@ ENDIF
 
 SECTION code_user
 
-; Callee ABI: pops its packed uint8 args (C = ovl_id, B = entry_id). A nested
-; plain exec leaves the cache flag alone and fails in the cached path below.
+; Fastcall: L = ovl_id, H = entry_id. A nested plain exec leaves the cache
+; flag alone and fails in the cached path below.
 _spectrum_overlay_exec:
+IFNDEF NETCHESSZX_SPECTRANEXT
     ld a, (ovl_call_active)
     or a
     jr nz, _spectrum_overlay_exec_cached
-    xor a
     ld (ovl_cache_ready), a
+ENDIF
 
 _spectrum_overlay_exec_cached:
-    pop hl
-    pop bc
-    push hl
     ld a, (ovl_call_active)
     or a
     jr nz, ovl_exec_nested_fail
-    ld a, c
-ovl_args_canonical:
-    ld (ovl_id), a
-    ld a, b
-    ld (ovl_entry_id), a
+    ld (ovl_id), hl
 
     jr ovl_exec_after_xfs_helper
 ovl_exec_nested_fail:
     ld hl, 0
     ret
 IFDEF NETCHESSZX_SPECTRANEXT
+; Code that only the boot needs loads with the TAP above the loading stage.
+; main() clears it, as the cold state of what lives there (lowram_map.h).
+SECTION spxn_boot
+ORG spxn_boot_org
 ; HL=ASCIIZ path. Establish cartridge identity and firmware 1.0 before the
 ; first XFS open; the external adapter intentionally does not repeat
 ; detection per operation. ovl_xfs_ready: 0 no cartridge, 1 ready, 2 firmware
@@ -295,6 +303,7 @@ ovl_xfs_open_fail:
     ld (_esx_handle), a
     scf
     ret
+SECTION code_user
 ELSE
 ; HL=ASCIIZ path. Return A=esxDOS handle with carry clear, or carry set.
 ovl_esx_open_readonly:
@@ -315,9 +324,16 @@ ovl_exec_after_xfs_helper:
 
     call ovl_ensure_loaded
     jp c, ovl_fail
+IFDEF NETCHESSZX_SPECTRANEXT
+    jp ovl_spxn_call_loaded
+ELSE
     jp ovl_call_loaded
+ENDIF
 
 IFNDEF NETCHESSZX_CLASSIC_BOOT
+IFDEF NETCHESSZX_SPECTRANEXT
+SECTION spxn_boot
+ENDIF
 _spectrum_assets_load:
 IFDEF NETCHESSZX_SPECTRANEXT
     ; bss_user is anchored below the TAP CODE block to recover the inactive
@@ -343,11 +359,11 @@ IFDEF NETCHESSZX_SPECTRANEXT
     jr nc, assets_dat_open
     ld a, (ovl_xfs_ready)
     dec a
-    jr nz, assets_fail
+    jp nz, assets_fail
     call _spxn_xfs_select_slot0
     ld hl, asset_filename
     call ovl_xfs_open_readonly
-    jr c, assets_fail
+    jp c, assets_fail
 assets_dat_open:
     ld a, (_esx_handle)
     ld (_spxn_dat_id), a
@@ -365,8 +381,34 @@ ENDIF
 
     call ovl_close
 IFDEF NETCHESSZX_SPECTRANEXT
+assets_spxn_preload:
     call ovl_spxn_preload_all
-    jr c, assets_fail_release
+    jr nc, assets_spxn_done
+    call ovl_spxn_retry_if_space
+    jr nc, assets_spxn_preload
+    jr assets_fail_release
+assets_spxn_done:
+    ; The CX5 bridge takes the place of that code. L = 0 is a failed load.
+    pop iy
+    pop ix
+    ld hl, 0x0216                       ; STUDY, SPECTRUM_OVL_STUDY_COMPUTER
+    jp _spectrum_overlay_exec_cached
+assets_fail_close:
+    call ovl_close
+    jp assets_spxn_dat_retry
+assets_fail_release:
+    call _spxn_dat_release
+    jp assets_fail
+SECTION code_user
+assets_spxn_dat_retry:
+    call ovl_spxn_retry_if_space
+    jp c, assets_fail_release
+    ld hl, 0
+    ld de, asset_load_addr
+    ld bc, asset_load_size
+    call ovl_dat_read
+    jp c, assets_fail_release
+    jp assets_spxn_preload
 ENDIF
 ENDIF
 assets_success:
@@ -375,11 +417,9 @@ assets_success:
     ld hl, 1
     ret
 
+IFNDEF NETCHESSZX_SPECTRANEXT
 assets_fail_close:
     call ovl_close
-IFDEF NETCHESSZX_SPECTRANEXT
-assets_fail_release:
-    call _spxn_dat_release
 ENDIF
 assets_fail:
     pop iy
@@ -393,12 +433,11 @@ _netchesszx_piece_set_load:
     jr c, npsl_index_ok
     xor a
 npsl_index_ok:
-    ld (asset_set_index), a
     push ix
     push iy
+    push af
     call ovl_close_overlay_file
-
-    ld a, (asset_set_index)
+    pop af
     add a, a
     ld e, a
     ld d, 0
@@ -418,17 +457,15 @@ IFDEF NETCHESSZX_CLASSIC_BOOT
     ld bc, piece_sprite_set_size
     ei                                 ; ovl_bank_copy flag 2 owns HALT/DI
     call ovl_bank_copy
-    jp assets_success
+    jr assets_success
 npsl_sd:
 ENDIF
     ex de, hl
     ld de, asset_load_addr + asset_piece_offset
     ld bc, piece_sprite_set_size
     call ovl_dat_read_after_close
-    jr c, npsl_fail
-    jp assets_success
-npsl_fail:
-    jp assets_fail
+    jr nc, assets_success
+    jr assets_fail
 
 ; Read BC bytes from SHATRANJ.DAT at 16-bit offset HL into DE.
 ; Returns CF clear on success, CF set on error. Preserves IX/IY.
@@ -451,12 +488,46 @@ ENDIF
     push de
     push bc
 IFDEF NETCHESSZX_SPECTRANEXT
+    push hl
+odr_spxn_try:
     call _spxn_dat_bind
     ld a, (_esx_handle)
     ld (ovl_handle), a
     ld a, l
     or a
-    jr z, odr_fail_close_pop
+    jr z, odr_spxn_fail
+    pop hl
+    pop bc
+    pop de
+    push de
+    push bc
+    push hl
+    push de
+    pop ix
+    ld a, (ovl_handle)
+    call ovl_read_chunked
+    jr nc, odr_spxn_ok
+odr_spxn_fail:
+    call ovl_close
+    call ovl_spxn_retry_if_space
+    jr c, odr_spxn_fail_pop
+    pop hl
+    push hl
+    jr odr_spxn_try
+odr_spxn_ok:
+    call ovl_close
+    pop hl
+    pop bc
+    pop de
+    pop iy
+    pop ix
+    or a
+    ret
+odr_spxn_fail_pop:
+    pop hl
+    pop bc
+    pop de
+    jr odr_fail
 ELSE
     push hl
     ld hl, asset_filename
@@ -472,7 +543,6 @@ ELSE
     defb 0x9f
     pop iy
     jr c, odr_fail_close_pop
-ENDIF
     pop bc
     pop ix
     ld a, (ovl_handle)
@@ -492,6 +562,7 @@ odr_fail_close_pop:
     pop de
 odr_fail_close:
     call ovl_close
+ENDIF
 odr_fail:
     pop iy
     pop ix
@@ -510,13 +581,16 @@ ASSERT piece_set_extra_offset = asset_piece_offset + piece_sprite_set_size
 ASSERT ((asset_piece_offset / 256) | classic_cache_home) = classic_cache_bank3
 ASSERT ((piece_set_extra_offset / 256) | classic_cache_home) = classic_cache_bank4
 ASSERT (((piece_set_extra_offset + piece_sprite_set_size) / 256) | classic_cache_home) = classic_cache_bank6
-; MENU_CONFIG's cold block is the run's fourth 384-byte slot, in bank 7.
+; The last read loads MENU_CONFIG into bank 7, the largest cache tail.
 ASSERT classic_menu_cold_dat = piece_set_extra_offset + piece_sprite_set_size * 2
-ASSERT classic_menu_cold_slot = piece_sprite_set_size
+ASSERT classic_menu_cold_slot >= piece_sprite_set_size
 ASSERT ((classic_menu_cold_dat / 256) | classic_cache_home) = classic_menu_cold_bank
 ENDIF
 
 IFNDEF NETCHESSZX_CLASSIC_BOOT
+IFDEF NETCHESSZX_SPECTRANEXT
+SECTION spxn_boot
+ENDIF
 _spectrum_assets_fatal:
     di
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -566,6 +640,15 @@ assets_fatal_glyph:
     jr assets_fatal_char
 assets_fatal_halt:
     jr assets_fatal_halt
+assets_fatal_text:
+    DEFM "DAT?"
+    DEFB 0
+IFDEF NETCHESSZX_SPECTRANEXT
+assets_firmware_text:
+    DEFM "FIRMWARE OUTDATED: SEE README"
+    DEFB 0
+SECTION code_user
+ENDIF
 ENDIF
 
 _spectrum_render_about:
@@ -577,20 +660,7 @@ _spectrum_render_chlog:
 _spectrum_render_game_stats:
     ld hl, about_ovl_id + 256
 render_about_entry:
-    push hl
-    call _spectrum_overlay_exec
-    ret
-
-IFNDEF NETCHESSZX_CLASSIC_BOOT
-assets_fatal_text:
-    DEFM "DAT?"
-    DEFB 0
-IFDEF NETCHESSZX_SPECTRANEXT
-assets_firmware_text:
-    DEFM "FIRMWARE OUTDATED: SEE README"
-    DEFB 0
-ENDIF
-ENDIF
+    jp _spectrum_overlay_exec
 
 ovl_ensure_loaded:
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -601,8 +671,6 @@ IFDEF NETCHESSZX_SPECTRANEXT
     cp ovl_atlas_count
     jr nc, ovl_spxn_not_ready
     ld (_spectrum_overlay_loaded_id), a
-    ld a, 1
-    ld (ovl_cache_ready), a
     or a
     ret
 ovl_spxn_not_ready:
@@ -788,6 +856,7 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ; fingerprint covers the atlas layout, consumer sources, flags and linked
 ; cartridge sources, so a partial installation fails closed instead of calling
 ; an entry from the wrong overlay bytes.
+SECTION spxn_boot
 ovl_verify_atlas:
     ld a, (ovl_handle)
     ld ix, _overlay_scratch_base
@@ -795,6 +864,13 @@ ovl_verify_atlas:
     call ovl_read_chunked
     ret c
     ld hl, _overlay_scratch_base + ovl_atlas_fingerprint_offset
+    jp ovl_verify_fingerprint
+SECTION code_user
+IFDEF NETCHESSZX_SPECTRANEXT
+PUBLIC ovl_spxn_wait_space_up
+ENDIF
+PUBLIC ovl_verify_fingerprint
+ovl_verify_fingerprint:                 ; HL = four bytes, CF unless they match
     ld de, ovl_verify_atlas_expected
     ld b, ovl_atlas_fingerprint_size
 ovl_verify_atlas_byte:
@@ -827,18 +903,19 @@ ovl_spxn_preload_all:
     call ovl_close_overlay_file
     ld hl, ovl_filename
     call ovl_xfs_open_readonly
-    jp c, ovl_spxn_preload_fail
+    ret c
     ld a, (_esx_handle)
     ld (ovl_handle), a
     ld a, 1
     ld (ovl_file_open), a
     call ovl_verify_atlas
-    jp c, ovl_spxn_preload_fail_close
+    jr c, ovl_spxn_preload_fail_allocated
 ovl_spxn_preload_loop:
     ld a, (ovl_spxn_page_count)
     cp ovl_atlas_page_count
     jp z, ovl_spxn_preload_done
-    ; The verified header in scratch gives this page image's length: 1..4096.
+    ; The verified header in scratch gives this page image's length: 0..4096
+    ; (0 reserves the page now and loads its image from SHATRANJ.DAT later).
     add a, a
     ld e, a
     ld d, 0
@@ -849,109 +926,44 @@ ovl_spxn_preload_loop:
     ld h, (hl)
     ld l, a
     ld (ovl_load_size), hl
-    dec hl
-    ld a, h
-    cp 0x10
-    jp nc, ovl_spxn_preload_fail_allocated
+    ld de, 0x1001
+    or a
+    sbc hl, de
+    jr nc, ovl_spxn_preload_fail_allocated
 
     call asm_z80_push_di
     push iy
     call spxn_pagein
     ld a, spxn_overlay_owner
     call spxn_reserve_page
-    jp c, ovl_spxn_reserve_fail_paged
+    jr c, ovl_spxn_reserve_fail_paged
     ld (ovl_spxn_current_page), a
     call spxn_pageout
     pop iy
     call asm_z80_pop_ei
+    ld hl, _spxn_overlay_page_table
     ld a, (ovl_spxn_page_count)
-    or a
-    jr z, ovl_spxn_page_unique
     ld b, a
-    ld hl, _spxn_overlay_page_table
+    ld a, (ovl_spxn_current_page)
+    inc b
+    jr ovl_spxn_page_unique_check
 ovl_spxn_page_unique_loop:
-    ld a, (ovl_spxn_current_page)
     cp (hl)
-    jp z, ovl_spxn_preload_fail_allocated
+    jr z, ovl_spxn_preload_fail_allocated
     inc hl
+ovl_spxn_page_unique_check:
     djnz ovl_spxn_page_unique_loop
-ovl_spxn_page_unique:
-    ld a, (ovl_spxn_page_count)
-    ld e, a
-    ld d, 0
-    ld hl, _spxn_overlay_page_table
-    add hl, de
-    ld a, (ovl_spxn_current_page)
     ld (hl), a
-    ld a, e
-    inc a
-    ld (ovl_spxn_page_count), a
-
-    ld hl, _overlay_code_slot
-    ld (ovl_spxn_copy_dst), hl
-ovl_spxn_copy_loop:
-    ld hl, (ovl_load_size)
-    ld a, h
-    or l
-    jr z, ovl_spxn_preload_loop
-    ld bc, spxn_overlay_chunk
-    or a
-    sbc hl, bc
-    jr nc, ovl_spxn_chunk_ready
-    add hl, bc
-    ld b, h
-    ld c, l
-ovl_spxn_chunk_ready:
-    ld (spxn_overlay_chunk_size), bc
-    ld a, (ovl_handle)
-    ld ix, spxn_overlay_stage
-    call ovl_read_chunked
-    jr c, ovl_spxn_preload_fail_allocated
-
-    call asm_z80_push_di
-    push iy
-    call spxn_pagein
-    ld a, (ovl_spxn_current_page)
-    call spxn_push_page_b
-    ld bc, (spxn_overlay_chunk_size)
-    ld hl, spxn_overlay_stage
-    ld de, (ovl_spxn_copy_dst)
-    ldir
-    ld (ovl_spxn_copy_dst), de
-    call spxn_pop_page_b
-    call spxn_pageout
-    pop iy
-    call asm_z80_pop_ei
-
-    ld bc, (spxn_overlay_chunk_size)
-    ld hl, (ovl_load_size)
-    or a
-    sbc hl, bc
-    ld (ovl_load_size), hl
-    jr ovl_spxn_copy_loop
+    ld hl, ovl_spxn_page_count
+    inc (hl)
+    call ovl_spxn_copy_page
+    jr nc, ovl_spxn_preload_loop
+    jr ovl_spxn_preload_fail_allocated
 
 ovl_spxn_reserve_fail_paged:
     call spxn_pageout
     pop iy
     call asm_z80_pop_ei
-    jr ovl_spxn_preload_fail_allocated
-
-ovl_spxn_preload_done:
-    call ovl_close_overlay_file
-    jr c, ovl_spxn_preload_fail_allocated
-    xor a
-    ld (ovl_call_active), a
-    ld a, 1
-    ld (ovl_spxn_pages_ready), a
-    or a
-    ret
-
-ovl_spxn_preload_fail_close:
-    call ovl_close_overlay_file
-ovl_spxn_preload_fail:
-    scf
-    ret
-
 ovl_spxn_preload_fail_allocated:
     call ovl_close_overlay_file
     ld a, (ovl_spxn_page_count)
@@ -981,13 +993,85 @@ ovl_spxn_preload_freed:
     scf
     ret
 
+ovl_spxn_preload_done:
+    call ovl_close_overlay_file
+    jr c, ovl_spxn_preload_fail_allocated
+    ld hl, (_overlay_scratch_base + ovl_atlas_page_len_offset)
+    ld a, h
+    or l
+    jr nz, ovl_spxn_preload_ready
+    call ovl_spxn_dat_bind_verify
+    jr c, ovl_spxn_preload_fail_allocated
+    ld hl, ovl_file_open
+    inc (hl)
+    ld hl, _spxn_overlay_page_table
+    ld b, 5
+ovl_spxn_dat_loop:
+    ld a, (hl)
+    ld (ovl_spxn_current_page), a
+    push hl
+    push bc
+    ld a, 0x10
+    ld (ovl_load_size + 1), a
+    call ovl_spxn_copy_page
+    pop bc
+    pop hl
+    jr c, ovl_spxn_preload_fail_allocated
+    inc hl
+    djnz ovl_spxn_dat_loop
+    call ovl_close_overlay_file
+    jr c, ovl_spxn_preload_fail_allocated
+ovl_spxn_preload_ready:
+    xor a
+    ld (ovl_call_active), a
+    inc a
+    ld (ovl_spxn_pages_ready), a
+    or a
+    ret
+
+ovl_spxn_copy_page:
+    ld hl, _overlay_code_slot
+    ld (ovl_spxn_copy_dst), hl
+ovl_spxn_copy_loop:
+    ld hl, (ovl_load_size)
+    ld a, h
+    or l
+    ret z
+    ld bc, spxn_overlay_chunk
+    or a
+    sbc hl, bc
+    jr nc, ovl_spxn_chunk_ready
+    add hl, bc
+    ld b, h
+    ld c, l
+    ld hl, 0
+ovl_spxn_chunk_ready:
+    ld (ovl_load_size), hl
+    ld (spxn_overlay_chunk_size), bc
+    ld a, (ovl_handle)
+    ld ix, spxn_overlay_stage
+    call ovl_read_chunked
+    ret c
+
+    call asm_z80_push_di
+    push iy
+    call spxn_pagein
+    ld a, (ovl_spxn_current_page)
+    call spxn_push_page_b
+    ld bc, (spxn_overlay_chunk_size)
+    ld hl, spxn_overlay_stage
+    ld de, (ovl_spxn_copy_dst)
+    ldir
+    ld (ovl_spxn_copy_dst), de
+    call spxn_pop_page_b
+    call spxn_pageout
+    pop iy
+    call asm_z80_pop_ei
+    jr ovl_spxn_copy_loop
+
 ovl_spxn_call_loaded:
 ovl_spxn_map:
-    pop iy
-    pop ix
     di
-    push ix
-    push iy
     call spxn_pagein
     ; ovl_ensure_loaded bounded the id. Save the overlay's base before its
     ; physical page replaces the id; PUSHPAGEB keeps the old page on this stack.
@@ -1037,18 +1121,7 @@ ovl_spxn_map:
     ret
 
 ovl_spxn_bad_entry:
-    call spxn_pop_page_b
-    xor a
-    ld (_spxn_rom_held), a
-    call spxn_pageout
-    pop iy
-    xor a
-    ld (ovl_call_active), a
-    pop ix
-    ei
     ld hl, 0
-    ret
-
 ovl_spxn_return:
     ld (ovl_spxn_return_value), hl
     di
@@ -1090,11 +1163,7 @@ ovl_spxn_frame_marker:
     ld iy, 0x5C3A
     ei
     halt
-    call _spectrum_input_frame_tick
-    call _spectrum_audio_step
-IFDEF NETCHESSZX_ULA_3D
-    call next3d_present
-ENDIF
+    call spectrum_spxn_frame_woke
     pop af
     or a
     jr z, ovl_spxn_frame_done
@@ -1115,6 +1184,41 @@ ovl_spxn_frame_done:
 
 _spxn_overlay_loader_end:
 SECTION code_user
+spectrum_spxn_frame_woke:
+    call _spectrum_input_frame_tick
+    call _spectrum_audio_step
+IFDEF NETCHESSZX_ULA_3D
+    call next3d_present
+ENDIF
+    ret
+
+; Wait until SPACE ($7FFE bit 0) is released so TNFS ROM ($22CB) does not
+; abort LSEEK/READ. Preserves BC, DE, HL, IX, IY. Uses _spectrum_spxn_frame_wait
+; when an overlay holds cartridge Page B so IM 1 never vectors into flash $0038.
+ovl_spxn_wait_space_up:
+    ld a, 0x7f
+    in a, (0xfe)
+    rra
+    ret c
+    ld a, (_spxn_rom_held)
+    or a
+    jr nz, ovl_spxn_wait_space_held
+    ei
+    halt
+    jr ovl_spxn_wait_space_up
+ovl_spxn_wait_space_held:
+    call _spectrum_spxn_frame_wait
+    jr ovl_spxn_wait_space_up
+; If SPACE ($7FFE bit 0) is held, wait for release and return CF=0 (retry).
+; Otherwise return CF=1 (real failure). Preserves HL, DE, BC, IX, IY.
+ovl_spxn_retry_if_space:
+    ld a, 0x7f
+    in a, (0xfe)
+    rra
+    ret c
+    call ovl_spxn_wait_space_up
+    or a
+    ret
 ENDIF
 
 ; A=handle, IX=destination, BC=length. Classic reads the whole length with one
@@ -1127,6 +1231,7 @@ ovl_read_chunked:
 IFDEF NETCHESSZX_SPECTRANEXT
     ld (ovl_handle), a
     ld (_esx_handle), a
+    call ovl_spxn_wait_space_up
     push bc
     push ix
     pop hl
@@ -1183,9 +1288,7 @@ ovl_load_fail:
 ENDIF
 
 ovl_call_loaded:
-IFDEF NETCHESSZX_SPECTRANEXT
-    jp ovl_spxn_call_loaded
-ELSE
+IFNDEF NETCHESSZX_SPECTRANEXT
     ld a, (ovl_entry_id)
     ld hl, _overlay_code_slot
     cp (hl)
@@ -1241,8 +1344,10 @@ ovl_bad_entry:
 ENDIF
 
 ovl_fail:
+IFNDEF NETCHESSZX_SPECTRANEXT
     xor a
     ld (ovl_cache_ready), a
+ENDIF
     jp assets_fail
 
 IFNDEF NETCHESSZX_SPECTRANEXT
@@ -1273,26 +1378,18 @@ ovl_atlas_size:
     inc hl
     ld d, (hl)
     inc hl
-    ld c, (hl)
+    ld a, (hl)
     inc hl
-    ld b, (hl)
-    ld h, b
-    ld l, c
+    ld h, (hl)
+    ld l, a
     or a
     sbc hl, de
     ld (ovl_load_size), hl
-    ld a, h
-    or l
-    jr z, ovl_select_bad
+    ; 1..2048 maps to 0..2047. Zero wraps to 0xffff.
+    dec hl
     ld a, h
     cp 8
-    jr c, ovl_select_size_ok
-    jr nz, ovl_select_bad
-    ld a, l
-    or a
-    jr nz, ovl_select_bad
-ovl_select_size_ok:
-    or a
+    ccf
     ret
 ovl_select_bad:
     scf
@@ -1322,14 +1419,18 @@ IFDEF NETCHESSZX_SPECTRANEXT
     scf
     ret
 ELSE
+    push ix
     push iy
     rst 8
     defb 0x9b
     pop iy
+    pop ix
     ret
 ENDIF
 
-
+IFDEF NETCHESSZX_SPECTRANEXT
+SECTION spxn_boot
+ENDIF
 ovl_filename:
     DEFM "SHATRANJ.OVL"
     DEFB 0
@@ -1337,3 +1438,26 @@ ovl_filename:
 asset_filename:
     DEFM "SHATRANJ.DAT"
     DEFB 0
+IFDEF NETCHESSZX_SPECTRANEXT
+; Bind retained SHATRANJ.DAT at 0x7DFC, verify its 4-byte atlas fingerprint,
+; and leave the borrow open at 0x7E00 (borrowed pages 0..4). CF on error.
+ovl_spxn_dat_bind_verify:
+    ld hl, spxn_dat_fingerprint
+    call _spxn_dat_bind
+    ld a, (_esx_handle)
+    ld (ovl_handle), a
+    dec l
+    jr nz, spxn_dat_verify_fail
+    ld ix, spxn_overlay_stage
+    ld bc, 4
+    call ovl_read_chunked
+    jr c, spxn_dat_verify_fail
+    ld hl, spxn_overlay_stage
+    call ovl_verify_fingerprint
+    ret nc
+spxn_dat_verify_fail:
+    call ovl_close
+    scf
+    ret
+SECTION code_user
+ENDIF

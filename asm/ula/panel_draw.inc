@@ -170,13 +170,10 @@ cmp_px_loop:
     ret
 
 draw_tab_text_at:
-    ld a, NETCHESSZX_MENU_ROW
-    ld (tmp_row), a
-    ld a, 2
-    ld (tmp_scan), a
     ld a, c
     ld (tmp_col), a
-    jp draw_ikkle_text_at
+    ld a, NETCHESSZX_MENU_ROW
+    jp draw_ikkle_row_scan2
 
 hide_menu:
     call clear_menu_pixels
@@ -202,12 +199,21 @@ draw_game_panel_title:
     DEFW chat_msg
     jr draw_game_panel_rule
 draw_review_title:
+    dec l
+    jr nz,draw_analysis_title
     call draw_ikkle_inline
     DEFB NETCHESSZX_INFO_CHAT_TITLE_ROW, NETCHESSZX_INFO_TEXT_COL, ATTR_CHAT_TITLE
     DEFW review_info_title
+    jr draw_game_panel_rule
+draw_analysis_title:
+    call draw_ikkle_inline
+    DEFB NETCHESSZX_INFO_CHAT_TITLE_ROW, NETCHESSZX_INFO_PANEL_COL * 2, ATTR_CHAT_TITLE
+    DEFW analysis_title
 draw_game_panel_rule:
     ld a, NETCHESSZX_INFO_CHAT_HLINE_ROW
     jp draw_right_hline_full_left
+analysis_title:
+    DEFB "ANALYSIS",0
 review_info_title:
     DEFB "INFO",0
 

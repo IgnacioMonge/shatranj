@@ -3,6 +3,9 @@
 #include "spectrum/config/session.h"
 #if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST)
 #include "spectrum/lowram_map.h"
+#include "spectrum/app/time.h"
+
+void spectrum_gui_time_changed(uint8_t dirty) __z88dk_fastcall;
 #endif
 #ifndef NETCHESSZX_HOST_TEST
 #include "spxtime.h"
@@ -16,6 +19,9 @@
 #define NETCHESSZX_TIME_STRINGIFY(value) NETCHESSZX_TIME_STRINGIFY_IMPL(value)
 
 #define SPECTRANEXT_TIME_WAIT_SHORT 150u
+
+static const char time_ntp_host[] =
+    NETCHESSZX_TIME_STRINGIFY(NETCHESSZX_TIME_HOST_TOKEN);
 
 #ifdef NETCHESSZX_SPECTRANEXT
 #ifdef NETCHESSZX_HOST_TEST
@@ -95,8 +101,6 @@ static uint8_t time_apply_timezone_ovl(struct spxtime_result *result,
     result->hour = (uint8_t)hour;
     result->fat_date = (uint16_t)(((uint16_t)fat_year << 9) |
                                   ((uint16_t)month << 5) | day);
-    result->fat_time = (uint16_t)((result->fat_time & 0x07ffu) |
-                                  ((uint16_t)result->hour << 11));
     return 1u;
 }
 
@@ -118,10 +122,21 @@ static int8_t time_timezone_ovl(void)
     return timezone;
 }
 
+/* A parsed result is a valid time of day. The FAT time follows the clock. */
+static void time_publish_ovl(const struct spxtime_result *result) __z88dk_fastcall
+{
+#ifdef NETCHESSZX_HOST_TEST
+    spectrum_net_runtime_set_clock(result->hour, result->minute, result->second);
+    spectrum_net_runtime_set_fat_stamp(result->fat_date, 0u);
+#else
+    spectrum_time_set_clock(result->hour, result->minute, result->second);
+    spectrum_time_set_fat_date(result->fat_date);
+    spectrum_gui_time_changed(SPECTRUM_TIME_DIRTY_CLOCK);
+#endif
+}
+
 uint8_t spectranext_time_sync_ovl(void)
 {
-    static const char ntp_host[] =
-        NETCHESSZX_TIME_STRINGIFY(NETCHESSZX_TIME_HOST_TOKEN);
     uint8_t scratch[SPXTIME_SNTP_PACKET_SIZE];
     struct spxtime_result result;
     struct spxtime_request request;
@@ -129,9 +144,9 @@ uint8_t spectranext_time_sync_ovl(void)
 #if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST)
     char *ntp_host_arg = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
 
-    spectrum_append_text(ntp_host_arg, ntp_host);
+    spectrum_append_text(ntp_host_arg, time_ntp_host);
 #else
-    const char *ntp_host_arg = ntp_host;
+    const char *ntp_host_arg = time_ntp_host;
 #endif
 
     request.host = ntp_host_arg;
@@ -143,8 +158,7 @@ uint8_t spectranext_time_sync_ovl(void)
         !time_apply_timezone_ovl(&result, timezone)) {
         return 0u;
     }
-    spectrum_net_runtime_set_clock(result.hour, result.minute, result.second);
-    spectrum_net_runtime_set_fat_stamp(result.fat_date, result.fat_time);
+    time_publish_ovl(&result);
     return 1u;
 }
 
@@ -170,14 +184,12 @@ static void time_retry_close_ovl(spectranext_time_retry_state_t *state)
 
 uint8_t spectranext_time_retry_start_ovl(void)
 {
-    static const char ntp_host[] =
-        NETCHESSZX_TIME_STRINGIFY(NETCHESSZX_TIME_HOST_TOKEN);
     spectranext_time_retry_state_t *state = time_retry_state_ovl();
     uint8_t i;
     int16_t result;
 
     state->active = 0u;
-    spectrum_append_text((char *)TIME_RETRY_PACKET, ntp_host);
+    spectrum_append_text((char *)TIME_RETRY_PACKET, time_ntp_host);
     result = spxn_resolve((const char *)TIME_RETRY_PACKET,
                           state->destination.ip4be);
     if (result < 0) {
@@ -232,10 +244,7 @@ uint8_t spectranext_time_retry_poll_ovl(void)
                                &result) == SPXN_OK &&
             time_apply_timezone_ovl(&result, state->timezone)) {
             time_retry_close_ovl(state);
-            spectrum_net_runtime_set_clock(result.hour, result.minute,
-                                            result.second);
-            spectrum_net_runtime_set_fat_stamp(result.fat_date,
-                                                result.fat_time);
+            time_publish_ovl(&result);
             return 0u;
         }
     }

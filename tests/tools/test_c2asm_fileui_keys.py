@@ -9,13 +9,15 @@ stack ABI, including the original argument, IX and IY, after every call.
 
 from __future__ import annotations
 import os
+import re
 
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from c2asm_calls import PASS_COMPARE, PASS_END, PASS_RAN, pass_abi
 from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_spectrum_asm_vectors import ROOT, required_tool, sdcc_ix_helpers
+from asm_harness import ROOT, required_tool, sdcc_ix_helpers
 
 
 BATCH = 64
@@ -25,6 +27,7 @@ CONTEXT = 0x5FE0
 
 HARNESS = f"""
 SECTION code_user
+DEFC _spectrum_overlay_context = {CONTEXT}
 test_start:
     ld sp,0xff00
     ld hl,script
@@ -74,16 +77,7 @@ entry_call:
     ld a,(hl)
     ld (argument_after),a
     inc sp
-    ld (saved_sp),sp
-    ld (saved_ix),ix
-    ld (saved_iy),iy
-    call check_abi
-    ld a,(mismatch)
-    or a
-    jp nz,finish
-    ld a,(pass)
-    or a
-    jr nz,compare_output
+{PASS_RAN}
     ld hl,state
     ld de,reference
     ld bc,{STATE_SIZE}
@@ -112,54 +106,13 @@ compare_output:
     cp (hl)
     jp nz,next_case
     jr finish
-output_bad:
-    ld a,1
-    ld (mismatch),a
-finish:
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-check_abi:
-    ld hl,(saved_sp)
-    ld de,0xff00
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(callee_sp)
-    ld de,0xfeff
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_ix)
-    ld de,0x1234
-    or a
-    sbc hl,de
-    jr nz,abi_bad
-    ld hl,(saved_iy)
-    ld de,0x5c3a
-    or a
-    sbc hl,de
-    jr nz,abi_bad
+{PASS_END}
+{pass_abi("0xfeff")}
     ld a,(argument_after)
     ld hl,seed+7
     cp (hl)
     ret z
-abi_bad:
-    ld a,2
-    ld (mismatch),a
-    ret
-compare_bytes:
-    ld a,(de)
-    cp (hl)
-    ret nz
-    inc hl
-    inc de
-    dec bc
-    ld a,b
-    or c
-    jr nz,compare_bytes
-    ret
+{PASS_COMPARE}
 log_a:
     push hl
     ld hl,(event_ptr)
@@ -180,13 +133,10 @@ _spectrum_render_fileui_select:
     ld a,(_fileui_sel)
     call log_a
     jr clobber
-_spectrum_saveload_run:
+_spectrum_saveload_repair:
     ; No interrupted-overwrite fixture in this parity vector.
     jp test_done
 _spectrum_overlay_exec_cached:
-    pop de
-    pop hl
-    push de
     ld a,l
     call log_a
     ld a,h
@@ -277,7 +227,7 @@ def cases() -> list[Case]:
                 for ok in (0, 1):
                     result.extend(
                         Case(key, review, sel, 256, count, 1, ok, action)
-                        for action in (0, 1, 2, 3, 127, 255)
+                        for action in (0, 1, 2, 3, 4, 127, 255)
                     )
     # Preserve the portable uint8_t arithmetic even outside the UI invariant.
     for sel in (10, 127, 254, 255):
@@ -309,8 +259,10 @@ def run_target(label: str, defines: tuple[str, ...], inputs: list[Case]) -> None
         ).replace("_spectrum_fileui_send_key:", "_fileui_keys_reference:")
         native = compile_functions(
             "src/spectrum/fileui/fileui.c",
-            ("spectrum_fileui_send_key", "fileui_exec", "fileui_turn_page", "fileui_toggle_favourite"), defines, tmp,
+            ("spectrum_fileui_send_key", "fileui_exec_asm"), defines, tmp,
         )
+        # One module: the kernels' EXTERNs name the harness's own labels.
+        native = re.sub(r"(?m)^\s*(?:EXTERN|PUBLIC)\s.*\n", "", native)
         vector = Vector(tmp, "fileui_keys", HARNESS + reference + native + helpers(),
                         [d[2:] for d in defines if d.startswith("-D")] + ["__SDCC_IX"])
         assert len(vector.original) < 0x7000, "vector overlaps caller stack"

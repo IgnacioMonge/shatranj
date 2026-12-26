@@ -22,6 +22,7 @@ PUBLIC tmp_scan
 PUBLIC piece_scan
 PUBLIC _spectrum_audio_cue
 PUBLIC _netchesszx_local_color
+PUBLIC _setup_restart_requested
 
 EXTERN _gui_log_notify_msg_ovl_entry
 
@@ -37,8 +38,18 @@ test_start:
 
 test_message_loop:
     ld a, (test_id)
-    cp 65                       ; SPECTRUM_GUI_MSG_COUNT
+    cp 68
     jr z, test_kinds
+    cp 66                       ; SPECTRUM_GUI_MSG_COUNT
+    jr c, test_show_message
+    ld a, 4                     ; GAME: CPU
+    ld (_setup_restart_requested), a
+    ld a, (test_id)
+    cp 66
+    ld a, 9                     ; SPECTRUM_GUI_MSG_RESET_CONFIRM
+    jr z, test_show_message
+    ld a, 59                    ; SPECTRUM_GUI_MSG_TYPE_MOVE_CHAT
+test_show_message:
     ld (test_context), a
     xor a
     ld (notify_calls), a
@@ -91,10 +102,10 @@ test_kind_loop:
     ld a, (test_kind)
     inc a
     ld (test_kind), a
-    cp 4
+    cp 5
     jr c, test_kind_loop
 
-    ld a, 65                    ; first invalid id
+    ld a, 66                    ; first invalid id
     ld (test_context), a
     xor a
     ld (test_context + 1), a
@@ -147,28 +158,33 @@ _spectrum_gui_notify_persistent:
     ld a, 2
     jr notify_record
 
-; GUI_LOG calls notify_internal(text, 0, 1, 250) for SUCCESS.
+; GUI_LOG calls notify_internal(text, 0, 1, 250) for SUCCESS (3) and
+; notify_internal(text, 1, 0, 250) for ERROR_BRIEF (4).
 _notify_internal:
     ld hl, 4
     add hl, sp
-    ld a, (hl)
+    ld a, (hl)                  ; is_error
     inc hl
-    or a
-    jr nz, notify_internal_args
-    ld a, (hl)
+    cp 2
+    jr nc, notify_internal_args
+    ld b, a
+    xor (hl)                    ; is_success must be the other one
     inc hl
     dec a
     jr nz, notify_internal_args
     ld a, (hl)
     cp 250
     jr nz, notify_internal_args
+    ld a, b
+    add a, 3
+    ld b, a
     ld hl, 2
     add hl, sp
     ld a, (hl)
     inc hl
     ld h, (hl)
     ld l, a
-    ld a, 3
+    ld a, b
     jr notify_record
 notify_internal_args:
     ld a, 0xee
@@ -208,6 +224,7 @@ render_skip_clear: DEFB 0
 piece_scan: DEFB 0
 _chat_line_count: DEFB 0
 _netchesszx_local_color: DEFB 0
+_setup_restart_requested: DEFB 0
 test_audio_cues: DEFS 65
 
 test_context: DEFB 0, 0
@@ -256,7 +273,7 @@ expected_messages:
     DEFB "Waiting opponent approval", 0
     DEFB "Loading", 0
     DEFB "Load declined", 0
-    DEFB "Bad move", 0
+    DEFB "Illegal move", 0
     DEFB "Opponent starts", 0
     DEFB "Starting", 0
     DEFB "BUSY", 0
@@ -285,3 +302,6 @@ expected_messages:
     DEFB "Start failed", 0
     DEFB "SOUND OFF", 0
     DEFB "Save note? Y/N", 0
+    DEFB "Leave game? Y/N", 0
+    DEFB "RESET? y/n", 0
+    DEFB "Type move/cmd", 0

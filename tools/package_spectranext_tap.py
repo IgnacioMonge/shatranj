@@ -2,11 +2,11 @@
 """Write the Spectranext TAP: BASIC loader, resident CODE, then the loading screen.
 
 As SpecTalkZX does, the loader loads CODE first and the SCREEN$ last (so the
-ROM's "Bytes:" line never lands on the picture), shows it for two seconds
+ROM's "Bytes:" line never lands on the picture), shows it for half a second
 (any key skips) and starts the program:
 
   10 CLEAR VAL "<clear>": BORDER VAL "0": LOAD "" CODE : LOAD "" SCREEN$ :
-     PAUSE VAL "100": RANDOMIZE USR VAL "<usr>"
+     PAUSE VAL "25": RANDOMIZE USR VAL "<usr>"
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def loader(clear_address: int, entry_address: int) -> bytes:
         + b"\xe7" + number(0) + b":"                     # BORDER
         + b'\xef""\xaf:'                                 # LOAD "" CODE
         + b'\xef""\xaa:'                                 # LOAD "" SCREEN$
-        + b"\xf2" + number(100) + b":"                   # PAUSE
+        + b"\xf2" + number(25) + b":"                   # PAUSE
         + b"\xf9\xc0" + number(entry_address) + b"\r"    # RANDOMIZE USR
     )
     return bytes((0, 10)) + len(body).to_bytes(2, "little") + body

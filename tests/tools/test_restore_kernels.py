@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT, assemble_vector, execute_vector, required_tool, sdcc_ix_helpers,
     symbol_address,
 )
@@ -50,7 +50,7 @@ def compile_unit(output: Path, build_only: bool, oracle: bool) -> None:
         "-compiler=sdcc", "-Cs--no-reg-params", "--opt-code-size",
         "--fomit-frame-pointer", "-Cs--max-allocs-per-node50000",
         f"-I{ROOT / 'src'}",
-        f"-custom-copt-rules={ROOT / 'tools/netchesszx_overlay_copt'}",
+        f"-custom-copt-rules={ROOT / 'tools/netchesszx_copt'}",
         *defines, "-S", str(SOURCE), "-o", str(output),
     ], cwd=output.parent, capture_output=True, text=True, errors="replace")
     assert run.returncode == 0, run.stdout + run.stderr
@@ -77,7 +77,7 @@ HARNESS = """
 SECTION code_user
 EXTERN _restore_wire, _oracle_wire, restore_wire_tail, oracle_wire_tail
 EXTERN _restore_crc8, _oracle_crc8, _restore_b64_encode, _oracle_b64_encode
-PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_hl_ixm8, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
+PUBLIC _netchesszx_asm_ld_hl_ix4, _netchesszx_asm_ld_hl_ix6, _netchesszx_asm_ld_hl_ixm2, _netchesszx_asm_ld_hl_ixm4, _netchesszx_asm_ld_bc_ix4, _netchesszx_asm_ld_de_ix6, _netchesszx_asm_ld_de_sp2, _netchesszx_asm_ld_hl_ix_d, _netchesszx_asm_leave_ix
 PUBLIC _netchesszx_asm_enter_ix_hl
 test_start:
     ld sp,0xff00

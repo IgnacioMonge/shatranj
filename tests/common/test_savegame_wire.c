@@ -24,6 +24,7 @@ static const negative_restore_vector_t negative_restore_vectors[] = {
     {"duplicate white king", 8u, 0x0fu, 0x60u, NETCHESSZX_SAVE_ERR_BOARD},
     {"white pawn on rank 8", 0u, 0x0fu, 0x10u, NETCHESSZX_SAVE_ERR_BOARD},
     {"black pawn on rank 1", 31u, 0xf0u, 0x08u, NETCHESSZX_SAVE_ERR_BOARD},
+    {"33 pieces", 8u, 0x0fu, 0x20u, NETCHESSZX_SAVE_ERR_BOARD},
     {"idle king in check", 26u, 0x0fu, 0xc0u, NETCHESSZX_SAVE_ERR_BOARD}
 };
 

@@ -42,7 +42,7 @@
 #define SPECTRUM_OVL_MQTT_TX_PUBLISH_PRESENCE 3u
 #define SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_START 4u
 #define SPECTRUM_OVL_MQTT_TX_CLOCK_RETRY_POLL 5u
-#define SPECTRUM_OVL_MQTT_TX_APPLY_CLOCK 6u /* Classic only */
+#define SPECTRUM_OVL_MQTT_TX_RTC_CLOCK 6u /* Classic only */
 #define SPECTRUM_OVL_DIRECT 5u
 #define SPECTRUM_OVL_DIRECT_LISTEN 0u
 #define SPECTRUM_OVL_DIRECT_CONNECT 1u
@@ -53,6 +53,7 @@
 #define SPECTRUM_OVL_DIRECT_READ 0u
 #define SPECTRUM_OVL_DIRECT_SEND 1u
 #define SPECTRUM_OVL_DIRECT_CLOSE 2u
+#define SPECTRUM_OVL_DIRECT_HANDSHAKE 3u
 #define SPECTRUM_OVL_DIRECT_MATCH_SETUP 3u
 #else
 #define SPECTRUM_OVL_DIRECT_READ 3u
@@ -86,8 +87,8 @@
 #define SPECTRUM_OVL_SAVELOAD_LOAD_NCZS 0u
 #define SPECTRUM_OVL_SAVELOAD_SAVE_NCZS 1u
 #define SPECTRUM_OVL_SAVELOAD_ERASE_NCZS 2u
-#define SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND 3u
-#define SPECTRUM_OVL_SAVELOAD_STAGE 4u
+#define SPECTRUM_OVL_SAVELOAD_STAGE 3u
+#define SPECTRUM_OVL_SAVELOAD_JOURNAL_APPEND 4u
 #define SPECTRUM_OVL_RESTORE 11u
 #define SPECTRUM_OVL_RESTORE_BUILD_FRAME 0u
 #define SPECTRUM_OVL_RESTORE_DECODE 1u
@@ -104,7 +105,6 @@
 #define SPECTRUM_OVL_CONFIG 15u
 #define SPECTRUM_OVL_CONFIG_LOAD 0u
 #define SPECTRUM_OVL_CONFIG_SAVE 1u
-#define SPECTRUM_OVL_CONFIG_DEFAULTS 2u
 #define SPECTRUM_OVL_TIME_CONFIG 16u
 #define SPECTRUM_OVL_TIME_CONFIG_UI 0u
 #define SPECTRUM_OVL_TIME_CONFIG_STEP 1u
@@ -141,9 +141,10 @@
 #define SPECTRUM_OVL_TIME_CLOCK_RETRY_CANCEL 3u
 #define SPECTRUM_OVL_LINK 18u
 #endif
-#define SPECTRUM_OVL_JOURNAL_LOAD 0u
-#define SPECTRUM_OVL_JOURNAL_SAVE 1u
-#define SPECTRUM_OVL_JOURNAL_STAGE 2u
+#define SPECTRUM_OVL_JOURNAL_LOAD SPECTRUM_OVL_SAVELOAD_LOAD_NCZS
+#define SPECTRUM_OVL_JOURNAL_SAVE SPECTRUM_OVL_SAVELOAD_SAVE_NCZS
+#define SPECTRUM_OVL_JOURNAL_ERASE SPECTRUM_OVL_SAVELOAD_ERASE_NCZS
+#define SPECTRUM_OVL_JOURNAL_STAGE SPECTRUM_OVL_SAVELOAD_STAGE
 #ifdef NETCHESSZX_NEXT
 #define SPECTRUM_OVL_RECOVERY 17u
 #else
@@ -215,6 +216,10 @@
 #define SPECTRUM_OVL_REVIEW_IO_RUN 0u
 #define SPECTRUM_OVL_REVIEW_STEP 0u
 #define SPECTRUM_OVL_STUDY_STEP 0u
+#ifdef NETCHESSZX_SPECTRANEXT
+#define SPECTRUM_OVL_STUDY_INSTALL 1u
+#define SPECTRUM_OVL_STUDY_COMPUTER 2u /* overlay_loader.asm, at boot */
+#endif
 #define SPECTRUM_OVL_REVIEW_PGN_STEP 0u
 #define SPECTRUM_OVL_PGN_TEXT_FEED 0u
 /* Private durable storage shares PGN_TEXT's cold block; no nested dispatch. */
@@ -236,8 +241,20 @@
    a fresh image on every load, but banking-Next and SpectraNext overlay pages
    are persistent RAM that a plain exec only remaps: entries must initialize
    mutable local state before reading it. */
-uint8_t spectrum_overlay_exec(uint8_t ovl_id, uint8_t entry_id) NETCHESSZX_CALLEE;
-uint8_t spectrum_overlay_exec_cached(uint8_t ovl_id, uint8_t entry_id) NETCHESSZX_CALLEE;
+#ifdef NETCHESSZX_HOST_TEST
+uint8_t spectrum_overlay_exec(uint8_t ovl_id, uint8_t entry_id);
+uint8_t spectrum_overlay_exec_cached(uint8_t ovl_id, uint8_t entry_id);
+#else
+/* Fastcall: one word, the overlay in L and its entry in H. */
+uint8_t spectrum_overlay_exec(uint16_t pair) __z88dk_fastcall;
+uint8_t spectrum_overlay_exec_cached(uint16_t pair) __z88dk_fastcall;
+#define SPECTRUM_OVL_PAIR(ovl_id, entry_id) \
+    ((uint16_t)(((uint16_t)(uint8_t)(entry_id) << 8) | (uint8_t)(ovl_id)))
+#define spectrum_overlay_exec(ovl_id, entry_id) \
+    spectrum_overlay_exec(SPECTRUM_OVL_PAIR(ovl_id, entry_id))
+#define spectrum_overlay_exec_cached(ovl_id, entry_id) \
+    spectrum_overlay_exec_cached(SPECTRUM_OVL_PAIR(ovl_id, entry_id))
+#endif
 uint8_t spectrum_assets_load(void);
 void spectrum_assets_fatal(void);
 extern uint8_t overlay_code_slot[];

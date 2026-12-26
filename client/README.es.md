@@ -2,7 +2,7 @@
 
 [English](README.md) · [Documentación del proyecto](../docs/README.es.md)
 
-Cliente de escritorio Qt para Shatranj 1.5. Windows, macOS y Linux utilizan la
+Cliente de escritorio Qt para Shatranj 1.6. Windows, macOS y Linux utilizan la
 misma implementación y admiten ambos transportes:
 
 - **Direct TCP**: el anfitrión escucha a un invitado; el invitado conecta con
@@ -29,7 +29,7 @@ rueda. La casita recupera la vista inicial. F11 o Esc sale de pantalla completa.
 Para repasar una partida, desconéctate y elige **Review**. Abre un PGN o un
 STJ del Spectrum con historial completo y usa las flechas o Inicio/Fin.
 STJ2 también puede mostrar notas privadas escritas en el Spectrum. Qt guarda
-la posición actual y los datos de partida. [Notas de la versión 1.5](../docs/releases/1.5.es.md).
+la posición actual y los datos de partida. [Notas de la versión 1.6](../docs/releases/1.6.es.md).
 
 El conmutador **Game stats** (el icono de barras entre Load game y **Log**)
 muestra las estadísticas sobre el tablero, durante la partida y tras mate,
@@ -97,7 +97,7 @@ Usa los puntos de entrada del `Makefile` desde la raíz del proyecto:
 make client-test   # configurar, compilar y ejecutar las pruebas Qt
 make client        # empaquetado de release de la plataforma actual
 make tap           # ZX Classic: SHATRANJ.tap, .OVL y .DAT
-make nex           # Spectrum Next: SHATRANJ.nex autocontenido
+make nex           # Spectrum Next (2 MB): SHATRANJ.nex autocontenido
 make full-check    # guards de host, Spectrum, ABI y tamaño
 ```
 
@@ -140,7 +140,7 @@ PORT=5000 MQTT_HOST=broker.example MQTT_PORT=1883 MQTT_CODE=1234 make tap
 
 1. Compila el target Classic o Next correspondiente (`make tap` o `make nex`).
 2. En un host Classic copia juntos `SHATRANJ.tap`, `SHATRANJ.OVL` y
-   `SHATRANJ.DAT`; en Next copia el `SHATRANJ.nex` autocontenido.
+   `SHATRANJ.DAT`; en Next (2 MB) copia el `SHATRANJ.nex` autocontenido.
 3. Inicia el host y anota su dirección LAN y puerto configurado (el Classic
    usa `5000` por defecto).
 4. En Qt selecciona `Direct` y `Guest`, introduce dirección/puerto y conecta.

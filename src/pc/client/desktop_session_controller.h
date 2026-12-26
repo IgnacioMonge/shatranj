@@ -51,7 +51,6 @@ public:
     void receiveDirect(uint8_t linkId, const QByteArray &payload);
     bool receiveMqtt(uint8_t linkId, const QByteArray &topic, bool retained,
                      const QByteArray &payload);
-    void txResult(uint8_t txId, uint8_t result);
 
     bool submitLocalRequest(uint8_t request,
                             uint16_t value = 0u,
@@ -62,6 +61,10 @@ public:
                           uint16_t value,
                           uint8_t result,
                           const QByteArray &detail = QByteArray());
+    bool isDeliveryPending(uint8_t deliveryId) const
+    {
+        return initialized_ && session_.isDeliveryPending(deliveryId);
+    }
 
     QByteArray mqttTopicSuffixForRoute(uint8_t route) const;
     bool pump();

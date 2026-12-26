@@ -2,12 +2,11 @@
 
 #include <string.h>
 
-/* netchesszx_pgn_parse_san is hand-written Z80 on Classic and Next, with the
+/* netchesszx_pgn_parse_san is hand-written Z80 in the firmware, with the
    four character helpers folded in; the C below (PGN_PARSE_SAN_ASM=0) is the
-   reference and the host, desktop and SpectraNext code. */
+   reference and the host and desktop code. */
 #ifndef PGN_PARSE_SAN_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define PGN_PARSE_SAN_ASM 1
 #else
 #define PGN_PARSE_SAN_ASM 0

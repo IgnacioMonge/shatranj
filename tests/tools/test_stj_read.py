@@ -26,7 +26,7 @@ from tools.stj_read import (  # noqa: E402
     record_text,
 )
 
-SAMPLES = ROOT / "work/stj2/muestras"
+SAMPLES = ROOT / "tests/fixtures/stj"
 
 START = (
     "rnbqkbnr"
@@ -310,6 +310,40 @@ def test_tmp_with_notes_and_partial_history():
     parsed = parse_bytes(pack_stj2([UNDO_ONE] + note("p"), 3, complete=False))
     assert parsed["issues"] == [] and parsed["notes"] == {}
     assert "historial parcial" in format_report("P.STJ", parsed)
+
+    # T1: partial STJ2 admits a trailing torn note (header or mid-text) as a
+    # remark, returning CLI exit 0; complete STJ2, interior corruption, bad CRC
+    # and headerless TMP still fail with issues and exit 1.
+    e7e5 = pack_move(12, 28)
+    for torn_words, expected_word in (
+        ([e2e4, e7e5, 0x8102], "palabra 2: nota cortada"),
+        ([e2e4, e7e5, 0x8104, 0xE261], "palabra 2: nota cortada"),
+    ):
+        partial_data = pack_stj2(torn_words, 2, notes=0, complete=False)
+        parsed = parse_bytes(partial_data)
+        assert parsed["issues"] == [], parsed["issues"]
+        assert any(expected_word in r for r in parsed["remarks"]), parsed["remarks"]
+        with tempfile.NamedTemporaryFile(suffix=".STJ", delete=False) as fh:
+            fh.write(partial_data)
+            fname = fh.name
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert main([fname]) == 0, out.getvalue()
+            assert expected_word in out.getvalue()
+        finally:
+            Path(fname).unlink()
+
+        complete_data = pack_stj2(torn_words, 2, notes=0, complete=True)
+        parsed_complete = parse_bytes(complete_data)
+        assert any(expected_word in i for i in parsed_complete["issues"])
+
+        bad_crc = bytearray(partial_data)
+        bad_crc[10] ^= 1
+        assert "CRC del diario" in parse_bytes(bytes(bad_crc))["issues"]
+
+    interior_bad = pack_stj2([e2e4, 0x8102, e7e5], 2, notes=0, complete=False)
+    assert any("texto de nota" in i for i in parse_bytes(interior_bad)["issues"])
 
 
 if __name__ == "__main__":

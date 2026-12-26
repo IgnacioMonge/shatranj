@@ -285,6 +285,41 @@ bool testOversizedMqttDiscard()
         ok = check(malformed && packets == QVector<QByteArray>({ping}),
                    "malformed >4-byte varint and oversized control packets remain errors") && ok;
     }
+
+    // M3: feedMqttOrdered preserves exact arrival order between oversized
+    // discarded QoS1 PUBLISH packets and normal packets, both orders and split.
+    {
+        DesktopTransportCodec ordered;
+        const QByteArray big1 = largePublish(
+            600, char(0x32), QByteArray("netchesszx/v1/ABCDEF/w2b"), 1u);
+        const QByteArray small2 = DesktopTransportCodec::encodeMqttPublish(
+            2u, QByteArray("netchesszx/v1/ABCDEF/w2b"), QByteArray("PING"), false);
+        const QByteArray big3 = largePublish(
+            650, char(0x32), QByteArray("netchesszx/v1/ABCDEF/w2b"), 3u);
+        const QByteArray small4 = DesktopTransportCodec::encodeMqttPublish(
+            4u, QByteArray("netchesszx/v1/ABCDEF/w2b"), QByteArray("CHAT"), false);
+        const auto events = ordered.feedMqttOrdered(big1 + small2 + big3 + small4, &malformed);
+        ok = check(!malformed && events.size() == 4 &&
+                       events[0].discardedQos1PacketId == 1u && events[0].packet.isEmpty() &&
+                       events[1].discardedQos1PacketId == 0u && events[1].packet == small2 &&
+                       events[2].discardedQos1PacketId == 3u && events[2].packet.isEmpty() &&
+                       events[3].discardedQos1PacketId == 0u && events[3].packet == small4,
+                   "M3 ordered MQTT feed preserves big/small/big/small order") && ok;
+
+        ordered.clearMqtt();
+        QVector<DesktopTransportCodec::MqttFeedEvent> splitEvents;
+        const QByteArray rev = small2 + big1;
+        for (qsizetype pos = 0; pos < rev.size(); pos += 19) {
+            splitEvents += ordered.feedMqttOrdered(rev.mid(pos, 19), &malformed);
+            ok = check(!malformed, "M3 fragmented small+big remains valid") && ok;
+        }
+        ok = check(splitEvents.size() == 2 &&
+                       splitEvents[0].discardedQos1PacketId == 0u &&
+                       splitEvents[0].packet == small2 &&
+                       splitEvents[1].discardedQos1PacketId == 1u &&
+                       splitEvents[1].packet.isEmpty(),
+                   "M3 fragmented small+big preserves arrival order") && ok;
+    }
     return ok;
 }
 

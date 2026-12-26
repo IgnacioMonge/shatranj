@@ -54,8 +54,7 @@ void spectrum_time_tick_one_second(uint8_t *hour,
 #endif
 
 #ifndef SPECTRUM_TIME_TICK_ASM
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 #define SPECTRUM_TIME_TICK_ASM 1
 #else
 #define SPECTRUM_TIME_TICK_ASM 0

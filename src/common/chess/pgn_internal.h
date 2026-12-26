@@ -6,7 +6,7 @@
 enum {
     PGN_SCAN, PGN_TOKEN, PGN_BRACE, PGN_LINE, PGN_NAG,
     PGN_TAG_NAME, PGN_TAG_SPACE, PGN_TAG_VALUE, PGN_TAG_ESCAPE,
-    PGN_TAG_END
+    PGN_TAG_END, PGN_BOM1, PGN_BOM2
 };
 
 /* Non-null initialized parser: public feed validates pointers; native entries

@@ -235,7 +235,20 @@ static void boundaries(void)
     strcpy(text + n + NETCHESSZX_PGN_TAG_VALUE_MAX + 1u, "\"] *");
     expect_game(text, NETCHESSZX_PGN_ERR_LIMIT, 0u);
     expect_game("[ABCDEFGHIJKLMNO \"\"]*", NETCHESSZX_PGN_DONE, 0u);
-    expect_game("[ABCDEFGHIJKLMNOP \"\"]*", NETCHESSZX_PGN_ERR_LIMIT, 0u);
+    expect_game("[ABCDEFGHIJKLMNOP \"\"]*", NETCHESSZX_PGN_DONE, 0u);
+    expect_game("[SourceVersionDate \"2026.12.25\"] 1. e4 e5 *",
+                NETCHESSZX_PGN_DONE, 2u);
+    expect_game("[FENExtraLongTagName \"x\"][SetUpLongTagName \"1\"]"
+                "[VariantLongTagName \"Chess960\"][ResultLongTagName \"bad\"]*",
+                NETCHESSZX_PGN_DONE, 0u);
+    expect_game("\xef\xbb\xbf[Event \"BOM\"] 1. e4 *", NETCHESSZX_PGN_DONE, 1u);
+    expect_game("\xef\xbb\xbf% escape after BOM\n1. e4 *", NETCHESSZX_PGN_DONE, 1u);
+    expect_game("\xef\xbb\xbf" "1. e4 *", NETCHESSZX_PGN_DONE, 1u);
+    expect_game("\xef", NETCHESSZX_PGN_ERR_SYNTAX, 0u);
+    expect_game("\xef\xbb", NETCHESSZX_PGN_ERR_SYNTAX, 0u);
+    expect_game("\xef\x00", NETCHESSZX_PGN_ERR_SYNTAX, 0u);
+    expect_game("\xef\xbb\x20", NETCHESSZX_PGN_ERR_SYNTAX, 0u);
+    expect_game(" \xef\xbb\xbf *", NETCHESSZX_PGN_ERR_SYNTAX, 0u);
     expect_game("abcdefghijklmnop *", NETCHESSZX_PGN_ERR_LIMIT, 0u);
     strcpy(text, "e4 ");
     n = strlen(text);

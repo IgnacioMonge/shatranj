@@ -63,10 +63,11 @@ typedef char app_tick_frame_layout_check[
     offsetof(spectrum_time_view_t, game_timer_active) == 4 &&
     offsetof(spectrum_time_view_t, game_timers) == 5 &&
     SPECTRUM_TIME_DIRTY_CLOCK == 1 && SPECTRUM_TIME_DIRTY_GAME == 2 &&
-#ifndef NETCHESSZX_NEXT
-    SPECTRUM_TIME_FRAMES_PER_SECOND == APP_TICK_ASM_FPS &&
-#endif
+#ifdef NETCHESSZX_NEXT
     NETCHESSZX_SESSION_DIRECT_3S_POLLS_AT(60u) == 90 ? 1 : -1];
+#else
+    SPECTRUM_TIME_FRAMES_PER_SECOND == APP_TICK_ASM_FPS ? 1 : -1];
+#endif
 
 /* SPECTRUM_TIME_TICK in Z80: the civil clock first, so the frame rate in B
    outlives every compare that needs it. Returns the dirty bits in L. */

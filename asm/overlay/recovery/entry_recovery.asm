@@ -311,8 +311,10 @@ rcv_compare_loop:
     djnz rcv_compare_loop
     xor a
     ret
+IFNDEF NETCHESSZX_SPECTRANEXT
 rcv_write_bad_close:
     call rcv_close
+ENDIF
 rcv_write_bad:
     xor a
     inc a                       ; NZ

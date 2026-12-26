@@ -18,6 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from gen_assets import classic_checksum, compress_zx0  # noqa: E402
 from gen_overlay_defs import parse_map  # noqa: E402
 import ula_3d_assets  # noqa: E402
 from ula_3d_sheet import escultura_art, isometric_art  # noqa: E402
@@ -30,13 +31,18 @@ RESIDENT_SYMBOLS = {
     "C3D_RES_HINTED_ROWS": "_netchesszx_hinted_rows",
 }
 C3D_SIZE = 8192
-CONTRACT = ROOT / "asm/ula3d/board3d_ula_contract.inc"
-CLASSIC_DAT_OFFSET = int(re.search(r"^C3D_CLASSIC_DAT_OFFSET\s+EQU\s+(\w+)",
-                                   CONTRACT.read_text(), re.M).group(1), 0)
+CLASSIC_DAT = (ROOT / "asm/esxdos/classic_dat.inc").read_text()
+CLASSIC_DAT_OFFSET, CLASSIC_STORED = (
+    int(re.search(rf"^{name}\s+EQU\s+([0-9]+)", CLASSIC_DAT, re.M).group(1))
+    for name in ("C3D_CLASSIC_DAT_OFFSET", "C3D_CLASSIC_STORED"))
 BANK_LAYOUT = (ROOT / "asm/esxdos/classic_bank_layout.inc").read_text()
 MENU_COLD_DAT_OFFSET, MENU_COLD_SLOT = (
     int(re.search(rf"^{name}\s+EQU\s+([0-9]+)", BANK_LAYOUT, re.M).group(1))
     for name in ("classic_menu_cold_dat", "classic_menu_cold_slot"))
+ULA3D_CONTRACT = (ROOT / "asm/ula3d/board3d_ula_contract.inc").read_text()
+C3D_CLASSIC_BANK = int(re.search(r"^C3D_CLASSIC_BANK\s+EQU\s+([0-9]+)", ULA3D_CONTRACT, re.M).group(1))
+CLASSIC_NMI_OFFSET = 0x1DF0
+CLASSIC_NMI_BANK_OFFSET = 0x1DF9
 
 
 def resident_key(addresses: dict[str, int]) -> int:
@@ -75,14 +81,32 @@ def assemble(org: int, addresses: dict[str, int], output: Path,
             raise SystemExit(run.stdout + run.stderr)
         image = binary.read_bytes()
         symbols = parse_map(binary.with_suffix(".map"))
-        if symbols["c3d_state_end"] > org + 0x1E00 or len(image) > 0x1E00:
-            raise SystemExit("kernel code, data and state reach the shown-state arrays")
-        image += bytes(C3D_SIZE - len(image))
+        state_limit = org + (CLASSIC_NMI_OFFSET if org == 0x2000 else 0x1E00)
+        if symbols["c3d_state_end"] > state_limit or len(image) > state_limit - org:
+            reason = ("the Classic divMMC NMI area 0x3DF0..0x3DFF"
+                      if org == 0x2000 else "the shown-state arrays")
+            raise SystemExit(f"kernel code, data and state reach {reason}")
+        padded = bytearray(image) + bytes(C3D_SIZE - len(image))
+        if org == 0x2000:
+            padded[CLASSIC_NMI_BANK_OFFSET] = C3D_CLASSIC_BANK
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(image)
+        output.write_bytes(bytes(padded))
     if org == 0x2000 and symbols["c3d_code_end"] > 0x3D00:
         raise SystemExit("Classic kernel code reaches the divMMC automap page 0x3D00")
     return symbols
+
+
+def classic_slot(image: bytes, zx0: str = "z88dk-zx0") -> bytes:
+    """Right-align ZX0 so the capsule can check the input end by page."""
+    if len(image) != C3D_SIZE:
+        raise SystemExit("Classic 3D image must be 8192 bytes")
+    with tempfile.TemporaryDirectory() as work:
+        stream, _ = compress_zx0(image, zx0, Path(work), "ula3d")
+    padding = CLASSIC_STORED - 4 - len(stream)
+    if padding < 0:
+        raise SystemExit(f"Classic 3D stream needs {len(stream) + 4} bytes in a {CLASSIC_STORED}-byte slot")
+    return (len(stream).to_bytes(2, "little") + classic_checksum(image).to_bytes(2, "little")
+            + bytes(padding) + stream)
 
 
 def append_to_dat(
@@ -92,6 +116,7 @@ def append_to_dat(
     dat_out: Path,
     help_pack: bytes = b"",
     menu_cold: bytes | None = None,
+    zx0: str = "z88dk-zx0",
 ) -> None:
     """The release DAT: the assets, zero padding, then the kernel (and help pack) at offset.
 
@@ -108,7 +133,7 @@ def append_to_dat(
     if len(assets) > offset:
         raise SystemExit(f"{dat_in}: {len(assets)} bytes reach the 3D kernel at {offset}")
     dat_out.parent.mkdir(parents=True, exist_ok=True)
-    dat_out.write_bytes(assets + bytes(offset - len(assets)) + image + help_pack)
+    dat_out.write_bytes(assets + bytes(offset - len(assets)) + classic_slot(image, zx0) + help_pack)
 
 
 def main():
@@ -117,6 +142,7 @@ def main():
     parser.add_argument("--map", type=Path, required=True, help="resident linker map")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--assembler", default="z88dk-z80asm")
+    parser.add_argument("--zx0", default="z88dk-zx0")
     parser.add_argument("--dat-in", type=Path, help="asset DAT to append the image to")
     parser.add_argument("--dat-out", type=Path, help="release DAT (assets + image)")
     parser.add_argument("--dat-offset", type=lambda v: int(v, 0), default=CLASSIC_DAT_OFFSET)
@@ -135,7 +161,7 @@ def main():
                 raise SystemExit(f"{args.help_pack}: got {len(help_pack)} bytes, expected 3072")
         menu_cold = args.menu_cold.read_bytes() if args.menu_cold else None
         append_to_dat(args.dat_in, args.output.read_bytes(), args.dat_offset, args.dat_out,
-                      help_pack, menu_cold)
+                      help_pack, menu_cold, args.zx0)
         print(f"[ULA3D] {args.dat_out}: kernel at offset {args.dat_offset}")
 
 

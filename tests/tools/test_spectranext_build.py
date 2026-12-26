@@ -14,7 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tools.gen_overlay_atlas import ORDER, paged_overlay_path  # noqa: E402
+from tools.gen_overlay_atlas import (  # noqa: E402
+    COMPUTER_IDLE, ORDER, paged_overlay_path)
 
 
 def source(path):
@@ -41,6 +42,7 @@ class SpectraNextBuildTests(unittest.TestCase):
                 args += [flag, str(path)]
             command = ["make", "--no-print-directory", "-s",
                        "-o", "spectranext-driver-check",
+                       "-o", "spectranext-computer-test",
                        "-o", "spectranext-size-report", "-o", "spectranext-abi-check",
                        "spectranext-size-check",
                        f"PYTHON={sys.executable}",
@@ -138,6 +140,8 @@ class SpectraNextBuildTests(unittest.TestCase):
 
     def test_overlay_block_size_is_target_selectable(self):
         atlas = ROOT / "tools" / "gen_overlay_atlas.py"
+        # The cartridge's own overlays, so GAME: CPU finds its idle pages.
+        extra = sorted(COMPUTER_IDLE - set(ORDER))
         command = [
             sys.executable,
             str(atlas),
@@ -147,6 +151,7 @@ class SpectraNextBuildTests(unittest.TestCase):
             "SHATRANJ",
             "--out",
             "atlas.OVL",
+            *(arg for name in extra for arg in ("--extra", name)),
         ]
 
         def environment(cap=None):
@@ -179,9 +184,14 @@ class SpectraNextBuildTests(unittest.TestCase):
             build.mkdir()
 
             def run(size, cap=None):
-                for name in ORDER:
+                for name in ORDER + extra:
                     # No entries, so the Spectranext relink copy is identical.
-                    data = bytes(1) + b"x" * (size - 1)
+                    # RULES has the size under test. The idle overlays fill
+                    # the five pages of GAME: CPU and the others are small:
+                    # 26 overlays of 2049 bytes would need 26 pages.
+                    length = (size if name == "RULES" else
+                              2048 if name in COMPUTER_IDLE else 1000)
+                    data = bytes(1) + b"x" * (length - 1)
                     (build / f"SHATRANJ_{name}.OVL").write_bytes(data)
                     paged = paged_overlay_path(build, "SHATRANJ", name)
                     paged.parent.mkdir(parents=True, exist_ok=True)
@@ -196,6 +206,7 @@ class SpectraNextBuildTests(unittest.TestCase):
                 )
 
             self.assertEqual(builder_size(), "2048")
+            self.assertEqual(run(2048).returncode, 0)
             self.assertNotEqual(run(2049).returncode, 0)
             self.assertEqual(builder_size(4096), "4096")
             output = root / "atlas.OVL"
@@ -220,7 +231,7 @@ class SpectraNextBuildTests(unittest.TestCase):
         makefile = source("Makefile")
 
         for token in (
-            "$(SPXN_DIR_ABS)/spxn.c",
+            "src/spectrum/transport/spxn_resident.c",
             "$(SPXN_DIR_ABS)/spxresolve.c",
             "$(SPXN_DIR_ABS)/spxn_stream.c",
             "$(SPXN_DIR_ABS)/spxn_rom.asm",
@@ -280,7 +291,7 @@ class SpectraNextBuildTests(unittest.TestCase):
             "_spxn_overlay_page_table equ 0x6800",
             "org 0x6e00",
             "spxn_overlay_stage equ 0x6820",
-            "spxn_overlay_chunk equ 1502",
+            "spxn_overlay_chunk equ 1150",
             "spxn_overlay_chunk_size equ spxn_overlay_stage + spxn_overlay_chunk",
             "call spxn_reserve_page",
             "call ovl_read_chunked",
@@ -295,7 +306,8 @@ class SpectraNextBuildTests(unittest.TestCase):
         self.assertIn("_spxn_rom_held equ ovl_atlas_file_fingerprint + 3", loader)
         self.assertIn("call _spxn_xfs_init", loader)
         self.assertIn("--low-code-bin", makefile.lower())
-        self.assertIn("--clearaddr 28159", makefile.lower())
+        self.assertIn("spxn_low_org := 0x6ca0", makefile.lower())
+        self.assertIn("spxn_boot_org equ 0x6ca0", loader)
         self.assertNotRegex(loader, r"\bout\s*\([^)]*0[013]3b")
         self.assertRegex(loader, r"ovl_spxn_map:[\s\S]*?call spxn_pagein[\s\S]*?call spxn_push_page_b")
         self.assertRegex(loader, r"ovl_spxn_return:[\s\S]*?call spxn_pop_page_b[\s\S]*?call spxn_pageout")
@@ -310,18 +322,14 @@ class SpectraNextBuildTests(unittest.TestCase):
         self.assertIn("spectrum_spxn_frame_wait();", platform)
         self.assertLess(
             loader.index("ld a, (ovl_call_active)"),
-            loader.index("ovl_args_canonical:"),
+            loader.index("ld (ovl_id), hl"),
         )
         self.assertIn(
             "call spxn_pagein\n    ld a, (ovl_spxn_page_count)\n    ld b, a",
             loader,
         )
-        probe = re.search(
-            r"ifdef netchesszx_spectranext\s+.*?tc_probe:\s+ld l, 0\s+ret\s+else",
-            time_config,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(probe)
+        # No RTC: the ROM call stays in Classic's MQTT_TX probe.
+        self.assertNotIn("rst 8", time_config)
 
     def test_manifest_routes_current_driver(self):
         manifest = json.loads(source("packaging/spectranext/port.json"))
@@ -352,7 +360,7 @@ class SpectraNextBuildTests(unittest.TestCase):
         )
         self.assertIsNotNone(connection_start)
         connection_end = re.search(
-            r"static\s+void\s+status_show_phase\s*\(",
+            r"static\s+void\s+status_show_connection_setup\s*\(",
             app[connection_start.start() :],
         )
         self.assertIsNotNone(connection_end)

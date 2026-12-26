@@ -20,8 +20,17 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from c2asm_calls import (
+    CASE_FILL,
+    CASE_GLOBALS,
+    CASE_SENTINELS,
+    CASE_TOUCHED,
+    HASH_A,
+    HASH_BLOCK,
+    HASH_STR,
+)
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT, required_tool
+from asm_harness import ROOT, required_tool
 
 SOURCE = ROOT / "src/spectrum/overlay/study_ovl.c"
 WS = 0x5CB6  # NETCHESSZX_LOWRAM_MOVE_LOG_ADDR, the study arena
@@ -111,7 +120,7 @@ TARGETS = (
     ),
 )
 
-OPS = r"""
+OPS = f"""
 op_table:
     DEFW op_poke, op_fill, op_menus, op_case
 
@@ -135,23 +144,7 @@ op_case:
     ld de, _menu_groups
     ld bc, GROUPS_SIZE
     ldir
-    call fetch
-    ld e, a
-    ld hl, WS
-    ld bc, WS_SIZE
-case_fill:
-    ld (hl), e
-    ld a, e
-    add a, a
-    add a, a
-    add a, e
-    add a, 0x35
-    ld e, a
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, case_fill
+{CASE_FILL}
     ld hl, field_table
 case_field:
     ld e, (hl)
@@ -175,40 +168,14 @@ case_bytes:
     djnz case_bytes
     pop hl
     jr case_field
-case_globals:
-    ld hl, globals
-    ld b, GLOBALS_SIZE
-case_global:
-    push hl
-    call fetch
-    pop hl
-    ld (hl), a
-    inc hl
-    djnz case_global
-    ld hl, 0
-    ld (call_hash), hl
+{CASE_GLOBALS}
     ld (call_count), hl
     ld (frames), hl
     ld (polls), hl
-    ld hl, 0xfe00
-    ld de, 0xfe01
-    ld bc, 0xff
-    ld (hl), 0xa5
-    ldir
+{CASE_SENTINELS}
     ld hl, WS
     call _study_step_ovl
-    ld a, l
-    ld (step_l), a
-    ld hl, 0xfe00
-case_depth:
-    ld a, (hl)
-    cp 0xa5
-    jr nz, case_log
-    inc l
-    jr nz, case_depth
-case_log:
-    xor a
-    sub l
+{CASE_TOUCHED}
     ld (depth), a
     ld a, (step_l)
     call log_a
@@ -238,35 +205,7 @@ case_log:
     ld a, (depth)
     call log_a
     jp next_op
-
-; HL = start, BC = count: HL = the bytes hashed (h * 33 + byte).
-hash_block:
-    ld de, 0
-hash_block_loop:
-    ld a, (hl)
-    push hl
-    ex de, hl
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ex de, hl
-    pop hl
-    inc hl
-    dec bc
-    ld a, b
-    or c
-    jr nz, hash_block_loop
-    ex de, hl
-    ret
-
+{HASH_BLOCK}
 ; A = call id: count the call and fold the id into call_hash.
 stub_enter:
     push hl
@@ -274,39 +213,8 @@ stub_enter:
     inc hl
     ld (call_count), hl
     pop hl
-; Fold A into call_hash; BC, DE and HL survive.
-hash_a:
-    push de
-    push hl
-    ld hl, (call_hash)
-    ld d, h
-    ld e, l
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, de
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld (call_hash), hl
-    pop hl
-    pop de
-    ret
-
-; Fold the text at HL with its NUL (64 bytes at most).
-hash_str:
-    ld b, 64
-hash_str_loop:
-    ld a, (hl)
-    call hash_a
-    or a
-    ret z
-    inc hl
-    djnz hash_str_loop
-    ret
-
+{HASH_A}
+{HASH_STR}
 ; A callee may change AF, BC, DE and HL: every stub returns them changed.
 scramble:
     ld a, 0x5a
@@ -325,6 +233,11 @@ stub_void:
     call stub_enter
     jp scramble
 
+; The DAT string Classic and Spectranext share with MENU_CONFIG.
+PUBLIC game_setup_msg
+game_setup_msg:
+    DEFM "GAME SETUP"
+    DEFB 0
 _spectrum_gui_set_status:
     ld a, 1
     jr stub_text

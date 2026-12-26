@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from c2asm_vectors import INTERPRETER, LOG_ADDR, compile_module, link_and_run
-from test_spectrum_asm_vectors import ROOT
+from asm_harness import ROOT
 
 SOURCE = ROOT / "src/spectrum/overlay/mqtt_connect_ovl.c"
 CANCEL = 0x8A
@@ -676,9 +676,9 @@ _mqtt_read_stream_packet:
     jp read_done
 read_event:
     call reply_c
-    jr c, read_failed
+    jp c, read_failed
     cp 1
-    jr z, read_packet
+    jp z, read_packet
     cp 2
     jr z, read_result
     cp 3
@@ -687,6 +687,8 @@ read_event:
     jr z, read_suback
     cp 5
     jr z, read_connack
+    cp 6
+    jr z, read_unsuback
     call reply_c
     ld l, a
     call reply_c
@@ -730,6 +732,18 @@ read_connack:
     inc hl
     call reply_c
     ld (hl), a
+    ld hl, 4
+    jr read_done
+read_unsuback:
+    ld hl, STREAM
+    ld (hl), 0xb0
+    inc hl
+    ld (hl), 2
+    inc hl
+    ld de, (last_sub_id)
+    ld (hl), d
+    inc hl
+    ld (hl), e
     ld hl, 4
     jr read_done
 ; Past its script the reader fails, so a wait ends.
@@ -860,6 +874,19 @@ _mqtt_puback_id:
     ld (_mqtt_stream_active), a
     jp scramble
 
+_spectrum_net_mqtt_side_suffix:
+    ld a, 0x15
+    call trace_a
+    ld a, l
+    call trace_a
+    ld hl, suffix_out_str
+    ld de, 0xa5a5
+    ld bc, 0x3c3c
+    ret
+_spectrum_net_mqtt_out_ack_suffix:
+    ld a, 0x1e
+    ld hl, suffix_out_ack
+    jr suffix_out
 _spectrum_net_mqtt_in_suffix:
     ld a, 0x17
     ld hl, suffix_in
@@ -995,6 +1022,12 @@ setup_text: DEFS 10
 _mqtt_will_topic_prefix:
     DEFM "netchesszx/v1/"
     DEFB 0
+suffix_out_str:
+    DEFM "out"
+    DEFB 0
+suffix_out_ack:
+    DEFM "out/ack"
+    DEFB 0
 suffix_in:
     DEFM "in"
     DEFB 0
@@ -1113,6 +1146,10 @@ def suback(qos: int = 0) -> bytes:
 
 def connack(rc: int = 0) -> bytes:
     return bytes((5, rc))
+
+
+def unsuback() -> bytes:
+    return bytes((6,))
 
 
 @dataclass
@@ -1361,6 +1398,42 @@ def activate_cases(rng: random.Random, entry: int = ACTIVATE) -> list[Case]:
                                                 "_netchesszx_session_role": role},
                                   a=a, c=c, seed=rng.getrandbits(16),
                                   name=f"activate id{next_id:x} role{role} {fail_at}"))
+    # M7: side re-activation (_mqtt_stream_active bit 1 set) unsubscribes old
+    # OUT and OUT_ACK before subscribing the new side.
+    switch_rng = random.Random(777)
+    for role in (0, 1):
+        for fail_unsub in (None, 0, 1, 2, 3, 4, 5):
+            a = bytearray()
+            c = bytearray()
+            failed = False
+            for u in range(2):
+                for idx, kind in enumerate(("len", "send", "reply")):
+                    step = u * 3 + idx
+                    bad = step == fail_unsub
+                    if kind == "len":
+                        a.append(0 if bad else 9)
+                    elif kind == "send":
+                        a.append(0 if bad else 1)
+                    else:
+                        if bad:
+                            c += switch_rng.choice((result(-2), packet(b"\xb0\x03\x00\x01\x00"),
+                                                    packet(b"\xb0\x02\x99\x99")))
+                        else:
+                            c += unsuback()
+                    if bad:
+                        failed = True
+                        break
+                if failed:
+                    break
+            if not failed:
+                sa, sc = session_path(switch_rng, None, 3, 4, 3)
+                a += sa
+                c += sc
+            cases.append(Case(entry, state={"_mqtt_stream_active": 3,
+                                            "_netchesszx_session_role": role},
+                              a=bytes(a), c=bytes(c), seed=switch_rng.getrandbits(16),
+                              expect=int(not failed),
+                              name=f"activate switch role{role} fail{fail_unsub}"))
     return cases
 
 
@@ -1569,7 +1642,7 @@ def main() -> None:
         cases = (preflight_cases(rng, target.next_ui) + start_cases(rng, target.next_ui)
                  + activate_cases(rng) + probe_cases(rng) + wait_cases(rng))
         jobs.append((target, cases))
-    spxn_dir = os.environ.get("SPXN_DIR") or str(ROOT.parent / "SpectraNext/driver")
+    spxn_dir = os.environ.get("SPXN_DIR") or "C:/dev/SpectraNext/driver"
     if (Path(spxn_dir) / "spxn.h").is_file():
         target = Target("SpectraNext", ("-DNETCHESSZX_SPECTRANEXT", "-DNETCHESSZX_FS_XFS",
                                         "-DNETCHESSZX_TZ=0", f"-I{spxn_dir}"),

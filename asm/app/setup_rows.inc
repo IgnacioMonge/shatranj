@@ -39,7 +39,7 @@ setup_row_order_at:
 ; Screen order between 0xff ends: NAME sits between TIME and NOTAT; COLOR
 ; follows NOTAT on its line, SOUND follows VIEW on the line below.
 setup_row_order:
-    DEFB 0xff, ROW_GAME, ROW_LINK1, ROW_LINK2, ROW_LINK2 + 1, ROW_TIME
+    DEFB 0xff, ROW_GAME, ROW_LINK1, ROW_LINK2, ROW_LINK2 + 1, ROW_LEVEL, ROW_TIME
     DEFB ROW_NAME, ROW_NOTATION, ROW_COLOR
 IFDEF NETCHESSZX_BOARD_3D
     DEFB ROW_VIEW

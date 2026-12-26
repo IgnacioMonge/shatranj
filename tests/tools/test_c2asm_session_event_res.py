@@ -35,9 +35,18 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
-from test_c2asm_session_control_res import COVER_SIZE, instrument, marker_lines, seen
-from test_c2asm_session_presence_res import helpers
+from c2asm_calls import (
+    COVER_SIZE,
+    RECORD_DONE,
+    SCAN_LOW,
+    SCRAMBLE_SCR,
+    check_covered,
+    code_only,
+    helpers,
+    instrument,
+    run_records,
+)
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 
 SOURCE = "src/spectrum/session/event.c"
 IGNORES = "netchesszx_session_event_ignores_retained"
@@ -127,17 +136,7 @@ ran:
     ld sp,(harness_sp)
     ld a,l
     ld (ret_val),a
-    ld hl,STACK_LOW
-scan:
-    ld a,(hl)
-    cp 0xa5
-    jr nz,scanned
-    inc hl
-    ld a,l
-    cp 0xf0
-    jr nz,scan
-scanned:
-    ld (low),hl
+{SCAN_LOW}
     ld de,(result_ptr)
     ld hl,ret_val
     ldi
@@ -150,18 +149,7 @@ scanned:
     ld hl,log_start
     ld bc,{LOGS}
     ldir
-    ld (result_ptr),de
-    ld hl,case_left
-    dec (hl)
-    jp nz,case_loop
-    xor a
-    ld (test_result),a
-test_done:
-    jp test_done
-fail:
-    ld (test_result),a
-    jp test_done
-
+{RECORD_DONE}
 ; A = stub id. Log the id and the SP the stub was entered with; return
 ; HL = its first stack argument, DE = the entry's argument bytes.
 st_head:
@@ -221,15 +209,7 @@ st_clobber_loop:
 
 ; Keep HL; scramble BC, DE and the flags.
 st_scramble:
-    ld a,(scr)
-    ld b,a
-    ld c,a
-    ld d,a
-    ld e,a
-    add a,0x4b
-    ld (scr),a
-    ret
-
+{SCRAMBLE_SCR}
 ; text_is and after_prefix are __z88dk_callee: they pop (text, token).
 _netchess_text_is:
     ld a,{TEXT_IS}
@@ -292,14 +272,15 @@ st_ply_fill:
     jp st_scramble
 
 _netchesszx_session_classify_game_payload:
+    ld (st_fastcall),hl
     ld a,{GAME_PAYLOAD}
     call st_head
+    ld hl,st_fastcall
     ldi
     ldi
-    ld b,2
-    call st_clobber
     call st_result
     jp st_scramble
+st_fastcall: DEFW 0
 
 ; mqtt_classify(payload, retained, is_host)
 _netchesszx_session_mqtt_classify:
@@ -341,19 +322,6 @@ result_data: defs {BATCH * RECORD}
 """
 
 
-def clean(body: str) -> str:
-    """Drop linker directives and the rodata SDCC emits after the last body."""
-    body = body.split("\n\tSECTION ", 1)[0]
-    return (
-        "\n".join(
-            line
-            for line in body.splitlines()
-            if not line.lstrip().upper().startswith(("EXTERN ", "GLOBAL ", "PUBLIC "))
-        )
-        + "\n"
-    )
-
-
 def names_for(next_target: bool) -> tuple[str, ...]:
     return (IGNORES,) if next_target else (IGNORES, CLASSIFY)
 
@@ -377,7 +345,7 @@ def compile_variant(
             if other != name and f"_{other}:\n" in part:
                 part = part.split(f"_{other}:\n", 1)[0]
         # DEFB keeps instrument() from marking the end label.
-        parts.append(clean(part) + f"{name}_end:\n    defb 0\n")
+        parts.append(code_only(part) + f"{name}_end:\n    defb 0\n")
     return "".join(parts)
 
 
@@ -487,35 +455,7 @@ def cases(next_target: bool) -> list[bytes]:
 def run_batches(vector: Vector, inputs: list[bytes], want=None, strict: bool = True):
     """Every record and the OR of the cover buffer. Against want (the C
     records), a mismatch raises (strict) or returns None at once."""
-    records, cover = [], bytearray(COVER_SIZE)
-    for start in range(0, len(inputs), BATCH):
-        batch = inputs[start : start + BATCH]
-
-        def seed(patch) -> None:
-            patch("case_count", bytes((len(batch),)))
-            patch("case_data", b"".join(batch))
-
-        try:
-            ram = vector.run(seed, counter=80_000_000)
-        except AssertionError:
-            if strict:
-                raise
-            return None  # runaway or failed harness check: the mutant differs
-        data = ram.data("result_data", len(batch) * RECORD)
-        got = [data[i * RECORD : (i + 1) * RECORD] for i in range(len(batch))]
-        if want is not None:
-            for record, expected, case_bytes in zip(got, want[start:], batch):
-                problem = check(record, expected, case_bytes)
-                if problem is not None:
-                    if strict:
-                        raise AssertionError(
-                            (problem, case_bytes.hex(), record.hex(), expected.hex())
-                        )
-                    return None
-        records += got
-        for i, value in enumerate(ram.data("cover", COVER_SIZE)):
-            cover[i] |= value
-    return records, cover
+    return run_records(vector, inputs, BATCH, RECORD, check, want, strict)
 
 
 def fields(record: bytes) -> dict:
@@ -603,13 +543,13 @@ MUTANTS = (
     (CLASSIFY, r"(or\s+a\s+ld\s+l,4\s+ret\s+)nz", r"\1z"),
     (
         CLASSIFY,
-        r"(push\s+bc\s+)push\s+hl(\s+call\s+_netchesszx_session_classify_game)",
-        r"\1push bc\2",
+        r"(push\s+bc\s+)(call\s+_netchesszx_session_classify_game)",
+        r"\1inc hl\n\2",
     ),
-    (CLASSIFY, r"(classify_game_payload\s+pop\s+bc\s+ld\s+a,)l", r"\1h"),
+    (CLASSIFY, r"(classify_game_payload\s+ld\s+a,)l", r"\1h"),
     (
         CLASSIFY,
-        r"(classify_game_payload\s+pop\s+bc\s+ld\s+a,l\s+or\s+a\s+ret\s+)nz",
+        r"(classify_game_payload\s+ld\s+a,l\s+or\s+a\s+ret\s+)nz",
         r"\1z",
     ),
     # The COPT folds "ld hl,2 ... ld d,(hl)" into this call and a comment.
@@ -626,19 +566,6 @@ MUTANTS = (
     (CLASSIFY, r"(ld\s+hl,)6(\s+add\s+hl,sp)", r"\g<1>8\2"),
     (CLASSIFY, r"(ce_go:\s+pop\s+hl\s+push\s+)de", r"\1bc"),
 )
-
-
-def marker_names(text: str, markers: list[int]) -> dict[int, str]:
-    """Name each marker after the label it follows or the branch it ends."""
-    names, label, lines = {}, "entry", text.split("\n")
-    for at, line in enumerate(lines):
-        match = re.match(r"^(\w+):", line.strip())
-        if match:
-            label = match.group(1)
-        found = re.search(r"cover\+(\d+)", line)
-        if found and int(found.group(1)) // 2 in markers:
-            names[int(found.group(1)) // 2] = f"{label}: {lines[at - 1].strip()}"
-    return names
 
 
 def sizes(vector: Vector, names: tuple[str, ...]) -> list[int]:
@@ -689,15 +616,8 @@ def run_target(
     _, hit_reference = run_batches(
         build(tmp, f"c_cover_{label}", reference_cover), inputs
     )
-    named = marker_names(native_cover, native_live)
-    missed = [named[i] for i in native_live if not seen(hit_native, i)]
-    assert not missed, (label, "ASM branches missed", missed)
-    missed_c = [i for i in reference_live if not seen(hit_reference, i)]
-    assert not missed_c, (
-        label,
-        "C markers missed",
-        marker_lines(reference_cover, missed_c),
-    )
+    check_covered(label, "ASM", hit_native, native_cover, native_live)
+    check_covered(label, "C", hit_reference, reference_cover, reference_live)
 
     caught = 0
     for n, (function, pattern, repl) in enumerate(MUTANTS):
@@ -726,7 +646,7 @@ def run_target(
     return (
         f"[OK] {label} session event: ASM = C on {len(inputs)} cases "
         f"({len(outcomes)} return/call-count outcomes), stack no deeper, "
-        f"{len(named)} named ASM branches and {len(reference_live)} C markers "
+        f"{len(native_live)} named ASM branches and {len(reference_live)} C markers "
         f"reached, {caught} mutants caught; {parts}"
     )
 
@@ -736,10 +656,13 @@ def main() -> int:
         root = Path(name)
         with ThreadPoolExecutor(max_workers=len(TARGETS)) as pool:
             jobs = []
-            for index, (label, next_target, defines) in enumerate(TARGETS):
+            for index, (label, _, defines) in enumerate(TARGETS):
                 tmp = root / str(index)
                 tmp.mkdir()
-                jobs.append(pool.submit(run_target, label, next_target, defines, tmp))
+                # Only Classic runs the classifier head in Z80.
+                jobs.append(
+                    pool.submit(run_target, label, label != "Classic", defines, tmp)
+                )
             for job in jobs:
                 print(job.result())
     return 0

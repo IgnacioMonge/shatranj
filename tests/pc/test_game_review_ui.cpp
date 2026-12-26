@@ -1,3 +1,4 @@
+#include "check.h"
 #include "pc/client/game_review_dialog.h"
 #include "pc/client/board_widget.h"
 #include "pc/client/main_window.h"
@@ -20,11 +21,6 @@ extern "C" {
 #include "common/chess/legal.h"
 }
 
-static int failures;
-static void check(bool ok, const char *label)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); ++failures; }
-}
 static void key(QWidget &widget, int code)
 {
     QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);

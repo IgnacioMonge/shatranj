@@ -8,6 +8,9 @@
 #define SPECTRUM_STATUS_PLATFORM_MASK 0x38u
 #define SPECTRUM_STATUS_PLATFORM_BITS(platform) \
     ((uint8_t)(((platform) & 0x07u) << SPECTRUM_STATUS_PLATFORM_SHIFT))
+/* GAME: CPU takes the free code above NETCHESS_PLAT_*: the status row then
+   names the engine instead of the link. */
+#define SPECTRUM_STATUS_PLATFORM_COMPUTER 7u
 /* Application-only mark: the last paint failed to load its overlay, so the
    status row may still show older text. Every phase update clears it. */
 #define SPECTRUM_STATUS_STALE 0x80u
@@ -21,7 +24,5 @@
     ((uint8_t)((value) & SPECTRUM_STATUS_PHASE_MASK))
 #define SPECTRUM_STATUS_UNPACK_PLATFORM(value) \
     ((uint8_t)(((value) >> SPECTRUM_STATUS_PLATFORM_SHIFT) & 0x07u))
-
-void spectrum_render_status_error(const char *text) __z88dk_fastcall;
 
 #endif

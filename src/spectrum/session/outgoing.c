@@ -2,6 +2,7 @@
 
 #include "common/protocol/game_protocol.h"
 #include "spectrum/config/session.h"
+#include "spectrum/session/event.h"
 #include "spectrum/session/route.h"
 #include "spectrum/platform/text.h"
 #include "spectrum/transport/link.h"
@@ -18,20 +19,28 @@ typedef char session_outgoing_asm_contract[
 uint8_t netchesszx_session_send_ping(void) __naked
 {
 #asm
+    EXTERN _setup_restart_requested
     ld hl,_NETCHESS_PROTO_ACK_PING+4
 _netchesszx_session_send_text:
     ld a,3
-    jp _spectrum_net_mqtt_send_routed
+    jr session_outgoing_route
 _netchesszx_session_send_start_game:
     call _netchesszx_session_start_text
 _netchesszx_session_send_control_text:
     ld a,1
-    jp _spectrum_net_mqtt_send_routed
+    jr session_outgoing_route
 _netchesszx_session_send_ack_ping:
     ld hl,_NETCHESS_PROTO_ACK_PING
 _netchesszx_session_send_ack_text:
     ld a,4
-    jp _spectrum_net_mqtt_send_routed
+session_outgoing_route:
+    ld c,a
+    ld a,(_setup_restart_requested)
+    and 4                   ; GAME: CPU has no peer, so no wire
+    ld a,c
+    jp z,_spectrum_net_mqtt_send_routed
+    ld l,a                  ; sent
+    ret
 #endasm
 }
 #else
@@ -92,5 +101,17 @@ uint8_t netchesszx_session_send_ack_ping(void)
 uint8_t netchesszx_session_send_start_game(void)
 {
     return netchesszx_session_send_control_text(netchesszx_session_start_text());
+}
+#endif
+
+#ifdef NETCHESSZX_SDCC_IY
+void netchesszx_session_peer_mark_ready(void)
+{
+    netchesszx_session_peer_ready_state = 1u;
+}
+
+uint8_t netchesszx_session_peer_ready(void)
+{
+    return netchesszx_session_peer_ready_state;
 }
 #endif

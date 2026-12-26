@@ -109,7 +109,7 @@ def draw_context(screen: Screen):
     screen.attr(0, 0, 32, 0x47)
     screen.scaled("SHATRANJ", 0, 0)
     screen.small("STATS PREVIEW", 72, 4)
-    screen.small("ONLINE CHESS FOR ZX SPECTRUM", 72, 10)
+    screen.small("CHESS GAME FOR ZX SPECTRUM", 72, 10)
     screen.attr(2, 0, 20, 0x38)
     screen.small("FILE NTWRK OFFER THEME STATS ABOUT", 4, 18, 0x38)
     screen.small("12:31 / 09:05", 164, 18)

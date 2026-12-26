@@ -4,7 +4,7 @@
 import re
 import tempfile
 from pathlib import Path
-from test_spectrum_asm_vectors import (
+from asm_harness import (
     ROOT,
     assemble_vector,
     execute_vector,
@@ -132,11 +132,6 @@ _spectrum_net_mqtt_side_suffix:
     jp log_hl
 
 _spectrum_overlay_exec_cached:
-    pop hl
-    pop bc
-    push hl
-    ld h, b
-    ld l, c
     call log_hl
     ld hl, 0x005a
     ret
@@ -163,13 +158,21 @@ _preflight_line_ovl:
     ld (log_ptr), de
     ret
 
+mca_copyz:
+    ld a, (hl)
+    or a
+    ret z
+    ldi
+    jr mca_copyz
+
 test_result: DEFB 255
 _NETCHESS_PROTO_ACK_PING: DEFM "ACK PING", 0
 start_text: DEFM "GAME START", 0
 row_esp: DEFB 7
-    DEFM "ESP OK  ", 0
+    DEFM "ESP ", 0
 row_ip: DEFB 9
-    DEFM "IP WAIT", 0, 0, 0
+    DEFM "IP ", 0
+MQTT_ASM_PKT: DEFS 16
 saved_sp: DEFW 0
 saved_ix: DEFW 0
 saved_iy: DEFW 0
@@ -194,6 +197,7 @@ def main() -> None:
         (
             "send_ping:",
             blocks("src/spectrum/session/outgoing.c", "#asm")[0],
+            "_setup_restart_requested: DEFB 0",
             "_spectrum_net_mqtt_send_routed:",
             blocks("src/spectrum/transport/mqtt_publish.c", "#asm")[0],
             "_spectrum_net_mqtt_in_suffix:",

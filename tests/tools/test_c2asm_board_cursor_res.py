@@ -8,7 +8,7 @@ its arguments and selected_position, may rewrite selected_position by script
 scripted value with the other registers scrambled. Both must return the same
 value, make the same calls in the same order and leave the same selection.
 The ASM may not reach deeper into the stack than the C, and seeded mutants
-must fail."""
+must fail. test_ux_interaction.c checks the C moves on every cell."""
 
 from __future__ import annotations
 
@@ -17,24 +17,26 @@ import re
 import tempfile
 from pathlib import Path
 
-from c2asm_vectors import TARGETS, Vector, compile_functions
+from c2asm_vectors import ALL_TARGETS as TARGETS, Vector, compile_functions
 from test_c2asm_session_presence_res import helpers
+from asm_harness import required_tool, z88dk_sources
 
 SOURCE = "src/spectrum/ui/board_interaction.c"
 ENTRIES = ("cursor_hide", "cursor_show", "cursor_move", "spectrum_ux_board_activate")
 SHARED = ("cursor_request_hints", "redraw_cell")  # C in both builds
 BATCH = 160
-CELLS, BOOLS, POKES, LOG_N = 4, 6, 16, 16
-# entry, key, selection, poke pool (2 cells), cells, bools, pending, intent, pokes
-SEED = 1 + 1 + 2 + 4 + 2 * CELLS + BOOLS + 2 + 1 + POKES
+BOOLS, POKES, LOG_N = 6, 16, 16
+# entry, key, selection, poke pool (2 cells), cursor, bools, pending, intent, pokes
+SEED = 1 + 1 + 2 + 4 + 2 + BOOLS + 2 + 1 + POKES
 LOG = 7 * LOG_N  # id, two argument words, selected_position at entry
-RECORD = 1 + 2 + 1 + LOG + 2 + 6  # return, selection, calls, log, low SP, SP IX IY
+# return, selection, calls, cursor, log, low SP, SP IX IY
+RECORD = 1 + 2 + 1 + 2 + LOG + 2 + 6
 ABI = b"\x00\xff\x34\x12\x3a\x5c"
 NONE = 0xFFFF
 
 # Callee ids in the log.
-CURRENT, MOVE, NAVIGATE, TURN, PENDING, SELECTABLE, NOTICE, INTENT = range(1, 9)
-CLEAR, SHOW, REDRAW, MARK, COORDS = range(9, 14)
+FLIPPED, NAVIGATE, TURN, PENDING, SELECTABLE, NOTICE, INTENT = range(1, 8)
+CLEAR, SHOW, REDRAW, MARK, COORDS = range(8, 13)
 
 HARNESS = f"""
 SECTION code_user
@@ -54,8 +56,8 @@ cursor_case:
     ld (case_ptr),hl
     ld hl,(seed_sel)
     ld (_selected_position),hl
-    ld hl,q_cell
-    ld (p_cell),hl
+    ld hl,(seed_cursor)
+    ld (_cell_cursor),hl
     ld hl,q_bool
     ld (p_bool),hl
     ld hl,q_poke
@@ -63,7 +65,7 @@ cursor_case:
     ld hl,rec_log
     ld (log_ptr),hl
     ld hl,rec_count
-    ld b,{LOG + 1}
+    ld b,{LOG + 3}
 clear_log:
     ld (hl),0
     inc hl
@@ -108,6 +110,8 @@ called:
     ld (saved_iy),iy
     ld hl,(_selected_position)
     ld (rec_sel),hl
+    ld hl,(_cell_cursor)
+    ld (rec_cursor),hl
     ld hl,0xfe00
     ld b,0
 scan_stack:
@@ -134,20 +138,9 @@ scanned:
 test_done:
     jp test_done
 
-_spectrum_cell_cursor_current:
-    ld a,{CURRENT}
-    call log_none
-    call pop_cell
-    jp ret_hl
-_spectrum_cell_cursor_move:
-    ld e,l
-    ld d,0
-    ld b,d
-    ld c,d
-    ld a,{MOVE}
-    call log_entry
-    call pop_cell
-    jp ret_hl
+_spectrum_gui_is_board_flipped:
+    ld a,{FLIPPED}
+    jr stub_bool
 _spectrum_ux_can_navigate:
     ld a,{NAVIGATE}
     jr stub_bool
@@ -286,16 +279,6 @@ log_done:
     pop hl
     ret
 
-pop_cell:
-    ld hl,(p_cell)
-    ld e,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld (p_cell),hl
-    ex de,hl
-    ret
-
 pop_bool:
     ld hl,(p_bool)
     ld a,(hl)
@@ -333,11 +316,12 @@ scramble:
     ret
 
 _selected_position: defw 0
+_cell_cursor: defw 0
 seed_entry: defb 0
 seed_key: defb 0
 seed_sel: defw 0
 seed_pool: defs 4
-q_cell: defs {2 * CELLS}
+seed_cursor: defw 0
 q_bool: defs {BOOLS}
 q_pend: defw 0
 q_intent: defb 0
@@ -347,12 +331,12 @@ stale_sel: defw 0
 rec_ret: defb 0
 rec_sel: defw 0
 rec_count: defb 0
+rec_cursor: defw 0
 rec_log: defs {LOG}
 stack_low: defw 0
 saved_sp: defw 0
 saved_ix: defw 0
 saved_iy: defw 0
-p_cell: defw 0
 p_bool: defw 0
 p_poke: defw 0
 log_ptr: defw 0
@@ -380,8 +364,14 @@ MUTANTS = (
     (r"(pop\s+de\s+push\s+de\s+ld\s+hl,)\(_selected_position\)", r"\g<1>(seed_sel)"),
     # cursor_move
     (r"(or\s+a\s+pop\s+hl\s+ret\s+)z", r"\g<1>nz"),
-    (r"ex\s+\(sp\),hl", r"nop"),
-    (r"(sbc\s+hl,de\s+ret\s+)z(\s+add\s+hl,de)", r"\g<1>nz\2"),
+    (r"(sub\s+)0x81", r"\g<1>0x80"),
+    (r"(jr\s+)z(,bcur_direction)", r"\g<1>nz\2"),
+    (r"(xor\s+)1(\s+bcur_direction:)", r"\g<1>2\2"),
+    (r"(bit\s+)0(,a)", r"\g<1>1\2"),
+    (r"(jr\s+)z(,bcur_axis)", r"\g<1>nz\2"),
+    (r"(jr\s+)c(,bcur_step)", r"\g<1>nc\2"),
+    (r"(bit\s+)3(,a)", r"\g<1>2\2"),
+    (r"(ret\s+nz\s+)ld\s+\(hl\),a", r"\g<1>nop"),
     (r"(push\s+hl\s+)ex\s+de,hl(\s+call\s+bcur_redraw_square)", r"\g<1>nop\2"),
     (
         r"(call\s+bcur_redraw_square\s+)call\s+_cursor_request_hints(\s+call\s+_spectrum_ux_move_pending)",
@@ -480,21 +470,24 @@ def cases() -> list[bytes]:
                 0xFEFF,
             )
         )
-        cells = [rng.choice((c1, c1, c2, sel)) for _ in range(CELLS)]
-        if entry == 2 and rng.random() < 0.25:
-            cells[1] = cells[0]
+        cursor = rng.choice((c1, c1, c2, sel))
+        if entry == 2:
+            cursor = c1
+            if rng.random() < 0.4:  # perhaps the square the cursor moves to
+                axis = rng.choice((1, 0x100))
+                sel = (c1 + rng.choice((axis, -axis))) & NONE
         bools = [rng.choice((0, 1, 1, 1, 0x80, 0xFF, 2)) for _ in range(BOOLS)]
         if entry == 3 and index % 10 == 4:  # a move: selected, another cell, not ours
-            sel, cells[0], bools[0] = c1, c2 if c2 != c1 else c1 ^ 0x0101, 0
+            sel, cursor, bools[0] = c1, c2 if c2 != c1 else c1 ^ 0x0101, 0
         pokes = [
             rng.choice((1, 2, 3)) if rng.random() < 0.1 else 0 for _ in range(POKES)
         ]
         out.append(
-            bytes((entry, rng.choice((0, 1, 2, 3, 0x7F, 0xFF))))
+            bytes((entry, 0x81 + rng.randrange(4)))
             + sel.to_bytes(2, "little")
             + c1.to_bytes(2, "little")
             + c2.to_bytes(2, "little")
-            + b"".join(value.to_bytes(2, "little") for value in cells)
+            + cursor.to_bytes(2, "little")
             + bytes(bools)
             + rng.choice((0, 0, 0, 1, 0x100, NONE)).to_bytes(2, "little")
             + bytes((rng.choice((0, 1, 2, 3, 1, 2, 3, 4, 0xFF, 0x80)),))
@@ -510,7 +503,11 @@ def build(tmp: Path, name: str, functions: str) -> Vector:
         for line in functions.splitlines()
         if not line.lstrip().upper().startswith("EXTERN ")
     )
-    vector = Vector(tmp, name, HARNESS + functions + helpers(), ["__SDCC_IX"])
+    (copy,) = z88dk_sources(
+        required_tool("z80asm"), "l/sdcc", ("____sdcc_2_copy_src_mhl_dst_deix.asm",)
+    )
+    text = HARNESS + functions + helpers() + copy.read_text(encoding="ascii")
+    vector = Vector(tmp, name, text, ["__SDCC_IX"])
     assert vector.address("result_data") + BATCH * RECORD < 0xFE00
     return vector
 
@@ -542,7 +539,7 @@ def compare(asm: list[bytes], c: list[bytes], batch: list[bytes], where: str) ->
 
 def calls(record: bytes) -> list[tuple[int, int, int, int]]:
     """(id, first argument word, second argument word, selection) per call."""
-    log = record[4 : 4 + 7 * record[3]]
+    log = record[6 : 6 + 7 * record[3]]
     word = lambda at: int.from_bytes(log[at : at + 2], "little")
     return [
         (log[i], word(i + 1), word(i + 3), word(i + 5)) for i in range(0, len(log), 7)
@@ -558,10 +555,10 @@ def coverage(records: list[bytes], script: list[bytes]) -> dict[str, int]:
     for record, case in zip(records, script):
         log = calls(record)
         ids = [call[0] for call in log]
-        bools = iter(case[16 : 16 + BOOLS])
+        bools = iter(case[10 : 10 + BOOLS])
         returned = {}
         for at, call in enumerate(log):
-            if call[0] in (NAVIGATE, TURN, SELECTABLE):
+            if call[0] in (NAVIGATE, FLIPPED, TURN, SELECTABLE):
                 returned[at] = next(bools, None)
         if any(case[SEED - POKES : SEED - POKES + len(log)]):
             hit("selection rewritten by a callee")
@@ -578,7 +575,7 @@ def coverage(records: list[bytes], script: list[bytes]) -> dict[str, int]:
         elif entry == 1:
             if ids == [NAVIGATE]:
                 hit("show: cannot navigate")
-            elif [m[2] for m in marks] == [1] and len(log) == 3:
+            elif [m[2] for m in marks] == [1] and len(log) == 2:
                 hit("show: selection is the cell")
             elif [m[2] for m in marks] == [0]:
                 hit("show: nothing selected")
@@ -587,7 +584,7 @@ def coverage(records: list[bytes], script: list[bytes]) -> dict[str, int]:
         elif entry == 2:
             if ids == [NAVIGATE]:
                 hit("move: cannot navigate")
-            elif ids == [NAVIGATE, CURRENT, MOVE]:
+            elif ids == [NAVIGATE, FLIPPED]:
                 hit("move: cursor stayed")
             else:
                 pending = ids.index(PENDING)
@@ -606,11 +603,11 @@ def coverage(records: list[bytes], script: list[bytes]) -> dict[str, int]:
                 else:
                     hit(f"move: next square marked {tail[0][2]}")
         else:
-            if ids == [CURRENT, SELECTABLE, NOTICE]:
+            if ids == [SELECTABLE, NOTICE]:
                 hit("activate: nothing selected, not selectable")
-            elif ids[1] == CLEAR:
+            elif ids[0] == CLEAR:
                 hit("activate: deselect")
-            elif ids[1] == SELECTABLE and ids[2] == CLEAR:
+            elif ids[:2] == [SELECTABLE, CLEAR]:
                 hit("activate: reselect")
             elif INTENT in ids:
                 rc = case[SEED - POKES - 1]

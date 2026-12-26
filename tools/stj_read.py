@@ -332,12 +332,20 @@ def parse_stj(data: bytes, version: int) -> dict:
         issues.append(f"cuerpo corto ({len(body)} B, n={n})")
     elif extra:
         issues.append(f"{len(extra)} B de más")
-    if rec_err:
+    trailing_torn_note = (
+        version >= STJ2_VERSION
+        and not complete
+        and rec_err is not None
+        and rec_err.endswith(": nota cortada")
+    )
+    if rec_err and not trailing_torn_note:
         issues.append(rec_err)
     if got_crc is not None and got_crc != body_crc:
         issues.append("CRC del diario")
     info = None
     remarks = []
+    if trailing_torn_note:
+        remarks.append(f"{rec_err} (admitida al final de historial parcial)")
     summary = body_summary(events)
     if version >= STJ2_VERSION:
         info, info_issues = unpack_info(data[INFO_OFFSET:INFO_OFFSET + INFO_SIZE])

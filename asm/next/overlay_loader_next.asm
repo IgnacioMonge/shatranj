@@ -5,7 +5,7 @@ SECTION code_user
 ; No-graphical Next overlay/assets loader. Same PUBLIC ABI as the esxDOS
 ; loader (asm/esxdos/overlay_loader.asm) but reads overlays, the DAT asset
 ; block and piece sets from a ZX0-compressed .nex bundle.
-; At boot 38 raw 8K pages are expanded into banks 16-34. The immutable
+; At boot 40 raw 8K pages are expanded into banks 16-35. The immutable
 ; 0x7000..0x7fff resident window is then copied into the upper half of each of
 ; the twenty-six 4K overlay pages; slot 3 selects them directly thereafter.
 ;
@@ -51,7 +51,8 @@ asset_load_size       EQU 1273
 about_board_size      EQU 0
 
 ; Compressed NEX banks 12-15 map as pages 24-31, clear of the NextZXOS
-; allocator in page 16. Raw banks 16-34 map as pages 32-69.
+; allocator in page 16. The bundle spans pages 32-71. Page 37 carries the
+; 3D kernel and pages 70-71 carry the first bank of its resources.
 next_mmu_slot0        EQU 0x50
 next_mmu_slot1        EQU 0x51
 next_mmu_slot2        EQU 0x52
@@ -61,23 +62,25 @@ next_bundle_page_base EQU 32
 next_overlay_page_base EQU 44
 next_overlay_page_count EQU 26
 next_bundle_raw_bank_base EQU 16
-next_bundle_page_count EQU 38
+next_bundle_page_count EQU 40
 next_bundle_header_size EQU 8 + (next_bundle_page_count * 2)
 next_bundle_window    EQU 0x0000
-next_boot_scratch_page EQU 11
+; Page 11 holds the bundle directory, then the tilemap header at 0x6000.
+; The first overlay selection retires the boot code above it.
+next_boot_org         EQU 0x6800
+ASSERT _overlay_code_slot + next_header_size <= next_boot_org
+ASSERT _overlay_code_slot + next_bundle_header_size <= next_boot_org
 
 SECTION bss_user
 
-ovl_entry_id:           DEFS 1
 ovl_id:                 DEFS 1
+ovl_entry_id:           DEFS 1
+ASSERT ovl_entry_id = ovl_id + 1
 ovl_cache_ready:        DEFS 1
 asset_set_index:        DEFS 1
 _spectrum_overlay_loaded_id: DEFS 1
 ovl_load_size:          DEFS 2
-next_saved_mmu0:        DEFS 1  ; slots 0..3 in order: next_expand_bundle loops
-next_saved_mmu1:        DEFS 1
-next_saved_mmu2:        DEFS 1
-next_saved_mmu3:        DEFS 1
+next_saved_mmu0:        DEFS 1
 next_copy_page:         DEFS 1
 next_expand_left:       DEFS 1
 ; Boot expansion finishes at zero; reuse its dead counter at runtime.
@@ -85,31 +88,19 @@ ovl_call_active EQU next_expand_left
 
 SECTION code_user
 
-; SDCC/IY callee: two uint8 args packed into one stack word (ovl_id low,
-; entry_id high), popped here. A nested plain exec leaves the cache flag alone
-; and fails in the cached path below.
+; Fastcall: L = ovl_id, H = entry_id. A nested plain exec leaves the cache
+; flag alone and fails in the cached path below.
 _spectrum_overlay_exec:
     ld a, (ovl_call_active)
     or a
     jr nz, _spectrum_overlay_exec_cached
-    xor a
     ld (ovl_cache_ready), a
 
 _spectrum_overlay_exec_cached:
-    pop hl
-    pop bc
-    push hl
-    ld a, c
-ovl_args_decoded:
-    ld c, a
     ld a, (ovl_call_active)
     or a
     jp nz, ovl_nested_fail
-    ld a, c
-ovl_args_canonical:
-    ld (ovl_id), a
-    ld a, b
-    ld (ovl_entry_id), a
+    ld (ovl_id), hl
 
     push ix
     push iy
@@ -118,6 +109,8 @@ ovl_args_canonical:
     jp c, ovl_fail
     jp ovl_call_loaded
 
+SECTION next_boot
+ORG next_boot_org
 _spectrum_assets_load:
     push ix
     push iy
@@ -139,6 +132,7 @@ next_assets_load_fail:
     ld hl, 0
     ret
 
+SECTION code_user
 ; fastcall: piece-set index in L. Copies the 384-byte set from the bundle
 ; (DAT piece-set region) to the asset area right after the startup block.
 _netchesszx_piece_set_load:
@@ -160,6 +154,7 @@ ovl_dat_read:
     pop de
     jp next_copy_bundle_ei
 
+SECTION next_boot
 _spectrum_assets_fatal:
     di
     ld a, 2
@@ -192,14 +187,13 @@ assets_fatal_attr:
 assets_fatal_halt:
     jr assets_fatal_halt
 
+SECTION code_user
 ; Show the About screen: full-screen Layer 2 image from expanded VRAM. The
 ; palette is staged in the permanent slot-1 page and written as 9-bit pairs; the
 ; pixels are displayed in place from the bundle banks (no copy).
 _spectrum_render_game_stats:
     ld hl, 12 + 256
-    push hl
-    call _spectrum_overlay_exec
-    ret
+    jp _spectrum_overlay_exec
 
 _spectrum_render_about:
     ld hl, next_ext_graphics_about
@@ -222,6 +216,7 @@ _spectrum_render_about_off:
     DEFB 0xed, 0x91, 0x6b, 0xe1
     ret
 
+SECTION next_boot
 assets_fatal_bitmap:
     DEFB 0xf8,0x38,0xfe,0x7c
     DEFB 0x84,0x44,0x10,0x82
@@ -232,6 +227,7 @@ assets_fatal_bitmap:
     DEFB 0xf8,0x82,0x10,0x10
     DEFB 0x00,0x00,0x00,0x00
 
+SECTION code_user
 ovl_ensure_loaded:
     ld a, (ovl_cache_ready)
     or a
@@ -507,8 +503,13 @@ next_copy_pump:
     pop bc
     ret
 
-next_map_slot1:
-    DEFB 0xed, 0x92, next_mmu_slot1
+; Z80N fixed-register writes preserve registers, flags and IFF.
+next_map_slot0:
+    DEFB 0xed, 0x92, next_mmu_slot0
+    ret
+
+next_map_slot3:
+    DEFB 0xed, 0x92, next_mmu_slot3
     ret
 
 nextreg_read:
@@ -518,20 +519,22 @@ nextreg_read:
     in a, (c)
     ret
 
+SECTION next_boot
 ; ---- Boot expansion of the compressed NEX bundle ----
 ; Directory in the first compressed bank:
-;   0..3 "NXZ0", 4 version=1, 5 page shift=13, 6 page count=38,
-;   7 raw 16K bank base=16, then 38 little-endian stream offsets.
+;   0..3 "NXZ0", 4 version=1, 5 page shift=13, 6 page count,
+;   7 raw 16K bank base=16, then one little-endian stream offset per page.
 ; Each classic ZX0 stream expands to exactly 8K and never crosses a compressed
 ; 16K bank. Source occupies MMU slots 0+1; destination uses slot 2. The
-; directory is staged in the lower half of the original slot-3 page. Its upper
-; half still contains the 0x7000..0x7fff resident mirror, so boot code remains
-; executable while that page is selected.
+; directory, boot code and mirror stay mapped in slot 3 throughout.
 ; This boot-only routine owns its DI/EI window.
+next_boot_mmu0: DEFS 1
+next_boot_mmu1: DEFS 1
+next_boot_mmu2: DEFS 1
 next_expand_bundle:
     di
 
-    ld hl, next_saved_mmu0
+    ld hl, next_boot_mmu0
     ld e, next_mmu_slot0
 next_expand_save_mmu:
     ld a, e
@@ -540,10 +543,8 @@ next_expand_save_mmu:
     inc hl
     inc e
     ld a, e
-    cp next_mmu_slot3 + 1
+    cp next_mmu_slot2 + 1
     jr nz, next_expand_save_mmu
-    ld a, next_boot_scratch_page
-    call next_map_slot3
 
     ld a, next_compressed_page_base
     call next_map_compressed_bank
@@ -610,7 +611,7 @@ next_expand_bad:
     ld a, 1
     ld (next_expand_left), a
 next_expand_restore:
-    ld a, (next_saved_mmu2)
+    ld a, (next_boot_mmu2)
     call next_map_slot2
     ld a, (next_expand_left)
     or a
@@ -618,12 +619,10 @@ next_expand_restore:
     ld a, next_extension_page
     jr next_expand_map_slot1
 next_expand_restore_slot1:
-    ld a, (next_saved_mmu1)
+    ld a, (next_boot_mmu1)
 next_expand_map_slot1:
     call next_map_slot1
-    ld a, (next_saved_mmu3)
-    call next_map_slot3
-    ld a, (next_saved_mmu0)
+    ld a, (next_boot_mmu0)
     call next_map_slot0
     ei
     ld a, (next_expand_left)
@@ -636,25 +635,16 @@ next_bundle_magic:
     DEFB 0x4e, 0x58, 0x5a, 0x30, 1, 13, next_bundle_page_count, next_bundle_raw_bank_base
 next_bundle_magic_end:
 
-; Reuse the first compressed page after expansion as a 4K staging page. The
-; source mirror remains mapped in slot 3 until every runtime overlay page has
-; received its copy. This runs once at boot under DI.
+; Map just the destination into slot 2 so slot 3 keeps executing this code.
 next_install_overlay_mirrors:
-    ld a, next_compressed_page_base
-    call next_map_slot2
-    ld hl, 0x7000
-    ld de, 0x4000
-    ld bc, 0x1000
-    ldir
-
     ld a, next_overlay_page_base
     ld b, next_overlay_page_count
 next_install_overlay_mirrors_loop:
     push bc
-    call next_map_slot3
+    call next_map_slot2
     inc a
-    ld hl, 0x4000
-    ld de, 0x7000
+    ld hl, 0x7000
+    ld de, 0x5000
     ld bc, 0x1000
     ldir
     pop bc
@@ -667,17 +657,12 @@ next_map_compressed_bank:
     inc a
     jp next_map_slot1
 
-; Z80N fixed-register writes preserve registers, flags and IFF.
-next_map_slot0:
-    DEFB 0xed, 0x92, next_mmu_slot0
+next_map_slot1:
+    DEFB 0xed, 0x92, next_mmu_slot1
     ret
 
 next_map_slot2:
     DEFB 0xed, 0x92, next_mmu_slot2
-    ret
-
-next_map_slot3:
-    DEFB 0xed, 0x92, next_mmu_slot3
     ret
 
 ; Classic ZX0 standard decoder by Einar Saukas (69 bytes). HL=source,

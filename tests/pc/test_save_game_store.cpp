@@ -1,3 +1,4 @@
+#include "check.h"
 #include "pc/client/game_review.h"
 #include "pc/client/save_game_store.h"
 
@@ -11,16 +12,6 @@ extern "C" {
 #include "common/savegame/journal.h"
 }
 #include "common/ui_messages.h"
-
-static int failures;
-
-static void check(bool ok, const char *label)
-{
-    if (!ok) {
-        std::printf("FAIL: %s\n", label);
-        ++failures;
-    }
-}
 
 static uint8_t crc8(const uint8_t *data, uint8_t length)
 {

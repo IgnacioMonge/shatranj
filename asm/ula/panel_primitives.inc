@@ -1,22 +1,3 @@
-draw_connection_indicator:
-    ld hl, ula_screen_status + 31
-    ld de, conn_pattern
-    ld b, 8
-dci_px:
-    ld a, (de)
-    ld (hl), a
-    inc de
-    inc h
-    djnz dci_px
-    ld hl, ula_attr_status + 31
-    ld a, (conn_attr)
-    or a
-    jr nz, dci_attr_ready
-    ld a, ATTR_CONN_OFF
-dci_attr_ready:
-    ld (hl), a
-    ret
-
 draw_right_hline:
     call compute_screen_base
     ld a, NETCHESSZX_INFO_PANEL_COL
@@ -60,19 +41,14 @@ clear_right_text_pixels:
     add a, a
     add a, a
     ld b, 8
-    jp clear_right_pixel_band_abs
-
+; A = first scanline, B = scanlines: never 0, which would clear 256.
 clear_right_pixel_band_abs:
     call compute_pixel_base
-    ld a, b
-    ld (piece_scan), a
     ld a, NETCHESSZX_INFO_PANEL_COL
     add a, l
     ld l, a
 crpba_loop:
-    ld a, (piece_scan)
-    or a
-    ret z
+    push bc
     push hl
     ld b, NETCHESSZX_INFO_PANEL_WIDTH_BYTES
     xor a
@@ -82,10 +58,9 @@ crpba_px_loop:
     djnz crpba_px_loop
     pop hl
     call pixel_down_hl
-    ld a, (piece_scan)
-    dec a
-    ld (piece_scan), a
-    jr crpba_loop
+    pop bc
+    djnz crpba_loop
+    ret
 
 pixel_down_hl:
     inc h
@@ -204,8 +179,6 @@ clear_row_pixels:
     ld d, h
     ld e, l
     ld c, 31
-    jp clear_pixels_8
-
 clear_pixels_8:
     ld b, 8
 cp8_loop:

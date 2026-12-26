@@ -254,32 +254,32 @@ chlog_title_line:
     ret
 
 chlog_title:
-    DEFM "What's new in 1.5", 0
+    DEFM "What's new in 1.6", 0
 
 ; row, attribute, text; a zero row ends the list.
 chlog_lines:
     DEFB 7, chlog_attr_accent
-    DEFM "Move by Move", 0
+    DEFM "Thinking Ahead", 0
     DEFB 8, chlog_attr_text
-    DEFM ". REVIEW: open saved games and PGN files", 0
+    DEFM ". Classic: circling pawns while loading", 0
     DEFB 9, chlog_attr_text
-    DEFM ". Step, jump or PLAY through any game", 0
+    DEFM ". GAME -> CPU: CX1.0 (CX+1.0 on Next)", 0
     DEFB 10, chlog_attr_text
-    DEFM ". Move list beside the board", 0
+    DEFM ". LEVEL 0-9, 5-9 opening book & BREAK", 0
     DEFB 11, chlog_attr_text
-    DEFM ". Promotion: pick Q/R/B/N on the square", 0
+    DEFM ". THINK prepares replies on your turn", 0
     DEFB 12, chlog_attr_text
-    DEFM ". Arrows choose, ENTER sends", 0
+    DEFM ". CPU FILE saves/loads 10 games + NOTE", 0
     DEFB 13, chlog_attr_text
-    DEFM ". MATCH: private games with a CODE", 0
+    DEFM ". ANALYSIS panel & auto draw offers", 0
     DEFB 14, chlog_attr_text
-    DEFM ". 128K: overlays and pieces stay in RAM", 0
+    DEFM ". 2M Next: 512K TT, KPK & NNUE v2", 0
     DEFB 15, chlog_attr_text
-    DEFM ". DIRECT over ESP handles text bursts", 0
+    DEFM ". No-network startup opens Setup; HELP", 0
     DEFB 16, chlog_attr_text
-    DEFM ". FILE shows each game's date and time", 0
+    DEFM ". CLASSIC & SCULPT 3D pieces redrawn", 0
     DEFB 17, chlog_attr_text
-    DEFM ". Spectranext: saves survive power off", 0
+    DEFM ". GPLv3 license; ESP & Spectranext fixes", 0
     DEFB 18, chlog_attr_accent
     DEFM "Settings and saved games carry over", 0
     DEFB 0
