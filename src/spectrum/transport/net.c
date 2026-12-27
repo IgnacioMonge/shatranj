@@ -958,6 +958,8 @@ mqtt_take_scan:
     jr z,mqtt_take_scanned
     cp 0x90
     jr z,mqtt_take_scanned
+    cp 0xb0
+    jr z,mqtt_take_scanned
     cp 0xd0
     jr z,mqtt_take_scanned
     and 0xf0
@@ -1052,7 +1054,7 @@ static int16_t mqtt_take_stream_packet(void)
     while (discard + 1u < mqtt_stream_len) {
         b = MQTT_STREAM[discard];
         if ((b & 0xf0u) == 0x30u || b == 0x20u || b == 0x40u ||
-            b == 0x90u || b == 0xd0u) {
+            b == 0x90u || b == 0xb0u || b == 0xd0u) {
             break;
         }
         ++discard;

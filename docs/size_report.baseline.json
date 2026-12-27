@@ -1,9 +1,9 @@
 {
   "artifacts": {
-    "code_bin": 30100,
+    "code_bin": 30105,
     "dat": 33382,
-    "ovl": 45696,
-    "tap": 25034
+    "ovl": 45724,
+    "tap": 25044
   },
   "classic_cache": {
     "atlas_count": 27,
@@ -15,34 +15,34 @@
   },
   "code": {
     "bss_trim_saved_bytes": 214,
-    "full_bytes": 30100,
-    "resident_bytes": 29886,
-    "trimmed_bytes": 29886
+    "full_bytes": 30105,
+    "resident_bytes": 29891,
+    "trimmed_bytes": 29891
   },
   "markers": {
     "TAR__register_sp": "0xFF58",
-    "__BSS_END_tail": "0xE594",
-    "__BSS_head": "0xE4BE",
+    "__BSS_END_tail": "0xE599",
+    "__BSS_head": "0xE4C3",
     "__CODE_head": "0x7000",
     "__CODE_tail": "0x7003",
-    "__DATA_END_tail": "0xE4BE",
-    "__DATA_head": "0xE487",
-    "__bss_compiler_tail": "0xE554",
-    "__bss_user_head": "0xE554",
-    "__bss_user_tail": "0xE594",
-    "__data_compiler_tail": "0xE4B4",
+    "__DATA_END_tail": "0xE4C3",
+    "__DATA_head": "0xE48C",
+    "__bss_compiler_tail": "0xE559",
+    "__bss_user_head": "0xE559",
+    "__bss_user_tail": "0xE599",
+    "__data_compiler_tail": "0xE4B9",
     "__register_sp": "0xFDFC",
     "_overlay_code_slot": "0x6800"
   },
   "memory": {
     "bss_bytes": 702,
     "bss_end": "0xFFE5",
-    "bss_head": "0xE4BE",
+    "bss_head": "0xE4C3",
     "bss_regions": [
       {
         "bytes": 214,
-        "head": "0xE4BE",
-        "tail": "0xE594"
+        "head": "0xE4C3",
+        "tail": "0xE599"
       },
       {
         "bytes": 488,
@@ -52,22 +52,22 @@
     ],
     "ram_end": "0xFFE5",
     "register_sp": "0xFDFC",
-    "register_sp_gap_bytes": 6248,
+    "register_sp_gap_bytes": 6243,
     "stack_guard": "0xFE00",
-    "stack_guard_gap_bytes": 6252
+    "stack_guard_gap_bytes": 6247
   },
   "origin": 28672,
   "overlays": {
     "ABOUT": 1601,
     "BOARD": 1653,
     "CONFIG": 1499,
-    "CONTROL": 1484,
+    "CONTROL": 1501,
     "DIRECT": 1853,
     "FILEUI": 1910,
     "GUI_LOG": 1903,
     "HINTS": 0,
     "INPUT_EDIT": 1581,
-    "JOURNAL": 1884,
+    "JOURNAL": 1895,
     "MENU_CONFIG": 1943,
     "MENU_LOGIC": 1854,
     "MQTT_CONNECT": 2003,
@@ -87,7 +87,7 @@
     "STATUS": 0,
     "STUDY": 1508,
     "TIME_CONFIG": 1699,
-    "total": 45696
+    "total": 45724
   },
   "version": 1
 }

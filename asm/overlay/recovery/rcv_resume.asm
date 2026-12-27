@@ -18,6 +18,7 @@ SECTION code_user
 PUBLIC _recovery_resume_ovl
 
 INCLUDE "asm/overlay/recovery/rcv_layout.inc"
+INCLUDE "asm/app/turn_stats_layout.inc"
 
 IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_fopen_update
@@ -38,6 +39,7 @@ EXTERN _esx_result
 EXTERN _netchesszx_local_color
 EXTERN _spectrum_journal_fd
 EXTERN _spectrum_journal_pend
+EXTERN _spectrum_game_stats
 EXTERN _spectrum_net_background_drain
 EXTERN rcv_scan_both
 EXTERN rcv_crc
@@ -95,7 +97,19 @@ IFNDEF NETCHESSZX_SPECTRANEXT
     call rs_close_live          ; XFS journal keeps no live handle
 ENDIF
     call rs_stage_body
-    ld (_spectrum_journal_pend), a
+    ld c, a
+    ld hl, _spectrum_journal_pend
+    ld a, (hl)
+    ld (hl), c
+    cp 0x80
+    jr nz, rs_ok
+    ld hl, _spectrum_game_stats
+    ld b, TURN_STATS_SIZE + GAME_STATS_SLOT_SIZE
+    xor a
+rs_zero_stats:
+    ld (hl), a
+    inc hl
+    djnz rs_zero_stats
 rs_ok:
     xor a
     ld (RECOVERY_CTX_RESULT), a

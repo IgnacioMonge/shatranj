@@ -4039,7 +4039,8 @@ def run_journal_vectors() -> None:
         assert s["TMP"] == journal_body(loaded + ["b2b3"]), s["TMP"].hex()
         assert s["handles"] == 1 and not s["fd"] & 0x40, s
 
-        # LOAD refused right after GAME START: the new game still truncates.
+        # LOAD refused right after GAME START: the new game still truncates,
+        # and consumed START clears previous game's accumulated statistics.
         s = run_journal_scenario(
             tmp,
             "refused_after_start",
@@ -4056,6 +4057,51 @@ def run_journal_vectors() -> None:
         assert s["TMP"] == journal_body(["d2d4"]), s["TMP"].hex()
         assert s["handles"] == 1, s
         check_journal_stj(s["STJ"], ["d2d4"], True, "refused_after_start")
+
+        for target_label, is_next in (("classic", False), ("next", True)):
+            s = run_journal_scenario(
+                tmp,
+                f"stats_after_refused_load_{target_label}",
+                [
+                    ("poke16", "_netchesszx_session_state", 1),
+                    ("poke", "test_stats_time+9", 8),
+                    ("poke", "test_stats_time+10", 20),
+                    ("move", "e2e4"),
+                    ("poke", "_spectrum_journal_pend", 0x80),
+                    ("load", "saved"),
+                    ("poke16", "_netchesszx_session_state", 1),
+                    ("poke", "test_stats_time+9", 0),
+                    ("poke", "test_stats_time+10", 5),
+                    ("move", "d2d4"),
+                ],
+                files={"LOAD": loaded_stj},
+                pend=0x80,
+                next_target=is_next,
+            )
+            assert s["stats_steps"][5] == bytes(33), (target_label, s["stats_steps"][5])
+            st = s["stats_steps"][9]
+            assert int.from_bytes(st[0:2], "little") == 5, (target_label, st.hex())
+            assert int.from_bytes(st[16:18], "little") == 0, (target_label, st.hex())
+            assert (st[18] & 1) == 0, (target_label, st.hex())
+
+            bad_load = journal_stj(JOURNAL_LOADED, journal_body(loaded), body_crc=0x1234)
+            s = run_journal_scenario(
+                tmp,
+                f"stats_kept_on_rejected_load_{target_label}",
+                [
+                    ("poke16", "_netchesszx_session_state", 1),
+                    ("poke", "test_stats_time+9", 8),
+                    ("poke", "test_stats_time+10", 20),
+                    ("move", "e2e4"),
+                    ("load", "saved"),
+                ],
+                files={"LOAD": bad_load},
+                pend=0x80,
+                next_target=is_next,
+            )
+            assert s["steps"][4][:2] == (0, 4), (target_label, s["steps"][4])
+            st = s["stats_steps"][4]
+            assert int.from_bytes(st[0:2], "little") == 500, (target_label, st.hex())
 
         # A second, refused LOAD first adopts the applied body's history.
         s = run_journal_scenario(
@@ -4946,7 +4992,7 @@ def run_spectranext_stj_save_vector() -> None:
 SECTION code_user
 EXTERN _stj_save_ovl, _stj_stage_ovl
 PUBLIC _stj_spxn_adopt_new, _spectrum_journal_fd, _spectrum_journal_pend
-PUBLIC _spectrum_stj_info, _spectrum_stj_info_load
+PUBLIC _spectrum_stj_info, _spectrum_stj_info_load, _spectrum_game_stats
 PUBLIC _spectrum_net_background_drain
 {XFS_PUBLIC}
 test_start:
@@ -4987,6 +5033,7 @@ _spectrum_journal_fd: DEFB 0
 _spectrum_journal_pend: DEFB 0
 _spectrum_stj_info: DEFB {info}
 _spectrum_stj_info_load: DEFS 33
+_spectrum_game_stats: DEFS 33
 save_name:
     DEFM "{'01' if stage else 'SAVE01'}"
     DEFB 0
@@ -5082,6 +5129,28 @@ save_snapshot:
             assert s["files"]["save"] == old and s["results"][0][0] == 0, (label, s)
         s = save_run(tmp, "overwrite_stamp_only", {"slot0": old}, stage=True)
         assert s["files"]["slot0"] == old and s["files"]["save"] is None, s
+
+        body4 = journal_body(["e2e4", "e7e5", "g1f3", "b8c6"])
+        s = save_run(tmp, "disabled_fd_preserves_tmp", {"tmp": (body4, True)}, fd=0x7F)
+        assert s["results"] == [(1, 0)] and s["files"]["save"] == (
+            journal_stj(JOURNAL_SNAPSHOT, body4, False, info=JOURNAL_INFO), True
+        ), s
+        s = save_run(tmp, "disabled_fd_missing_tmp", {}, fd=0x7F)
+        assert s["results"] == [(1, 0)] and s["files"]["save"] == (
+            journal_stj(JOURNAL_SNAPSHOT, b"", False, info=JOURNAL_INFO), True
+        ), s
+        s = save_run(
+            tmp, "disabled_fd_unopenable_tmp", {"tmp": (body4, True)},
+            fd=0x7F, fail_open_call=3,
+        )
+        assert s["results"] == [(1, 0)] and s["files"]["save"] == (
+            journal_stj(JOURNAL_SNAPSHOT, b"", False, info=JOURNAL_INFO), True
+        ), s
+        s = save_run(
+            tmp, "live_fd_read_fail_at_zero", {"tmp": (body4, True)},
+            fd=0x01, fail_read_call=1,
+        )
+        assert s["results"] == [(0, 3)] and s["files"]["save"] is None, s
     print("SpectraNext STJ2 SAVE committed-temp vector passed")
 
 
@@ -5112,14 +5181,16 @@ def run_spectranext_stj2_notes_vector() -> None:
         pend: int = 0,
         info: bytes = JOURNAL_INFO_EMPTY,
         info_load: bytes = bytes(33),
+        stats: bytes = bytes(33),
         **failures: int,
     ) -> dict:
-        assert len(info) == 32 and len(info_load) == 33
+        assert len(info) == 32 and len(info_load) == 33 and len(stats) == 33
         init, xfs_data = xfs_init(files)
         body: list[str] = []
         data: list[str] = [
             f"_spectrum_stj_info: {journal_asm_bytes(info).lstrip()}",
             f"_spectrum_stj_info_load: {journal_asm_bytes(info_load).lstrip()}",
+            f"_spectrum_game_stats: {journal_asm_bytes(stats).lstrip()}",
             f"save_snapshot: {journal_asm_bytes(JOURNAL_SNAPSHOT).lstrip()}",
             "load_snapshot: DEFS 60",
             "test_result: DEFB 255",
@@ -5224,6 +5295,7 @@ def run_spectranext_stj2_notes_vector() -> None:
             "PUBLIC _setup_restart_requested\n"
             "PUBLIC _spectrum_journal_count, _spectrum_journal_crc\n"
             "PUBLIC _spectrum_stj_info, _spectrum_stj_info_load\n"
+            "PUBLIC _spectrum_game_stats\n"
             f"{XFS_PUBLIC}\n"
             "test_start:\n"
             "    ld sp, 0xff00\n"
@@ -5304,6 +5376,7 @@ def run_spectranext_stj2_notes_vector() -> None:
         info_addr = symbol_address(symbols, "_spectrum_stj_info")
         info_load_addr = symbol_address(symbols, "_spectrum_stj_info_load")
         snap_addr = symbol_address(symbols, "load_snapshot")
+        stats_addr = symbol_address(symbols, "_spectrum_game_stats")
         return {
             "steps": {
                 i: (
@@ -5327,6 +5400,7 @@ def run_spectranext_stj2_notes_vector() -> None:
             "info": ram[info_addr : info_addr + 32],
             "info_load": ram[info_load_addr : info_load_addr + 33],
             "load_snapshot": ram[snap_addr : snap_addr + 60],
+            "game_stats": ram[stats_addr : stats_addr + 33],
         }
 
     with tempfile.TemporaryDirectory() as directory:
@@ -5428,6 +5502,24 @@ def run_spectranext_stj2_notes_vector() -> None:
             assert (sr["count"], sr["crc"], sr["warning"]) == (3, journal_crc16(r2_after), 0), (label, sr)
             new_stj = sr["files"]["save"][0]
             assert len(new_stj) == 114 and new_stj[5] == 1 and new_stj[108:] == r2_after, (label, len(new_stj))
+
+        seed_stats = bytes([0x5A]) * 33
+        sr = notes_run(
+            tmp, "load_80_clears_stats", [("load", "SAVE01")],
+            {"save": (r2_stj2, True)}, pend=0x80, stats=seed_stats,
+        )
+        assert sr["steps"][0][:2] == (1, 0) and sr["game_stats"] == bytes(33), sr
+        c0_stats = bytes(18) + bytes([0x41]) + bytes(14)
+        sr = notes_run(
+            tmp, "load_c0_preserves_partial_stats", [("load", "SAVE01")],
+            {"save": (r2_stj2, True)}, pend=0xC0, stats=c0_stats,
+        )
+        assert sr["steps"][0][:2] == (1, 0) and sr["game_stats"] == c0_stats, sr
+        sr = notes_run(
+            tmp, "load_00_preserves_stats", [("load", "SAVE01")],
+            {"save": (r2_stj2, True)}, pend=0x00, stats=seed_stats,
+        )
+        assert sr["steps"][0][:2] == (1, 0) and sr["game_stats"] == seed_stats, sr
 
     print("SpectraNext STJ2 notes, RECOVERY link and adopt vector passed")
 

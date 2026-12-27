@@ -275,7 +275,45 @@ def main():
             assert meta[5:10] == bytes([0x52, 0x73, 0x94, 0xfe, 4]), (count, flag, ready, meta)
             assert meta[12:] == bytes.fromhex("57133A5C01000000"), (count, flag, ready, meta)
             assert int.from_bytes(meta[10:12], "little") > 0
-    print(f"[OK] Classic piece cache: {len(cases)} banked vectors, all sets/invalid indices, flags 0/1/2, IM2, IX/IY/SP, SD fallback")
+
+        # Direct ovl_bank_copy under DI on 128K/+2 (flag=2) must re-enable
+        # interrupts before HALT (recovering from a prior divMMC NMI RET) and
+        # return with I=0xFE and IFF1=1.
+        di_calls = (
+            "    di\n"
+            "    ld a, 0x14\n"
+            "    ld hl, 0xf800\n"
+            "    ld de, asset_load_addr + asset_piece_offset\n"
+            "    ld bc, 384\n"
+            "    call ovl_bank_copy\n"
+            "    call capture"
+        )
+        path = work / "vector_di.asm"
+        path.write_text(HARNESS.format(count=27, flag=2, ready=1, calls=di_calls)
+                        + "\nassets_success:" + results
+                        + "\nassets_fail:" + failure
+                        + "\n_netchesszx_piece_set_load:" + piece
+                        + "\novl_bank_copy:" + copy
+                        + '\npiece_data: BINARY "pieces.dat"\nASSERT $ < 0xc000\n')
+        binary = work / "vector_di.bin"
+        symbols = assemble(path, binary, work)
+        result = subprocess.run(
+            [required_tool("z88dk-ticks"), "-mz80", "-b", "zx128", "-int",
+             "70908", "-l", "0x8000", "-pc", "8000", "-end",
+             f"{symbol_address(symbols, 'test_done'):x}", "-counter", "6000000",
+             "-iochar", "255", "vector_di.bin"],
+            cwd=work, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        match = re.search(r"^([0-9A-F]+)$", result.stdout, re.M)
+        assert match, result.stdout + result.stderr
+        snapshot = bytes.fromhex(match[1])
+        assert snapshot[:384] == data[384:768], "direct DI ovl_bank_copy data mismatch"
+        assert snapshot[384:1536] == data and snapshot[1536] == 0xa5
+        meta = snapshot[1537:]
+        assert meta[8:10] == bytes([0xfe, 4]), ("I/IFF1 not restored", meta)
+        assert meta[12:16] == bytes.fromhex("57133A5C"), meta
+        assert int.from_bytes(meta[10:12], "little") > 0
+    print(f"[OK] Classic piece cache: {len(cases)} banked vectors + DI ovl_bank_copy NMI-recovery check")
 
 
 if __name__ == "__main__":

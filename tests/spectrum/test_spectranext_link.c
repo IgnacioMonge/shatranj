@@ -1346,6 +1346,16 @@ static void test_mqtt_oversized_discard_above_buffer_capacity(void)
         check(mqtt_take_stream_packet() == 2 && MQTT_STREAM[0u] == 0xd0u &&
                   MQTT_STREAM[1u] == 0u, "MQTT oversized discard resumes at PINGRESP");
     }
+    {
+        static const uint8_t unsuback[] = { 0x01u, 0xffu, 0xb0u, 0x02u, 0x00u, 0x07u };
+
+        mqtt_reset_session_state();
+        memcpy(MQTT_STREAM, unsuback, sizeof(unsuback));
+        mqtt_stream_len = sizeof(unsuback);
+        check(mqtt_take_stream_packet() == 4 && mqtt_stream_len == 4u &&
+                  MQTT_STREAM[0u] == 0xb0u && MQTT_STREAM[3u] == 0x07u,
+              "MQTT stream accepts UNSUBACK (0xB0) after garbage");
+    }
 }
 
 static void test_direct_nul_and_send(void)

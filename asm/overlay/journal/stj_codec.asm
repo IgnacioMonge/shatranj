@@ -17,6 +17,7 @@ PUBLIC stj_xfs_stage_path
 ENDIF
 
 INCLUDE "asm/app/overlay_layout.inc"
+INCLUDE "asm/app/turn_stats_layout.inc"
 stj_ctx EQU OVL_CONTEXT
 IFDEF NETCHESSZX_NEXT_BANKING
 ; esxDOS runs RST 8 with MMU1 = ROM and DivMMC over 0x0000..0x3FFF, so file
@@ -87,6 +88,7 @@ EXTERN _spxn_rom_error
 ENDIF
 EXTERN _spectrum_journal_fd
 EXTERN _spectrum_journal_pend
+EXTERN _spectrum_game_stats
 EXTERN _spectrum_stj_info
 EXTERN _spectrum_stj_info_load
 EXTERN _spectrum_net_background_drain
@@ -187,6 +189,13 @@ stj_load_snap:
     call stj_close_live
     pop af
     ld (_spectrum_journal_fd), a
+    jr nz, stj_snap_stage
+    ld hl, _spectrum_game_stats
+    ld b, TURN_STATS_SIZE + GAME_STATS_SLOT_SIZE
+stj_zero_stats:
+    ld (hl), a
+    inc hl
+    djnz stj_zero_stats
 stj_snap_stage:
     pop bc
     ld a, c
@@ -631,7 +640,17 @@ stj_xfs_settle_pending:
     and 0x40
     ld (_spectrum_journal_fd), a
     bit 0, c
-    ret z
+    jr nz, stj_xfs_settle_adopt
+    or a
+    ret nz
+    ld hl, _spectrum_game_stats
+    ld b, TURN_STATS_SIZE + GAME_STATS_SLOT_SIZE
+stj_xfs_zero_stats:
+    ld (hl), a
+    inc hl
+    djnz stj_xfs_zero_stats
+    ret
+stj_xfs_settle_adopt:
     call _stj_spxn_adopt_new
     ret z
     ld a, 0x40
@@ -669,12 +688,6 @@ stj_xfs_save_fd:
     ld a, c
     and 0x3f
     jr z, stj_xfs_save_target
-    cp 0x3f
-    jr nz, stj_xfs_save_fd_tmp
-    ld a, 0x40
-    ld (stj_flags), a
-    jr stj_xfs_save_target
-stj_xfs_save_fd_tmp:
     ld hl, stj_tmp
     ld a, (stj_path + stj_dir_len)
     cp 'C'
@@ -749,16 +762,10 @@ stj_xfs_save_loop:
     ld (stj_take), a
     call stj_xfs_read_chunk
     jr z, stj_xfs_save_got
+    jp nc, stj_xfs_save_fail
     ld hl, (stj_pos)
     ld a, h
     or l
-    jp nz, stj_xfs_save_fail
-    ld a, (_esx_handle)
-    or a
-    jp nz, stj_xfs_save_fail
-    call _spxn_rom_error
-    ld a, l
-    cp STJ_XFS_ENOENT
     jp nz, stj_xfs_save_fail
     ld hl, stj_flags
     set 6, (hl)
@@ -992,8 +999,11 @@ stj_xfs_advance:
 
 stj_xfs_io_bad_close:
     call _esx_fclose
+    or 1
+    ret
 stj_xfs_io_bad:
     or 1
+    scf
     ret
 stj_xfs_close:
     call _esx_fclose

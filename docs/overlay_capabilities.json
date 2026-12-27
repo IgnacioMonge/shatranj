@@ -81,7 +81,8 @@
         "netchess_proto_takeback_ply",
         "spectrum_journal_fd",
         "spectrum_journal_pend",
-        "spectrum_net_background_drain"
+        "spectrum_net_background_drain",
+        "spectrum_game_stats"
       ]
     },
     "direct": {
@@ -433,6 +434,7 @@
         "spxn_xfs_fseek",
         "spectrum_journal_fd",
         "spectrum_journal_pend",
+        "spectrum_game_stats",
         "spectrum_stj_info",
         "spectrum_stj_info_load"
       ]
@@ -450,6 +452,7 @@
         "spectrum_time_snapshot",
         "spectrum_journal_fd",
         "spectrum_journal_pend",
+        "spectrum_game_stats",
         "spectrum_journal_count",
         "spectrum_journal_crc",
         "spectrum_stj_info",

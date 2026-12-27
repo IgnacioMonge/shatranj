@@ -395,9 +395,11 @@ def check_bank_load(work, source, flag):
     loader = "\n".join(line for line in source.splitlines()
                        if not line.startswith("EXTERN"))
     if flag == 2:
-        safe_halt = "caller's DI.\n    halt\n"
+        safe_halt = "re-enable interrupts before HALT.\n    ei\n    halt\n"
         assert loader.count(safe_halt) == 1
-        loader = loader.replace(safe_halt, "caller's DI.\n    nop\n")
+        loader = loader.replace(
+            safe_halt, "re-enable interrupts before HALT.\n    ei\n    nop\n"
+        )
     offsets = [0]
     for size in BANK_SIZES:
         offsets.append(offsets[-1] + size)

@@ -1,49 +1,49 @@
 {
   "artifacts": {
-    "code_bin": 27071,
+    "code_bin": 27075,
     "dat": 5113,
     "nex": 360960,
     "next_extension": 4343,
     "ovl": 212992,
-    "tap": 27151
+    "tap": 27155
   },
   "code": {
     "bss_trim_saved_bytes": 631,
-    "full_bytes": 27071,
-    "resident_bytes": 26440,
-    "trimmed_bytes": 26440
+    "full_bytes": 27075,
+    "resident_bytes": 26444,
+    "trimmed_bytes": 26444
   },
   "markers": {
     "TAR__register_sp": "0xFF58",
-    "__BSS_END_tail": "0xD9BF",
-    "__BSS_head": "0xD748",
+    "__BSS_END_tail": "0xD9C3",
+    "__BSS_head": "0xD74C",
     "__CODE_head": "0x7000",
     "__CODE_tail": "0x7003",
-    "__DATA_END_tail": "0xD748",
-    "__DATA_head": "0xD703",
-    "__bss_compiler_tail": "0xD908",
-    "__bss_user_head": "0xD908",
-    "__bss_user_tail": "0xD9BF",
-    "__data_compiler_tail": "0xD72E",
+    "__DATA_END_tail": "0xD74C",
+    "__DATA_head": "0xD707",
+    "__bss_compiler_tail": "0xD90C",
+    "__bss_user_head": "0xD90C",
+    "__bss_user_tail": "0xD9C3",
+    "__data_compiler_tail": "0xD732",
     "__register_sp": "0xFF58",
     "_overlay_code_slot": "0x6000"
   },
   "memory": {
     "bss_bytes": 631,
-    "bss_end": "0xD9BF",
-    "bss_head": "0xD748",
+    "bss_end": "0xD9C3",
+    "bss_head": "0xD74C",
     "bss_regions": [
       {
         "bytes": 631,
-        "head": "0xD748",
-        "tail": "0xD9BF"
+        "head": "0xD74C",
+        "tail": "0xD9C3"
       }
     ],
-    "ram_end": "0xD9BF",
+    "ram_end": "0xD9C3",
     "register_sp": "0xFF58",
-    "register_sp_gap_bytes": 9625,
+    "register_sp_gap_bytes": 9621,
     "stack_guard": "0xFE00",
-    "stack_guard_gap_bytes": 9281
+    "stack_guard_gap_bytes": 9277
   },
   "next_pages": {
     "extra_bytes": 65536,
@@ -63,7 +63,7 @@
     "ABOUT": 1206,
     "BOARD": 1701,
     "CONFIG": 1539,
-    "CONTROL": 1684,
+    "CONTROL": 1701,
     "DIRECT": 2141,
     "FILEUI": 1845,
     "GUI_LOG": 1784,
@@ -83,7 +83,7 @@
     "REVIEW_IO": 1364,
     "REVIEW_PGN": 1287,
     "RULES": 1912,
-    "SAVELOAD": 3830,
+    "SAVELOAD": 3841,
     "SETUP": 1623,
     "STATUS": 0,
     "STUDY": 2001,

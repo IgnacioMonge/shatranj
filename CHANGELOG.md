@@ -7,6 +7,43 @@ are documented here.
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-27 - Thinking Ahead
+
+### Fixed
+
+- Accept MQTT `UNSUBACK` (`0xB0`) headers in both the Z80 and C implementations
+  of `mqtt_take_stream_packet` (`src/spectrum/transport/net.c`), stopping the
+  20–120 s guest freeze when a host reopens a room and the guest switches
+  sessions on Classic, Next, and SpectraNext.
+- Remove the stale `0x3f` journal-error skip in `stj_xfs_save_fd` and distinguish
+  open-time `SHATJRNL.TMP` failures from post-open seek/read/close errors via
+  `CF` (`asm/overlay/journal/stj_codec.asm`), so SpectraNext `SAVE` recovers
+  move history instead of silently writing a 0-ply save while still failing
+  closed on post-open I/O errors.
+- Clear the 33-byte `_spectrum_game_stats` block whenever `LOAD`
+  (`stj_load_snap` on Classic/Next, `stj_xfs_settle_pending` on SpectraNext) or
+  staged `Resume` (`asm/overlay/recovery/rcv_resume.asm`) consumes a clean
+  `START` marker (`pend == 0x80`), preventing a rejected or cancelled restore
+  right after `START` from leaking the previous game's clocks and stats into
+  the new game.
+- Re-enable interrupts (`ei`) before `halt` in Classic `ovl_bank_copy`
+  (`asm/esxdos/overlay_loader.asm`) so pressing the divMMC NMI button during
+  bank copies (for example when leaving `GAME → CPU` or redrawing the 3D
+  board) does not pause execution on 128K and +2 machines until a second NMI.
+
+### Tests & Baselines
+
+- Add regression coverage for `0xB0` `UNSUBACK` framing and `mqtt_take_res`
+  C-vs-ASM parity, SpectraNext `SAVE` missing-TMP / post-open I/O failure paths,
+  Classic/Next/SpectraNext `LOAD` and `Resume` clean-`START` stats erasure, and
+  Classic 128K/+2 `ovl_bank_copy` NMI safety; authorize `_spectrum_game_stats`
+  imports across `control`, `journal`, and `recovery` in
+  `docs/overlay_capabilities.json`.
+- Update Classic, Next, and SpectraNext size baselines at `VERSION=1.6.1`. All
+  fixes are verified across host tests, Z80 simulation/vectors, and CI; physical
+  hardware validation of the `1.6.1` builds is pending (base `1.6` passed on
+  physical Classic 48K/128K divMMC, 2 MB Next KS3, and SpectraNext).
+
 ## [1.6] - 2026-12-26 - Thinking Ahead
 
 ### Added

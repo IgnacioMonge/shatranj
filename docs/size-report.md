@@ -152,6 +152,25 @@ reviewed and re-baselined explicitly.
 
 ## Measurements by revision
 
+**1.6.1 (`main`, `VERSION=1.6.1`, MQTT `0xB0` `UNSUBACK`, SpectraNext `SAVE` empty-history fix, clean-`START` `LOAD`/`Resume` stats clear, Classic 128K/+2 `ovl_bank_copy` `ei` — 2026-12-27).**
+Measured on Classic, Next, and SpectraNext (pinned driver `b3acb5ae`) at
+`MAX_ALLOCS_PER_NODE=50000`: accepting `0xB0` in ASM/C `mqtt_take_stream_packet`
+(`+4 B` resident on Next/SpectraNext; `+4 B` plus `+1 B` `ei` before `halt` in
+`ovl_bank_copy` = `+5 B` resident on Classic), clearing 33 B
+`_spectrum_game_stats` on `pend == 0x80` (`CONTROL` `+17 B` across all three
+targets via `rcv_resume.asm`, `JOURNAL` `+11 B` on Classic and `SAVELOAD` `+11 B`
+on Next via `stj_load_snap`), removing the stale `0x3f` journal-error skip and
+splitting `stj_xfs_io_bad` (`CF=1`) vs `stj_xfs_io_bad_close` (`CF=0`) in
+SpectraNext `stj_xfs_save_fd` (`SAVELOAD` `-7 B` on SpectraNext), and bumping
+`VERSION` to `1.6.1`. All three tracked `docs/size_report*.baseline.json` files
+are refreshed to these measurements; ABI manifests match `1.6` with zero diffs.
+
+| Target | Resident | BSS | SP gap | Overlays / image | Notes |
+|---|---:|---:|---:|---|---|
+| Classic | 29,891 B | 702 B | 6,243 B | OVL 45,724 B, TAP 25,044 B, DAT 33,382 B | `RAM_END` `0xFFE5`; stack guard `6,247 B`; `_session_begin_event` `0x8FD3` (45 B below `0x9000`); `_netchess_proto_takeback_ply` `0xB6C3` (195 B above `0xB600`); `CONTROL` 1,501 B (3 B under 48K 1,504 B cache cap), `JOURNAL` 1,895 B (153 B free), `MQTT_CONNECT` 2,003 B (45 B free), `SAVELOAD` 1,883 B (165 B free), `RECOVERY` 1,774 B (274 B free) |
+| Next | 26,444 B | 631 B | 9,621 B | NEX 360,960 B, ext 4,343 B (1,033 B free) | `RAM_END` `0xD9C3`; stack guard `9,277 B`; 22 banks, 2 MB RAM required; `CONTROL` 1,701 B, `MQTT_CONNECT` 2,966 B, `RECOVERY` 1,982 B, `SAVELOAD` 3,841 B (255 B free) |
+| SpectraNext | 28,730 B | 194 B | 8,130 B | OVL 43,981 B, TAP 36,633 B, DAT 52,736 B | `RAM_END` `0xE03E`; stack guard `7,618 B`; 17/18 pages; `__spxn_boot_tail` `0x6DFC` (4 B below `0x6E00`); `_session_begin_event` `0x8F69` (151 B below `0x9000`); `_spxn_private_rom_close` `0xB0B8` (184 B above `0xB000`); `CONTROL` 1,774 B, `GUI_LOG` 2,105 B, `MQTT_CONNECT` 2,683 B, `RECOVERY` 3,677 B (419 B free), `SAVELOAD` 3,872 B (224 B free), `LINK` 3,930 B (166 B free); `SHATRANJ.PKG` `88,939 B` (22/23 SRAM pages) |
+
 **1.6 (`main`, second & third pre-release audit fixes `F1`–`F5`, `G1`–`G2`, `T1`, `R1`–`R7`, Classic THINK NMI `trace_nmi`, `"Illegal move"`, Classic `ovl_close` `IX` preservation — 2026-12-26).**
 Measured on Classic, Next, and SpectraNext (pinned driver `b3acb5ae`) at
 `MAX_ALLOCS_PER_NODE=50000` after closing `F1`–`F5`, `G1`–`G2`, `T1`, and

@@ -111,8 +111,15 @@ def step_code(index: int, step: tuple, snapshots: dict[bytes, str]) -> str:
 def run(tmp: Path, name: str, steps: list[tuple], *,
         files: dict[str, tuple[bytes, bool]] | None = None,
         pend: int = 0, fd: int = 0, local_black: int = 0, role: int = 0,
+        seed_stats: int | None = None,
         **failures: int) -> dict[str, object]:
     snapshots: dict[bytes, str] = {}
+    stats_init = (
+        f"    ld hl, 0x65f5\n    ld de, 0x65f6\n    ld bc, 32\n"
+        f"    ld (hl), {seed_stats}\n    ldir\n"
+        if seed_stats is not None
+        else ""
+    )
     body = "\n".join(step_code(i, step, snapshots) for i, step in enumerate(steps))
     init, data = xfs_init(files or {})
     snapshot_data = "\n".join(
@@ -151,7 +158,7 @@ test_start:
     ld (_netchesszx_local_color), a
     ld a, {role}
     ld (_netchesszx_session_role), a
-    ld iy, 0x5c3a
+{stats_init}    ld iy, 0x5c3a
 {body}
     ld (test_iy), iy
     xor a
@@ -254,6 +261,7 @@ config_bytes:
         "count": sym("_spectrum_journal_count", 2),
         "crc": sym("_spectrum_journal_crc", 2),
         "load": bytes(ram[load : load + 60]),
+        "game_stats": bytes(ram[0x65F5 : 0x65F5 + 33]),
         "commits": sym("xm_commits"),
         "replaces": sym("xm_replace_calls"),
         "files": xfs_files(ram),
@@ -382,6 +390,15 @@ def check_resume_rules(tmp: Path) -> None:
     assert s["steps"][0] == (0, 1), s
     s = run(tmp, "probe_io", [("probe",)], files=base, fail_open_call=1)
     assert s["steps"][0] == (0, 2), s
+    s = run(tmp, "probe_80_keeps_stats", [("probe",)], files=base,
+            pend=0x80, seed_stats=0x5A)
+    assert s["steps"][0] == (1, 0) and s["game_stats"] == bytes([0x5A]) * 33, s
+    s = run(tmp, "stage_00_keeps_stats", [("stage",)], files=base,
+            pend=0x00, seed_stats=0x5A)
+    assert s["steps"][0] == (1, 0) and s["game_stats"] == bytes([0x5A]) * 33, s
+    s = run(tmp, "stage_80_clears_stats", [("stage",)], files=base,
+            pend=0x80, seed_stats=0x5A)
+    assert s["steps"][0] == (1, 0) and s["game_stats"] == bytes(33), s
     for label, flags, black in (
         ("guest", F_PLAYED, 0), ("ply_zero", F_HOST, 0),
         ("colour", OFFER | F_BLACK, 0),

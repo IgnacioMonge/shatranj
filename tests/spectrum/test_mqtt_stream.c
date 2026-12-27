@@ -228,6 +228,41 @@ static void test_garbage_keeps_fragment_start(void)
     check(mqtt_take_stream_packet() == 2, "fragment: completes PINGRESP");
 }
 
+static void test_unsuback_framing_and_consume(void)
+{
+    static const uint8_t stream[] = { 0x01u, 0xffu, 0xb0u, 0x02u, 0x00u, 0x07u };
+    static const uint8_t unsuback[] = { 0xb0u, 0x02u, 0x00u, 0x07u };
+    char payload[8] = "old";
+    uint8_t i;
+
+    mqtt_reset_session_state();
+    set_stream(stream, sizeof(stream));
+    check(mqtt_take_stream_packet() == 4 && mqtt_stream_len == 4u &&
+              MQTT_STREAM[0u] == 0xb0u && MQTT_STREAM[3u] == 0x07u,
+          "UNSUBACK: compacts garbage and accepts 0xB0 header");
+
+    mqtt_reset_session_state();
+    for (i = 0u; i < 3u; ++i) {
+        MQTT_STREAM[mqtt_stream_len++] = unsuback[i];
+        check(mqtt_take_stream_packet() == 0,
+              "UNSUBACK: waits for remaining fragmented bytes");
+    }
+    MQTT_STREAM[mqtt_stream_len++] = unsuback[3u];
+    check(mqtt_take_stream_packet() == 4, "UNSUBACK: completes after 4th byte");
+
+    mqtt_reset_session_state();
+    mqtt_stream_active = MQTT_STREAM_ACTIVE;
+    ack_send_calls = 0u;
+    mqtt_broker_keepalive.misses = 1u;
+    set_stream(unsuback, sizeof(unsuback));
+    check(spectrum_net_mqtt_read_payload(payload, sizeof(payload)) ==
+              SPECTRUM_NET_READ_TIMEOUT &&
+              mqtt_stream_len == 0u && ack_send_calls == 0u &&
+              mqtt_broker_keepalive.misses == 0u &&
+              strcmp(payload, "old") == 0,
+          "UNSUBACK: read consumes unexpected packet cleanly without PUBACK");
+}
+
 static void test_read_controls_then_publish(void)
 {
     static const uint8_t stream[] = {
@@ -927,6 +962,7 @@ int main(void)
           direct_intruder_link == 0xffu, "UART startup resets all receive state once");
     test_garbage_compacts_once_to_packet();
     test_garbage_keeps_fragment_start();
+    test_unsuback_framing_and_consume();
     test_read_controls_then_publish();
     test_oversized_packet_does_not_disconnect();
     test_fragmented_oversized_packet_does_not_desync();

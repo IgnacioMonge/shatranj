@@ -488,7 +488,9 @@ def run_case(
     corrupt_read_off: int = 2,
     next_target: bool = False,
     cache: tuple[int, int] = (0xFF, 0),
+    game_stats: bytes = bytes([0x5A]) * 33,
 ) -> dict[str, object]:
+    assert len(game_stats) == 33
     files = files or {}
     init = []
     data = []
@@ -521,7 +523,7 @@ def run_case(
     source = f"""
 SECTION code_user
 EXTERN _recovery_write_ovl_entry, _recovery_resume_ovl
-PUBLIC _spectrum_journal_pend, _spectrum_journal_fd
+PUBLIC _spectrum_journal_pend, _spectrum_journal_fd, _spectrum_game_stats
 PUBLIC _spectrum_journal_count, _spectrum_journal_crc
 PUBLIC _netchesszx_local_color, _spectrum_net_background_drain
 PUBLIC _netchesszx_session_role
@@ -602,6 +604,8 @@ test_iy: DEFW 0
 drains: DEFB 0
 _spectrum_journal_pend: DEFB 0
 _spectrum_journal_fd: DEFB 0
+_spectrum_game_stats:
+{asm_bytes(game_stats)}
 _spectrum_journal_count: DEFW 0
 _spectrum_journal_crc: DEFW 0
 _netchesszx_local_color: DEFB 0
@@ -664,11 +668,13 @@ load_buffer: DEFS 60
 
     load = symbol_address(symbols, "load_buffer")
     cache_at = symbol_address(symbols, "_spectrum_rcv_cache")
+    stats_at = symbol_address(symbols, "_spectrum_game_stats")
     state: dict[str, object] = {
         "hl": sym("entry_result", 2),
         "status": ram[0x5FE4],
         "pend": sym("_spectrum_journal_pend"),
         "journal_fd": sym("_spectrum_journal_fd"),
+        "game_stats": bytes(ram[stats_at : stats_at + 33]),
         "load": bytes(ram[load : load + 60]),
         "open_calls": sym("fs_open_calls"),
         "read_calls": sym("fs_read_calls"),
@@ -867,6 +873,7 @@ def check_resume(tmp: Path) -> None:
     assert (s["new"], s["tmp"], s["pend"], s["journal_fd"]) == (
         b3, extra, 0x01, 0
     ), s
+    assert s["game_stats"] == bytes([0x5A]) * 33, s
     assert s["close_calls"] >= 1 and s["write_calls"] == 1, s
 
     s = run_case(tmp, "stage_partial",
@@ -884,6 +891,12 @@ def check_resume(tmp: Path) -> None:
     s = run_case(tmp, "stage_after_setup", pend=0x80,
                  files={"slot0": record(10, old), "slot1": linked, "tmp": extra})
     assert (s["load"], s["new"], s["pend"]) == (new, b3, 0x01), s
+    assert s["game_stats"] == bytes(33), s
+
+    s = run_case(tmp, "probe_after_setup_keeps_stats", pointer="null", pend=0x80,
+                 files={"slot0": record(10, old), "slot1": linked, "tmp": extra})
+    assert (s["hl"], s["status"], s["pend"]) == (1, 0, 0x80), s
+    assert s["game_stats"] == bytes([0x5A]) * 33, s
 
     # A disabled or absent live handle is left alone.
     for fd in (0, 0x3F, 0x7F):

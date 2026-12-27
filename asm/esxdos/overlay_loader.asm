@@ -779,7 +779,10 @@ ovl_bank_copy:
     jr z, ovl_bank_page                 ; +2A/+3: interrupts stay on
     ; 128K/+2: their ULA crashes when I points at a contended bank (1, 3, 7).
     ; Copy under DI with I = 0, right after a frame interrupt, so the copy
-    ; ends before the next one. Overlay exec never runs under a caller's DI.
+    ; ends before the next one. A preceding divMMC NMI under CONMEM (e.g.
+    ; during computer_restore_window or 3D redraw) can return via RET with
+    ; IFF1 clear, so re-enable interrupts before HALT.
+    ei
     halt
     di
     xor a
