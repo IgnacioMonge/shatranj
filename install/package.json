@@ -7,13 +7,13 @@
     },
     {
       "name": "SHATRANJ.INS",
-      "sha256": "6165fe94dbe84d869bcc69aeed201e1f9a1e4a8e17380031a10b902b9ff3e660",
+      "sha256": "4e5ea0fc90da714c0d8cbf354f919dc469ae91a780f35283b56239e31d874b38",
       "size": 3324
     },
     {
       "name": "SHATRANJ.PKG",
-      "sha256": "c272227678da1faae3a815b1bcc0d0bbf13f7c67ea86e3fec9114720aa84e54b",
-      "size": 216019
+      "sha256": "dd76cd3a69f6a0e9bf7b259fb0fcc919390592996e809329d9946a321168cdf8",
+      "size": 216131
     },
     {
       "name": "SHATRANJ.SCR",
