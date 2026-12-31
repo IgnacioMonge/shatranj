@@ -639,7 +639,7 @@ class Spectranext:
 
 class Next:
     """MMU registers 0x50..0x57, the CPU speed, NEX banks 44..63 & 96..110
-    (engine + KPK bitbase + CX2.0 3xH128 NNUE) and the pages of CX2.0's table."""
+    (engine + KPK bitbase + CX+2.0 3xH128 NNUE) and the pages of CX+2.0's table."""
 
     folder, overlay_base, swapped = "nex", 0x6000, (0x6000, 0xC000)
     refresh = 0  # bit 2 of register 5: 60 Hz
@@ -2752,7 +2752,7 @@ def check_opening_book(target, release):
 
 def steady(target, ahead):
     """Three polls come late after a move on the board. On Classic, three more
-    when it picks the net of THINK's reply; on Next CX2.0 (H=128), up to two
+    when it picks the net of THINK's reply; on Next CX+2.0 (H=128), up to two
     more when an IM2 tick defers until root accumulator init (~237k T @ 28 MHz,
     <= 0.43 frame) finishes for THINK's guess and reply."""
     if target is Classic:

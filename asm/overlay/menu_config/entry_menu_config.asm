@@ -1773,9 +1773,13 @@ MC_SOUND_LABEL_CHAR EQU MC_LINK_LABEL_CHAR
 ; Outside Classic's cold block, which is full (classic_menu_cold_slot).
 mc_list_engine:
 IFDEF NETCHESSZX_NEXT
-    DEFB "CORE", 0, "CX+1.0", 0
+    DEFB "CORE", 0, "CX+2.0", 0
 ELSE
+IFDEF NETCHESSZX_SPECTRANEXT
     DEFB "CORE", 0, "CX1.0", 0
+ELSE
+    DEFB "CORE", 0, "CX1.2", 0
+ENDIF
 ENDIF
 IFDEF NETCHESSZX_CLASSIC_BOOT
 SECTION mc_cold

@@ -175,8 +175,10 @@ def test_option_rows_show_their_label_and_one_value() -> None:
     ), "mc_list_link"
     assert re.search(
         r'^mc_list_engine:\s*IFDEF NETCHESSZX_NEXT\s*'
-        r'DEFB "CORE", 0, "CX\+1\.0", 0\s*ELSE\s*'
-        r'DEFB "CORE", 0, "CX1\.0", 0\s*ENDIF',
+        r'DEFB "CORE", 0, "CX\+2\.0", 0\s*ELSE\s*'
+        r'IFDEF NETCHESSZX_SPECTRANEXT\s*'
+        r'DEFB "CORE", 0, "CX1\.0", 0\s*ELSE\s*'
+        r'DEFB "CORE", 0, "CX1\.2", 0\s*ENDIF\s*ENDIF',
         MENU,
         re.MULTILINE,
     ), "mc_list_engine"
@@ -236,7 +238,7 @@ def test_option_values_fit_after_their_focus_markers() -> None:
     )
     assert next_engine
     ne_mark, ne_cells = int(next_engine.group(2)), int(next_engine.group(3))
-    assert ne_mark + len("CX+1.0") <= 2 * (ne_mark // 2 + 1 + ne_cells - 1)
+    assert ne_mark + len("CX+2.0") <= 2 * (ne_mark // 2 + 1 + ne_cells - 1)
     assert 2 * (ne_mark // 2 + ne_cells) < level[2]
     assert 2 * (notat[3] // 2 + notat[4]) < color[2]
     assert 2 * (view[3] // 2 + view[4]) < sound[2]

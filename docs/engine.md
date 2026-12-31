@@ -1,19 +1,20 @@
-# CX1.2 & CX2.0, the chess engines inside Shatranj
+# CX1.2 & CX+2.0, the chess engines inside Shatranj
 
 Shatranj's built-in chess engine is written in Z80/Z80N assembly and runs on the
 Spectrum itself, with no network and no PC: **CX1.2** on Classic with divMMC,
-**CX1.0** on Spectranext, and **CX2.0** on the 2 MB Spectrum Next. Choose
-**GAME → CPU** in Setup on any of the three targets (the on-screen `CORE` and
-status bar continue to read `CX1.0` on Classic/Spectranext and `CX+1.0` on Next).
+**CX1.0** on Spectranext, and **CX+2.0** on the 2 MB Spectrum Next. Choose
+**GAME → CPU** in Setup on any of the three targets (Setup's `CORE` label and
+the in-game status bar read `CX1.2` on Classic, `CX1.0` on Spectranext, and
+`CX+2.0` on Next).
 
 <p align="center">
   <img src="screenshots/shatranj-1.6-cpu-2d.png" alt="A game against Shatranj's built-in Z80 chess engine on a Spectranext, with the ANALYSIS line showing the moves the engine is exploring" width="640">
 </p>
 
-- Ten levels, from beginner mistakes to about ten seconds per move (phase-scaled across 7 slots on Classic CX1.2 and proportionally on Next CX2.0).
-- **THINK** prepares its reply while you think (including `F2` hit-clock synchronization and `R1` atomic `Cache8K` commits on Next CX2.0).
-- A 2 KiB opening book, dedicated endgame knowledge, **six 32 KiB 32-unit int8+LUT QAT neural nets embedded in the single Classic `SHATRANJ.tap` (`327,701 B`)** (with 7-slot phase clock and SPSA per-slot search constants), and on the **2 MB Next (`CX2.0`, `SHATRANJ.nex` `770,560 B`)** a pure `3×H128` Q-split NNUE (`pr=5`, `OWN=0`, `P_NN32_MARGIN=80`) across 62/64 pages (banks `48..63` & `96..110`), six shared BRAM 0-wait loops in Page 14, a 64 KiB runtime `Cache8K`, a 512 KiB 48-bit phase-pure TT, and a 24 KiB 3-piece KPK bitbase.
-- **2,200 real board games** across Classic CX1.2 and Next 2 MB CX2.0 (THINK off, no opening book), backed by multi-thousand-game virgin holdout confirmations and 1,200 Syzygy endgame checks: [results](#results).
+- Ten levels, from beginner mistakes to about ten seconds per move (phase-scaled across 7 slots on Classic CX1.2 and proportionally on Next CX+2.0).
+- **THINK** prepares its reply while you think (including `F2` hit-clock synchronization and `R1` atomic `Cache8K` commits on Next CX+2.0).
+- A 2 KiB opening book, dedicated endgame knowledge, **six 32 KiB 32-unit int8+LUT QAT neural nets embedded in the single Classic `SHATRANJ.tap` (`327,701 B`)** (with 7-slot phase clock and SPSA per-slot search constants), and on the **2 MB Next (`CX+2.0`, `SHATRANJ.nex` `770,560 B`)** a pure `3×H128` Q-split NNUE (`pr=5`, `OWN=0`, `P_NN32_MARGIN=80`) across 62/64 pages (banks `48..63` & `96..110`), six shared BRAM 0-wait loops in Page 14, a 64 KiB runtime `Cache8K`, a 512 KiB 48-bit phase-pure TT, and a 24 KiB 3-piece KPK bitbase.
+- **2,200 real board games** across Classic CX1.2 and Next 2 MB CX+2.0 (THINK off, no opening book), backed by multi-thousand-game virgin holdout confirmations and 1,200 Syzygy endgame checks: [results](#results).
 
 [Play it](#play-it) · [Levels](#levels) · [THINK](#think) ·
 [Results](#results) · [Test conditions](#test-conditions) ·
@@ -41,8 +42,8 @@ A Spectrum that finds no network at power-on opens Setup by itself with
 | Make the computer move now | **BREAK** while it thinks |
 | Menu | **EDIT**: FILE (SAVE, LOAD), GAME (RESET, LEAVE), OFFER (DRAW, RESGN, NOTE), THEME, STATS, INFO |
 
-The status line reads `SHATRANJ (CX1.0 LEVEL 5) VS ANA` (`CX+1.0`
-on the Next). While the computer
+The status line reads `SHATRANJ (CX1.2 LEVEL 5) VS ANA` on Classic (`CX1.0`
+on Spectranext and `CX+2.0` on the Next). While the computer
 thinks, **ANALYSIS** takes the place of the chat and shows up to four
 half-moves of the line it is exploring.
 
@@ -64,11 +65,11 @@ half-moves of the line it is exploring.
 | --- | --- |
 | 0, 1, 2 | Looks one move ahead and makes random mistakes, fewer at each level |
 | 3, 4 | Looks two and three half-moves ahead, with a little chance |
-| 5 | About 1.9 seconds per move (the default; scaled by phase on Classic CX1.2 and Next CX2.0) |
+| 5 | About 1.9 seconds per move (the default; scaled by phase on Classic CX1.2 and Next CX+2.0) |
 | 6 | About 2.9 seconds |
 | 7 | About 4.3 seconds |
 | 8 | About 6.5 seconds |
-| 9 | About 9.7 seconds (484 frames on Spectranext; Classic CX1.2 scales across 7 slots `400/510/750/735/640/490/325` frames with `510` fallback without nets; Next CX2.0 scales proportionally between `283` and `540` frames via `nn_apply_pclk`) |
+| 9 | About 9.7 seconds (484 frames on Spectranext; Classic CX1.2 scales across 7 slots `400/510/750/735/640/490/325` frames with `510` fallback without nets; Next CX+2.0 scales proportionally between `283` and `540` frames via `nn_apply_pclk`) |
 
 On levels 5 to 9 the time is a target, not a limit. The computer stops early
 when its choice stays the same and may spend up to twice the target on a hard
@@ -87,7 +88,7 @@ slots before each search (slot 6 separates `<8` pieces without reading SD):
 | Slot 6 (`<8` pieces) | Tables only (no SD read) | `61 · 92 · 137 · 206 · 325` | 6.5 s |
 | Fallback (nets absent/unreadable) | Tables only | `96 · 144 · 216 · 324 · 510` | 10.2 s |
 
-On **Next 2 MB (`CX2.0`)**, `nn_apply_pclk` scales `cpu_frames` proportionally
+On **Next 2 MB (`CX+2.0`)**, `nn_apply_pclk` scales `cpu_frames` proportionally
 by phase (`[129, 124, 137, 143, 118, 103, 75] >> 7`, yielding
 `[487, 468, 518, 540, 446, 389, 283]` frames at LEVEL 9 / `484` nominal frames)
 only during timed searches (`cpu_mode == 0 && cpu_max == 7`), keeping mailbox
@@ -95,7 +96,7 @@ only during timed searches (`cpu_mode == 0 && cpu_max == 7`), keeping mailbox
 (`F2` copies `cpu_frames → nn_eff_frames`) intact.
 
 Levels 5 to 9 also use the opening book. On a 2 MB Spectrum Next
-(`CX2.0`), it runs at 28 MHz and searches up to 13 half-moves deep instead of 9.
+(`CX+2.0`), it runs at 28 MHz and searches up to 13 half-moves deep instead of 9.
 **SAVE** in Setup keeps GAME: CPU, your colour, LEVEL and THINK.
 
 ## THINK
@@ -108,19 +109,19 @@ yellow ring spins at the right of ANALYSIS while it works. If you play the
 move it expected, it keeps that work, so it replies sooner or plays stronger
 (up to 1.75 times the target on levels 5 to 9). If you play something else,
 it starts afresh. The keyboard stays as responsive as without THINK. On Next
-CX2.0 (`c2a03a3`), fix `F2` synchronizes `nn_eff_frames` from `cpu_frames` on
+CX+2.0 (`c2a03a3`), fix `F2` synchronizes `nn_eff_frames` from `cpu_frames` on
 THINK hits so the 1.75× deadline stays exact under `nn_apply_pclk`, and `R1`
 invalidates and commits `Cache8K` entries atomically across THINK pauses.
 
 ## Results
 
 All 2,200 board games in the chart below were played with **CX1.2** (Classic
-3.5 MHz) and **CX2.0** (Next 2 MB 28 MHz `1-wait` `BRAM={10,14}`), with **THINK
+3.5 MHz) and **CX+2.0** (Next 2 MB 28 MHz `1-wait` `BRAM={10,14}`), with **THINK
 off** and **no opening book** for clean, reproducible clock parity.
 
 <p align="center">
-  <img src="assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
-  <img src="assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
+  <img src="assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX+2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
+  <img src="assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX+2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
 </p>
 
 ### ZX Spectrum Classic · own clocks (CX1.2, 3.5 MHz)
@@ -136,13 +137,13 @@ Each 300-game match used 150 paired openings played with both colours (LEVEL 9
 | [Quirkafleeg NNUE 128K 2.1](https://frontpoint-sport.com/quirkafleeg/zx.html) (`AVG10`) | 124 · 60 · 116 | **51.3 %** (46.7–56.0) | +9 (−23 to +42) | 10.42 s vs 9.24 s |
 | [Stockfish 19](https://stockfishchess.org/), 2100 (`50k` nodes) | 188 · 51 · 61 | **71.2 %** (66.3–75.8) | +157 (+118 to +199) | 10.91 s vs 50k nodes |
 
-### ZX Spectrum Next 2 MB · 28 MHz `1-wait` (CX2.0)
+### ZX Spectrum Next 2 MB · 28 MHz `1-wait` (CX+2.0)
 
 Each 200-game match ran on Suites 21–22 (100 paired openings × 2 colours) under
 exact calibrated 28 MHz `1-wait` timings (`BRAM={10,14}`, `484` nominal frames,
 THINK off, no opening book).
 
-| Opponent | Won · drawn · lost | Share of points (95 % CI) | Relative Elo (95 % CI) | Mean time (CX2.0 vs rival) |
+| Opponent | Won · drawn · lost | Share of points (95 % CI) | Relative Elo (95 % CI) | Mean time (CX+2.0 vs rival) |
 | --- | ---: | ---: | ---: | ---: |
 | [Stockfish 19](https://stockfishchess.org/), 2300 (`25k` nodes) | 156 · 30 · 14 | **85.5 %** (80.8–89.5) | +308 (+249 to +372) | 8.72 s vs 25k nodes |
 | [Quirkafleeg Next Beta 4](https://frontpoint-sport.com/quirkafleeg/zx.html) (`AVG10`) | 55 · 72 · 73 | **45.5 %** (39.8–51.3) | −31 (−72 to +9) | 8.59 s vs 8.44 s |
@@ -179,8 +180,8 @@ at exact Z80 / Z80N `1-wait` T-states (THINK off, no opening book):
 | Classic **CX1.2** vs QF 48K 3.3 (`r3[4000:8000]` `AVG10`) | 8,000 | **70.26 %** (69.37–71.17) | +149.4 Elo | `+1.79 pp` `[+0.55, +3.09]` equal-time norm vs CX1.1 (`9.95` vs `10.13 s`) |
 | Classic **CX1.2** vs QF 128K 2.1 (`INFIN`, equal ~10 s) | 1,000 | **59.05 %** | — | `+0.63 pp` vs CX1.1 (`150` chart openings equal ~10 s: `53.7 %`) |
 | Classic **CX1.2** vs QF 48K 3.3 (`INFIN`, equal ~10 s) | 1,000 | **71.00 %** | — | `+2.16 pp` vs CX1.1 (`150` chart openings equal ~10 s: `65.7 %`) |
-| Next **CX2.0** vs Stockfish 19 2300 @ 25k (Gate-3 `verif[0:500]`) | 1,000 | **84.50 %** (82.60–86.35) | **+294.6 Elo** | 28 MHz `1-wait` `BRAM={10,14}`, `8.65 s/move` (`CX+1.0` baseline: `75.00 %`) |
-| Next **CX2.0** vs Shatranj 1.6 `CX+1.0` H=32 (Gate-3 `S21+22`) | 200 | **72.75 %** (67.50–77.75) | **+170.6 raw / +186.8 norm** | `−7.0 %` mean time vs 1.6 `CX+1.0` |
+| Next **CX+2.0** vs Stockfish 19 2300 @ 25k (Gate-3 `verif[0:500]`) | 1,000 | **84.50 %** (82.60–86.35) | **+294.6 Elo** | 28 MHz `1-wait` `BRAM={10,14}`, `8.65 s/move` (`CX+1.0` baseline: `75.00 %`) |
+| Next **CX+2.0** vs Shatranj 1.6 `CX+1.0` H=32 (Gate-3 `S21+22`) | 200 | **72.75 %** (67.50–77.75) | **+170.6 raw / +186.8 norm** | `−7.0 %` mean time vs 1.6 `CX+1.0` |
 
 A win earns one point and a draw half a point. Elo figures are relative to each
 match and do not constitute FIDE ratings; Stockfish's 2100/2300 settings belong
@@ -214,8 +215,8 @@ delivered mate in 966.
 | Quirkafleeg 48K 3.3 (Classic CX1.2) | LEVEL 9 7-slot clock / AVG10 (Ponder off) | 10.54 s · 9.16 s | 29.97 s · 20.71 s | 107.5 · 107.0 |
 | Quirkafleeg NNUE 128K 2.1 (Classic CX1.2) | LEVEL 9 7-slot clock / AVG10 (Ponder off) | 10.42 s · 9.24 s | 29.96 s · 20.70 s | 76.5 · 77.5 |
 | Stockfish 19, 2100 (Classic CX1.2) | LEVEL 9 7-slot clock / 50,000 nodes | 10.91 s · 50k nodes | 29.97 s · — | 106.0 · 107.5 |
-| Stockfish 19, 2300 (Next 2 MB CX2.0) | LEVEL 9 proportional (484f) / 25,000 nodes | 8.72 s · 25k nodes | 21.68 s · — | 85.5 · 85.5 |
-| Quirkafleeg Next Beta 4 (Next 2 MB CX2.0) | LEVEL 9 proportional (484f) / AVG10 (28 MHz 1-wait) | 8.59 s · 8.44 s | 21.68 s · 20.36 s | 47.0 · 44.0 |
+| Stockfish 19, 2300 (Next 2 MB CX+2.0) | LEVEL 9 proportional (484f) / 25,000 nodes | 8.72 s · 25k nodes | 21.68 s · — | 85.5 · 85.5 |
+| Quirkafleeg Next Beta 4 (Next 2 MB CX+2.0) | LEVEL 9 proportional (484f) / AVG10 (28 MHz 1-wait) | 8.59 s · 8.44 s | 21.68 s · 20.36 s | 47.0 · 44.0 |
 | Colossus 4.2 (Classic 10 s cap) | LEVEL 9 hard 35M T cap / hard 35M T cap | 7.89 s · 9.39 s | 9.93 s · 10.00 s | 148.0 · 147.5 |
 | Quirkafleeg 48K 3.3 (Classic 10 s cap) | LEVEL 9 hard 35M T cap / INFIN hard 35M T cap | 7.75 s · 9.86 s | 9.93 s · 10.00 s | 85.5 · 77.0 |
 
@@ -231,12 +232,12 @@ delivered mate in 966.
   executing exact Z80 instructions and T-states (3.5 MHz for 48K/CX1.2,
   3.5469 MHz for the 128K rival snapshot; verified 0 divergences against the
   Z80 emulator).
-- Next 2 MB CX2.0 and Quirkafleeg Next Beta 4 ran compiled Z80N code under
+- Next 2 MB CX+2.0 and Quirkafleeg Next Beta 4 ran compiled Z80N code under
   calibrated 28 MHz `1-wait` timings (`BRAM={10,14}`, `559,104 T/frame`,
   `1.08320×` on 40-pos d6, `0-diff` vs emulator, IM2 verified).
 - Hardware requirements differ: Classic CX1.2 uses a divMMC (48K/128K), whereas
   Colossus 4.2 and Quirkafleeg 48K 3.3 run on unexpanded 48K RAM; Quirkafleeg
-  NNUE 128K 2.1 requires 128K; CX2.0 and Quirkafleeg Next Beta 4 require a 2 MB
+  NNUE 128K 2.1 requires 128K; CX+2.0 and Quirkafleeg Next Beta 4 require a 2 MB
   Spectrum Next.
 - Classic chart matches used 150 three-move openings (300 games with swapped
   colours) and Next chart matches used 100 three-move openings (`S21+22`, 200
@@ -247,7 +248,7 @@ delivered mate in 966.
 - Native exact-T-state runs do not measure real SD card latency (including
   Classic's ~4.8 net switches per game, ~0.6 s per load in ZEsarUX), ULA
   contention, loading or animations. Physical hardware validation of the
-  CX1.2/CX2.0 binaries (`c2a03a3`) is pending.
+  CX1.2/CX+2.0 binaries (`c2a03a3`) is pending.
 
 ## How it plays
 
@@ -275,7 +276,7 @@ delivered mate in 966.
   across 20 sites (16 MAIN + 4 Bank-14 via a 24 B TT-scratch stub at `0xEB00`)
   without growing the 14,848 B Z80 engine image (`XBASE` `86 B` free via
   `CN-1`). On **Spectranext (`CX1.0`)**, the engine uses hand-written integer
-  Z80 tables. On the **2 MB Next (`CX2.0`)**, non-trivial positions evaluate
+  Z80 tables. On the **2 MB Next (`CX+2.0`)**, non-trivial positions evaluate
   via a pure `3×H128` Q-split NNUE (`pr=5`: `8–24 −Q`, `8–24 +Q`, `25–32`,
   `OWN=0`, `P_NN32_MARGIN=80`, `492,101 B` `NQV3` packed into 62/64 pages
   across 31 NEX banks `48..63` & `96..110`) backed by six shared inner loops in
@@ -301,7 +302,7 @@ Next `SHATRANJ.nex` is 770,560 bytes across 47 banks (native NEX V1.1,
 
 ## Where it lives
 
-| | Classic with divMMC (`CX1.2`) | Spectranext (`CX1.0`) | Next 2 MB (`CX2.0`) |
+| | Classic with divMMC (`CX1.2`) | Spectranext (`CX1.0`) | Next 2 MB (`CX+2.0`) |
 | --- | --- | --- | --- |
 | Stored in | Single self-contained `SHATRANJ.tap` (DAT at `0x7000`, OVL at `0x12000`, six 32 KiB QAT nets at `0x20000`, stride `0x8004`) | `SHATRANJ.DAT` | `SHATRANJ.nex` (`770,560 B`, 47 banks) |
 | During a CPU game | divMMC bank 14 and RAM `0x9000`–`0xB5FF`, saved in banks 12 and 13 (bank 13 `0x3E00..0x3FFF` holds the 512 B 7-slot selector, phase-clock & 20-site patcher; `0x3D00`–`0x3DFF` stays code-free); one net in banks 5 to 8 and its scores in 9 and 10 | five 4 KB overlay pages of the cartridge and RAM `0x9000`–`0xAFFF` | its own 8K MMU pages at 28 MHz (Page 14 BRAM 0-wait w/ 6 shared NNUE loops + KPK banks `46..47` + 31-bank `3×H128` NNUE banks `48..63` & `96..110` + 64 KiB `Cache8K` pages `24..31` + 512 KiB phase-pure TT banks `64..95`) |
@@ -324,7 +325,7 @@ the next restart, so some screens load from the SD card instead.
 
 Shatranj has no connection with these authors or publishers, and none of them
 has endorsed these results. None of these programs is included with Shatranj.
-CX1.2, CX2.0, and the opening book are Shatranj's own work, free software under
+CX1.2, CX+2.0, and the opening book are Shatranj's own work, free software under
 the GNU GPL v3 or later.
 
 [Player guide](../README.md) · [1.6 release notes](releases/1.6.md) ·

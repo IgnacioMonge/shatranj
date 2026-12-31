@@ -73,7 +73,7 @@ are documented here.
 
 ### Changed
 
-- Upgrade Classic engine to **CX1.2** and Next 2 MB engine to **CX2.0** by
+- Upgrade Classic engine to **CX1.2** and Next 2 MB engine to **CX+2.0** by
   bumping `asm/vendor/cx-engine` to `c2a03a3` (via `981416d`; `0 B` added to
   the 14,848 B Classic Z80 engine image and `0 B` added to the 32,768 B Next
   engine image; SpectraNext keeps its 1.6.1 payload unchanged):
@@ -97,7 +97,7 @@ are documented here.
     Quirkafleeg 128K 2.1 and **70.26 %** [69.37, 71.17] (`+149.4` Elo;
     `+1.79 pp` norm vs CX1.1) against Quirkafleeg 48K 3.3 (`+12.4` Elo combined
     norm; `INFIN` 1k: **59.05 %** vs 2.1, **71.00 %** vs 3.3).
-  - **Next 2 MB CX2.0 (`SHATRANJ.nex` `393,728 -> 770,560 B`, `+376,832 B` /
+  - **Next 2 MB CX+2.0 (`SHATRANJ.nex` `393,728 -> 770,560 B`, `+376,832 B` /
     `+23` banks, `47` banks total, `max_bank = 110 < 112` native NEX V1.1,
     `278,016 B` below the `1 MiB` OTA limit; resident `26,648 B` unchanged):**
     replaces the 8-bank `H=32` v2 network with the frozen `3×H128` Q-split
@@ -116,7 +116,7 @@ are documented here.
     [39.75, 51.25] (`−31.4` raw / `−34.6` norm, `+193.1` Elo norm over
     `CX+1.0`) vs Quirkafleeg Next Beta 4 (200 g), and **84.50 %**
     [82.60, 86.35] (`+294.6` Elo) vs Stockfish 19 `UCI_Elo 2300 @ 25k`
-    (1,000 g). Physical hardware validation of the CX1.2/CX2.0 binaries is
+    (1,000 g). Physical hardware validation of the CX1.2/CX+2.0 binaries is
     pending.
 - Share the online game restore code on Spectrum, freeing 43 bytes of
   resident memory on Classic and 38 on Next.
@@ -132,7 +132,7 @@ are documented here.
   Run `git submodule update --init --recursive` after pulling. Developers can
   fast-forward the engine with `make cx-engine-update`. SpectraNext keeps its
   1.6.1 engine payload unchanged while Classic ships CX1.2 and Next 2 MB ships
-  CX2.0.
+  CX+2.0.
 - Move the engine lab and split experiment ledgers (`experiments-classic.md`
   and `experiments-next.md`) to `cx-engine`. Update build, source export,
   attribution, report/charts, and maintenance instructions for both submodules.
@@ -169,7 +169,7 @@ are documented here.
     `UPDATE_HOST`-enabled builds in `make release-spectrum`; add `extern "C"`
     in `sha256.h`, overflow-safe block loop in `sha256.c`, Windows notice
     assertions, and `SHATRANJ_DISABLE_UPDATE_CHECK=1` in desktop CI smoke runs.
-- **Next CX2.0 THINK hit clock (`F2`) and atomic `Cache8K` commit (`R1`)**
+- **Next CX+2.0 THINK hit clock (`F2`) and atomic `Cache8K` commit (`R1`)**
   (via `cx-engine c2a03a3`): `nclk_go` now copies `cpu_frames` into
   `nn_eff_frames` on a THINK hit (`bit 7,(cpu_max)`), preserving the `1.75×`
   hit deadline under `nn_apply_pclk`; `nn_cache_miss` invalidates `[+5]=0xFF`

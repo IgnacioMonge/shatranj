@@ -308,9 +308,11 @@ int main(void)
 
     /* GAME: CPU has no link to show, whatever the phase bits hold. */
 #ifdef NETCHESSZX_NEXT
-#define EXPECTED_ENGINE "CX+1.0"
-#else
+#define EXPECTED_ENGINE "CX+2.0"
+#elif defined(NETCHESSZX_SPECTRANEXT)
 #define EXPECTED_ENGINE "CX1.0"
+#else
+#define EXPECTED_ENGINE "CX1.2"
 #endif
     expect_status(STATUS_PHASE_CONNECTION_SETUP,
                   SPECTRUM_STATUS_PLATFORM_COMPUTER,

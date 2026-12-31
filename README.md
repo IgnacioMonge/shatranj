@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Online &amp; offline chess across the ZX Spectrum family and modern desktops.</strong><br>
-  Direct TCP, MQTT, or MATCH · Built-in offline engine (CX1.2 / CX2.0) · ZX Spectrum Classic, Next (2 MB), and Spectranext · Windows, macOS, and Linux
+  Direct TCP, MQTT, or MATCH · Built-in offline engine (CX1.2 / CX+2.0) · ZX Spectrum Classic, Next (2 MB), and Spectranext · Windows, macOS, and Linux
 </p>
 
 <p align="center">
@@ -21,12 +21,12 @@
 
 <p align="center">
   <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/Download-Shatranj%201.6.2-238636?style=for-the-badge" alt="Download Shatranj 1.6.2"></a>
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/Engine-CX1.2%20%C2%B7%20CX2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2 and CX2.0 engines"></a>
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/Engine-CX1.2%20%C2%B7%20CX%2B2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2 and CX+2.0 engines"></a>
 </p>
 
 ---
 
-Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a Spectrum fitted with a Spectranext cartridge, or the Qt desktop client on Windows, macOS, and Linux — over Direct TCP, MQTT, or Spectranext MATCH with no account or central server. When no opponent is at hand, Shatranj plays you offline on the Spectrum itself, powered by its built-in Z80 engine ([CX1.2 / CX2.0](https://ignaciomonge.github.io/shatranj/engine/)).
+Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a Spectrum fitted with a Spectranext cartridge, or the Qt desktop client on Windows, macOS, and Linux — over Direct TCP, MQTT, or Spectranext MATCH with no account or central server. When no opponent is at hand, Shatranj plays you offline on the Spectrum itself, powered by its built-in Z80 engine ([CX1.2 / CX+2.0](https://ignaciomonge.github.io/shatranj/engine/)).
 
 ## What's new in 1.6.2
 
@@ -35,13 +35,13 @@ Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a S
 </p>
 
 <p align="center">
-  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
-  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880"><br>
-  <sub>Large-scale holdout confirmation (THINK off, no book): Classic CX1.2 scores 51.09% vs Quirkafleeg 128K 2.1 and 70.26% vs 48K 3.3 (8,000 games/rival, AVG10; 59.05% / 71.00% INFIN); Next 2 MB CX2.0 scores 84.50% vs Stockfish 19 2300 @ 25k (1,000 games), 72.75% (+186.8 Elo equal-time) vs 1.6 CX+1.0, and 45.50% vs Quirkafleeg Next Beta 4 (200 games, 28 MHz 1-wait).</sub>
+  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX+2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
+  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX+2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880"><br>
+  <sub>Large-scale holdout confirmation (THINK off, no book): Classic CX1.2 scores 51.09% vs Quirkafleeg 128K 2.1 and 70.26% vs 48K 3.3 (8,000 games/rival, AVG10; 59.05% / 71.00% INFIN); Next 2 MB CX+2.0 scores 84.50% vs Stockfish 19 2300 @ 25k (1,000 games), 72.75% (+186.8 Elo equal-time) vs 1.6 CX+1.0, and 45.50% vs Quirkafleeg Next Beta 4 (200 games, 28 MHz 1-wait).</sub>
 </p>
 
 <p align="center">
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>Shatranj CX1.2 / CX2.0 interactive report</strong></a> ·
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>Shatranj CX1.2 / CX+2.0 interactive report</strong></a> ·
   <a href="docs/engine.md"><strong>Engine guide</strong></a> ·
   <a href="docs/releases/1.6.2.md"><strong>1.6.2 release notes</strong></a> ·
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
@@ -56,7 +56,7 @@ Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a S
       <td><strong>Single self-contained Classic TAP</strong><br><code>SHATRANJ.tap</code> (327,701 B) embeds program, assets, overlays, and all six CX1.2 neural nets — no separate <code>.OVL</code>, <code>.DAT</code>, or <code>.NET</code> files on SD; boots from any folder or 8.3 filename under esxDOS.</td>
     </tr>
     <tr>
-      <td><strong>Play offline against CX1.2 &amp; CX2.0</strong><br><code>GAME → CPU</code> runs <strong>CX1.2</strong> on Classic with divMMC (six embedded 32 KiB int8+LUT QAT neural nets, 7-slot phase clock, per-slot constants), <strong>CX1.0</strong> on Spectranext, and <strong>CX2.0</strong> on the 2 MB Next (3×H128 Q-split NNUE across 62/64 pages, 512 KiB phase-pure TT, 24 KiB KPK bitbase, proportional phase clock). No network, no PC.</td>
+      <td><strong>Play offline against CX1.2 &amp; CX+2.0</strong><br><code>GAME → CPU</code> runs <strong>CX1.2</strong> on Classic with divMMC (six embedded 32 KiB int8+LUT QAT neural nets, 7-slot phase clock, per-slot constants), <strong>CX1.0</strong> on Spectranext, and <strong>CX+2.0</strong> on the 2 MB Next (3×H128 Q-split NNUE across 62/64 pages, 512 KiB phase-pure TT, 24 KiB KPK bitbase, proportional phase clock). No network, no PC.</td>
       <td><strong>Ten levels &amp; THINK</strong><br>From beginner mistakes at LEVEL 0 to about 10 s/move at LEVEL 9 (Next searches up to 13 plies at 28 MHz). <strong>THINK</strong> is on by default while <strong>ANALYSIS</strong> shows the line.</td>
     </tr>
     <tr>
@@ -105,7 +105,7 @@ Copy `SHATRANJ.tap` to any folder on the divMMC card and load it. Two pawns circ
 Copy `SHATRANJ.nex` to the Next SD card and launch it from the NextZXOS browser.
 
 > [!IMPORTANT]
-> **2 MB Spectrum Next required.** From Shatranj 1.6 onwards, `SHATRANJ.nex` marks 2 MB mandatory; in 1.6.2, **CX2.0** packs its `3×H128` Q-split NNUE (`62/64` pages) across **banks 48–63 and 96–110** (`770,560` B NEX, leaving banks 64–95 for the 512 KiB TT). A 1 MB Next cannot open 1.6 or later (even for online play) and should stay on **Shatranj 1.5**.
+> **2 MB Spectrum Next required.** From Shatranj 1.6 onwards, `SHATRANJ.nex` marks 2 MB mandatory; in 1.6.2, **CX+2.0** packs its `3×H128` Q-split NNUE (`62/64` pages) across **banks 48–63 and 96–110** (`770,560` B NEX, leaving banks 64–95 for the 512 KiB TT). A 1 MB Next cannot open 1.6 or later (even for online play) and should stay on **Shatranj 1.5**.
 
 ### Spectranext cartridge
 
@@ -309,7 +309,7 @@ The repository Makefile is the supported entry point:
 
 ```sh
 make tap              # self-contained classic SHATRANJ.tap (program + DAT + OVL + 6 CX1.2 nets)
-make nex              # self-contained Spectrum Next NEX (2 MB, CX2.0)
+make nex              # self-contained Spectrum Next NEX (2 MB, CX+2.0)
 make client-test      # Qt build and tests
 make test             # shared and Spectrum host tests
 ```

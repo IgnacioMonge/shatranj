@@ -157,7 +157,7 @@ TOPICS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "2. PLAY VS CPU",
         (
-            ("CORE ", "CX1.0 (NEXT: CX+1.0)"),
+            ("CORE ", "CX1.2 (NEXT: CX+2.0)"),
             ("LEVEL", "0-2: 1-PLY + MISTAKES"),
             ("", "3-4: 2-3 PLY + NOISE"),
             ("", "5-9: 2-10S + BOOK"),

@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>在 ZX Spectrum 系列与现代电脑上联网及离线对弈国际象棋。</strong><br>
-  Direct TCP、MQTT 或 MATCH · 内置引擎（CX1.2 / CX2.0） · ZX Spectrum Classic、Next（2 MB）和 Spectranext · Windows、macOS 和 Linux
+  Direct TCP、MQTT 或 MATCH · 内置引擎（CX1.2 / CX+2.0） · ZX Spectrum Classic、Next（2 MB）和 Spectranext · Windows、macOS 和 Linux
 </p>
 
 <p align="center">
@@ -21,12 +21,12 @@
 
 <p align="center">
   <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Shatranj%201.6.2-238636?style=for-the-badge" alt="下载 Shatranj 1.6.2"></a>
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/%E5%BC%95%E6%93%8E-CX1.2%20%C2%B7%20CX2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2 与 CX2.0 引擎"></a>
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/%E5%BC%95%E6%93%8E-CX1.2%20%C2%B7%20CX%2B2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2 与 CX+2.0 引擎"></a>
 </p>
 
 ---
 
-在原版 48K Spectrum、2 MB Spectrum Next、装有 Spectranext 卡带的 Spectrum 或 Windows、macOS、Linux 的 Qt 客户端之间通过 Direct TCP、MQTT 或 Spectranext MATCH 联网对弈，无需账号或中央服务器。身边没有对手时，Shatranj 借助内置的 Z80 国际象棋引擎（[CX1.2 / CX2.0](https://ignaciomonge.github.io/shatranj/engine/)）在 Spectrum 上离线与你对弈。
+在原版 48K Spectrum、2 MB Spectrum Next、装有 Spectranext 卡带的 Spectrum 或 Windows、macOS、Linux 的 Qt 客户端之间通过 Direct TCP、MQTT 或 Spectranext MATCH 联网对弈，无需账号或中央服务器。身边没有对手时，Shatranj 借助内置的 Z80 国际象棋引擎（[CX1.2 / CX+2.0](https://ignaciomonge.github.io/shatranj/engine/)）在 Spectrum 上离线与你对弈。
 
 ## 1.6.2 新功能
 
@@ -35,13 +35,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX2.0，共 2,200 局，关闭 THINK）：Classic 各自计时（每项 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（每项 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（每项 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880">
-  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX2.0，共 2,200 局，关闭 THINK）：Classic 各自计时（每项 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（每项 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（每项 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880"><br>
-  <sub>大规模留出集验证（关闭 THINK 与开局库）：Classic CX1.2 对 Quirkafleeg 128K 2.1 得 51.09%、对 48K 3.3 得 70.26%（每对手 8,000 局，AVG10；INFIN 为 59.05% / 71.00%）；Next 2 MB CX2.0 对 Stockfish 19 2300 @ 25k 得 84.50%（1,000 局），对 1.6 CX+1.0 得 72.75%（等时 +186.8 Elo），对 Quirkafleeg Next Beta 4 得 45.50%（200 局，28 MHz 1-wait）。</sub>
+  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX+2.0，共 2,200 局，关闭 THINK）：Classic 各自计时（每项 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（每项 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（每项 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880">
+  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX+2.0，共 2,200 局，关闭 THINK）：Classic 各自计时（每项 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（每项 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（每项 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880"><br>
+  <sub>大规模留出集验证（关闭 THINK 与开局库）：Classic CX1.2 对 Quirkafleeg 128K 2.1 得 51.09%、对 48K 3.3 得 70.26%（每对手 8,000 局，AVG10；INFIN 为 59.05% / 71.00%）；Next 2 MB CX+2.0 对 Stockfish 19 2300 @ 25k 得 84.50%（1,000 局），对 1.6 CX+1.0 得 72.75%（等时 +186.8 Elo），对 Quirkafleeg Next Beta 4 得 45.50%（200 局，28 MHz 1-wait）。</sub>
 </p>
 
 <p align="center">
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>CX1.2 / CX2.0 交互式报告</strong></a> ·
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>CX1.2 / CX+2.0 交互式报告</strong></a> ·
   <a href="docs/engine.md"><strong>引擎指南</strong></a> ·
   <a href="docs/releases/1.6.2.zh-CN.md"><strong>1.6.2 版发行说明</strong></a> ·
   <a href="CHANGELOG.md"><strong>变更日志</strong></a> ·
@@ -56,7 +56,7 @@
       <td><strong>Classic 独立单文件 TAP</strong><br><code>SHATRANJ.tap</code>（327,701 字节）整合程序、资源、覆盖层及全部 6 个 CX1.2 神经网络——SD 卡上无需单独存放 <code>.OVL</code>、<code>.DAT</code> 或 <code>.NET</code>；在 esxDOS 下可从任意目录与 8.3 文件名启动。</td>
     </tr>
     <tr>
-      <td><strong>离线对战 CX1.2 与 CX2.0</strong><br><code>GAME → CPU</code> 在带 divMMC 的 Classic 上运行 <strong>CX1.2</strong>（内置 6 个 32 KiB int8+LUT QAT 神经网络、7 档阶段时钟与分阶段参数），在 Spectranext 上运行 <strong>CX1.0</strong>，在 2 MB Next 上运行 <strong>CX2.0</strong>（占 62/64 页的 3×H128 Q-split NNUE、512 KiB 阶段纯净置换表、24 KiB KPK 残局库与按阶段比例时钟）。无需网络，无需 PC。</td>
+      <td><strong>离线对战 CX1.2 与 CX+2.0</strong><br><code>GAME → CPU</code> 在带 divMMC 的 Classic 上运行 <strong>CX1.2</strong>（内置 6 个 32 KiB int8+LUT QAT 神经网络、7 档阶段时钟与分阶段参数），在 Spectranext 上运行 <strong>CX1.0</strong>，在 2 MB Next 上运行 <strong>CX+2.0</strong>（占 62/64 页的 3×H128 Q-split NNUE、512 KiB 阶段纯净置换表、24 KiB KPK 残局库与按阶段比例时钟）。无需网络，无需 PC。</td>
       <td><strong>十个级别与 THINK</strong><br>从 LEVEL 0 入门失误到 LEVEL 9 每步约 10 秒（Next 以 28 MHz 搜索至 13 层）。<strong>THINK</strong> 默认开启，<strong>ANALYSIS</strong> 显示搜索路线。</td>
     </tr>
     <tr>
@@ -105,7 +105,7 @@
 将 `SHATRANJ.nex` 复制到 Next 的 SD 卡，并从 NextZXOS 的文件浏览器启动。
 
 > [!IMPORTANT]
-> **必须使用 2 MB 版 Spectrum Next。** 自 Shatranj 1.6 起，`SHATRANJ.nex` 强制要求 2 MB 内存；在 1.6.2 中，**CX2.0** 将其 `3×H128` Q-split 神经网络（`62/64` 页）存放在 **bank 48–63 与 96–110**（NEX 大小 `770,560` 字节，保留 bank 64–95 给 512 KiB 置换表）。1 MB 版 Next 无法启动 1.6 及更高版本（包括联网对局），请继续使用 **Shatranj 1.5**。
+> **必须使用 2 MB 版 Spectrum Next。** 自 Shatranj 1.6 起，`SHATRANJ.nex` 强制要求 2 MB 内存；在 1.6.2 中，**CX+2.0** 将其 `3×H128` Q-split 神经网络（`62/64` 页）存放在 **bank 48–63 与 96–110**（NEX 大小 `770,560` 字节，保留 bank 64–95 给 512 KiB 置换表）。1 MB 版 Next 无法启动 1.6 及更高版本（包括联网对局），请继续使用 **Shatranj 1.5**。
 
 ### Spectranext 卡带
 
@@ -309,7 +309,7 @@ git submodule update --init --recursive
 
 ```sh
 make tap              # 生成 Spectrum Classic 的独立单文件 SHATRANJ.tap（程序 + DAT + OVL + 6 个 CX1.2 网络）
-make nex              # 生成 Spectrum Next 的独立 NEX（2 MB，CX2.0）
+make nex              # 生成 Spectrum Next 的独立 NEX（2 MB，CX+2.0）
 make client-test      # 编译并测试 Qt 客户端
 make test             # 在主机上运行共享代码和 Spectrum 测试
 ```

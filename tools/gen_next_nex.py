@@ -213,7 +213,7 @@ def validate_extra_pages(
 def parse_nn32_banks(blob: bytes) -> dict[int, bytes]:
     """Decode --computer-nn32 into {bank_no: 16384 B}.
 
-    Accepts either an NP32 ordered page-table container (CX2.0 3xH128: 62 pages
+    Accepts either an NP32 ordered page-table container (CX+2.0 3xH128: 62 pages
     across banks 48..63 and 96..110, skipping TT banks 64..95) or the legacy
     contiguous 8-bank raw blob (131,072 B, banks 48..55).
     """

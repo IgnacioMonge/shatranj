@@ -220,9 +220,11 @@ spb_game:
     DEFM "GAME SETUP", 0
 spb_computer:
 #ifdef NETCHESSZX_NEXT
-    DEFM "SHATRANJ (CX+1.0 LEVEL ", 0
-#else
+    DEFM "SHATRANJ (CX+2.0 LEVEL ", 0
+#elif defined(NETCHESSZX_SPECTRANEXT)
     DEFM "SHATRANJ (CX1.0 LEVEL ", 0
+#else
+    DEFM "SHATRANJ (CX1.2 LEVEL ", 0
 #endif
 spb_player:
     DEFM ") VS ", 0
@@ -322,9 +324,11 @@ static void status_build_phase(uint8_t status)
             level -= 10u;
         }
 #ifdef NETCHESSZX_NEXT
-        p = status_append(p, "SHATRANJ (CX+1.0 LEVEL ");
-#else
+        p = status_append(p, "SHATRANJ (CX+2.0 LEVEL ");
+#elif defined(NETCHESSZX_SPECTRANEXT)
         p = status_append(p, "SHATRANJ (CX1.0 LEVEL ");
+#else
+        p = status_append(p, "SHATRANJ (CX1.2 LEVEL ");
 #endif
         *p++ = (char)('0' + level);
         p = status_append(p, ") VS ");

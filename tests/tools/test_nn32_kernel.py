@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Z80N CX2.0 3xH128 Q-split NNUE kernel (P104+P105+P14) against Python reference math."""
+"""Verify the Z80N CX+2.0 3xH128 Q-split NNUE kernel (P104+P105+P14) against Python reference math."""
 
 from __future__ import annotations
 
@@ -652,7 +652,7 @@ def main() -> int:
             total_irqs += n_irq
 
     print(
-        f"[OK] test_nn32_kernel (CX2.0 3xH128 Q-split): 60 root (3/3 nets), "
+        f"[OK] test_nn32_kernel (CX+2.0 3xH128 Q-split): 60 root (3/3 nets), "
         f"{len(normal_cases)}x3 normal ({hot_king_moves} hot king), "
         f"{special_count}x3 special, deep+null+clamp, {total_irqs} mid-kernel IRQs -> 0 diffs"
     )

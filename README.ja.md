@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>ZX Spectrum シリーズと現代のパソコンで楽しむオンライン＆オフラインチェス。</strong><br>
-  Direct TCP・MQTT・MATCH · 内蔵エンジン（CX1.2 / CX2.0） · ZX Spectrum Classic、Next（2 MB）、Spectranext · Windows、macOS、Linux
+  Direct TCP・MQTT・MATCH · 内蔵エンジン（CX1.2 / CX+2.0） · ZX Spectrum Classic、Next（2 MB）、Spectranext · Windows、macOS、Linux
 </p>
 
 <p align="center">
@@ -21,12 +21,12 @@
 
 <p align="center">
   <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-Shatranj%201.6.2-238636?style=for-the-badge" alt="Shatranj 1.6.2 をダウンロード"></a>
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/%E3%82%A8%E3%83%B3%E3%82%B8%E3%83%B3-CX1.2%20%C2%B7%20CX2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2・CX2.0 エンジン"></a>
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/%E3%82%A8%E3%83%B3%E3%82%B8%E3%83%B3-CX1.2%20%C2%B7%20CX%2B2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2・CX+2.0 エンジン"></a>
 </p>
 
 ---
 
-初代の 48K Spectrum、2 MB の Spectrum Next、Spectranext カートリッジを装着した Spectrum、または Windows・macOS・Linux 用 Qt クライアント間で、Direct TCP・MQTT・Spectranext MATCH を使った通信対局がアカウントや中央サーバーなしで楽しめます。対局相手がいないときは、内蔵の Z80 エンジン（[CX1.2 / CX2.0](https://ignaciomonge.github.io/shatranj/engine/)）によって、Shatranj が Spectrum 本体だけでオフラインの相手を務めます。
+初代の 48K Spectrum、2 MB の Spectrum Next、Spectranext カートリッジを装着した Spectrum、または Windows・macOS・Linux 用 Qt クライアント間で、Direct TCP・MQTT・Spectranext MATCH を使った通信対局がアカウントや中央サーバーなしで楽しめます。対局相手がいないときは、内蔵の Z80 エンジン（[CX1.2 / CX+2.0](https://ignaciomonge.github.io/shatranj/engine/)）によって、Shatranj が Spectrum 本体だけでオフラインの相手を務めます。
 
 ## 1.6.2 の新機能
 
@@ -35,13 +35,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX2.0、全 2,200 局、THINK オフ）：Classic 持ち時間（各 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（各 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（各 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880">
-  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX2.0、全 2,200 局、THINK オフ）：Classic 持ち時間（各 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（各 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（各 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880"><br>
-  <sub>大規模ホールドアウト検証（THINK・定跡なし）：Classic CX1.2 は Quirkafleeg 128K 2.1 に 51.09%、48K 3.3 に 70.26%（各 8,000 局、AVG10；INFIN は 59.05% / 71.00%）；Next 2 MB CX2.0 は Stockfish 19 2300 @ 25k に 84.50%（1,000 局）、1.6 CX+1.0 に 72.75%（等時間 +186.8 Elo）、Quirkafleeg Next Beta 4 に 45.50%（200 局、28 MHz 1-wait）。</sub>
+  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX+2.0、全 2,200 局、THINK オフ）：Classic 持ち時間（各 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（各 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（各 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880">
+  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj（Classic CX1.2 / Next 2 MB CX+2.0、全 2,200 局、THINK オフ）：Classic 持ち時間（各 300 局）Colossus 4.2 95.5%（280-13-7）、Quirkafleeg 48K 3.3 71.5%（191-47-62）、Quirkafleeg NNUE 128K 2.1 51.3%（124-60-116）、Stockfish 19 2100 71.2%（188-51-61）；Next 2 MB 28 MHz 1-wait（各 200 局）Stockfish 19 2300 85.5%（156-30-14）、Quirkafleeg Next Beta 4 45.5%（55-72-73）；Classic 10 秒上限（各 300 局）Colossus 4.2 98.5%（293-5-2）、Quirkafleeg 48K 3.3 54.2%（130-65-105）。" width="880"><br>
+  <sub>大規模ホールドアウト検証（THINK・定跡なし）：Classic CX1.2 は Quirkafleeg 128K 2.1 に 51.09%、48K 3.3 に 70.26%（各 8,000 局、AVG10；INFIN は 59.05% / 71.00%）；Next 2 MB CX+2.0 は Stockfish 19 2300 @ 25k に 84.50%（1,000 局）、1.6 CX+1.0 に 72.75%（等時間 +186.8 Elo）、Quirkafleeg Next Beta 4 に 45.50%（200 局、28 MHz 1-wait）。</sub>
 </p>
 
 <p align="center">
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>CX1.2 / CX2.0 インタラクティブレポート</strong></a> ·
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>CX1.2 / CX+2.0 インタラクティブレポート</strong></a> ·
   <a href="docs/engine.md"><strong>エンジンガイド</strong></a> ·
   <a href="docs/releases/1.6.2.ja.md"><strong>1.6.2 リリースノート</strong></a> ·
   <a href="CHANGELOG.md"><strong>変更履歴</strong></a> ·
@@ -56,7 +56,7 @@
       <td><strong>Classic 単体 TAP</strong><br><code>SHATRANJ.tap</code>（327,701 バイト）にプログラム・データ・オーバーレイ・CX1.2 の 6 つのニューラルネットをすべて内蔵。SD カード上に別の <code>.OVL</code> / <code>.DAT</code> / <code>.NET</code> は不要で、esxDOS の任意のフォルダーと 8.3 ファイル名から起動します。</td>
     </tr>
     <tr>
-      <td><strong>CX1.2 &amp; CX2.0 とオフライン対局</strong><br><code>GAME → CPU</code> で divMMC 搭載 Classic は <strong>CX1.2</strong>（32 KiB int8+LUT QAT ニューラルネット 6 種内蔵・7 段階フェーズクロック・段階別定数）、Spectranext は <strong>CX1.0</strong>、2 MB Next は <strong>CX2.0</strong>（62/64 ページの 3×H128 Q-split NNUE・512 KiB フェーズ分離置換表・24 KiB KPK ビットベース・比例フェーズクロック）を実行します。ネットワークも PC も不要です。</td>
+      <td><strong>CX1.2 &amp; CX+2.0 とオフライン対局</strong><br><code>GAME → CPU</code> で divMMC 搭載 Classic は <strong>CX1.2</strong>（32 KiB int8+LUT QAT ニューラルネット 6 種内蔵・7 段階フェーズクロック・段階別定数）、Spectranext は <strong>CX1.0</strong>、2 MB Next は <strong>CX+2.0</strong>（62/64 ページの 3×H128 Q-split NNUE・512 KiB フェーズ分離置換表・24 KiB KPK ビットベース・比例フェーズクロック）を実行します。ネットワークも PC も不要です。</td>
       <td><strong>10 段階のレベルと THINK</strong><br>初心者向けの LEVEL 0 から 1 手約 10 秒の LEVEL 9 まで（Next は 28 MHz で最大 13 半手探索）。<strong>THINK</strong> は初期設定でオン、<strong>ANALYSIS</strong> に読み筋を表示します。</td>
     </tr>
     <tr>
@@ -105,7 +105,7 @@ Windows、macOS、Linux 用のパッケージをダウンロードし、必要�
 `SHATRANJ.nex` を Next の SD カードにコピーし、NextZXOS のファイルブラウザーから起動します。
 
 > [!IMPORTANT]
-> **2 MB の Spectrum Next が必須です。** Shatranj 1.6 から `SHATRANJ.nex` は 2 MB RAM を必須としています。1.6.2 では、**CX2.0** が `3×H128` Q-split NNUE（`62/64` ページ）を **バンク 48–63 および 96–110** に格納します（`770,560` バイト NEX、バンク 64–95 は 512 KiB 置換表用）。1 MB の Next では 1.6 以降（通信対局を含む）を起動できないため、**Shatranj 1.5** をそのままお使いください。
+> **2 MB の Spectrum Next が必須です。** Shatranj 1.6 から `SHATRANJ.nex` は 2 MB RAM を必須としています。1.6.2 では、**CX+2.0** が `3×H128` Q-split NNUE（`62/64` ページ）を **バンク 48–63 および 96–110** に格納します（`770,560` バイト NEX、バンク 64–95 は 512 KiB 置換表用）。1 MB の Next では 1.6 以降（通信対局を含む）を起動できないため、**Shatranj 1.5** をそのままお使いください。
 
 ### Spectranext カートリッジ
 
@@ -309,7 +309,7 @@ git submodule update --init --recursive
 
 ```sh
 make tap              # Spectrum Classic 用の単体 SHATRANJ.tap（プログラム + DAT + OVL + CX1.2 ネット 6 種）
-make nex              # Spectrum Next 用の単体 NEX（2 MB、CX2.0）
+make nex              # Spectrum Next 用の単体 NEX（2 MB、CX+2.0）
 make client-test      # Qt のビルドとテスト
 make test             # 共通部分と Spectrum 部分をホスト上でテスト
 ```

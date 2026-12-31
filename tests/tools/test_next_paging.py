@@ -266,7 +266,7 @@ def check_stack_floor(work):
     nn32_banks = {i for i in range(112) if nn32_data[18 + i]}
     assert set(range(48, 48 + nex.COMPUTER_NN32_BANKS)) <= nn32_banks, nn32_banks
     assert nn32_data[-nex.COMPUTER_NN32_BANKS * nex.BANK_SIZE :] == nn32
-    # Verify CX2.0 NP32 62-page (31-bank) container skips TT banks 64..95 and lands in 48..63 + 96..110.
+    # Verify CX+2.0 NP32 62-page (31-bank) container skips TT banks 64..95 and lands in 48..63 + 96..110.
     cx2_pages = [*range(96, 128), *range(192, 222)]
     np32 = bytearray(struct.pack("<4sH", b"NP32", len(cx2_pages)))
     expected_cx2_banks = bytearray()

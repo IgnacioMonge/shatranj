@@ -34,7 +34,7 @@ make preflight     # Check the compiler and Python packages
 make test          # Host tests and Z80 vectors
 make client-test   # Build and test the Qt client
 make tap           # Classic: self-contained release/SHATRANJ.tap (program + DAT + OVL + 6 CX1.2 nets)
-make nex           # Next (2 MB): self-contained release/Next/SHATRANJ.nex (CX2.0)
+make nex           # Next (2 MB): self-contained release/Next/SHATRANJ.nex (CX+2.0)
 make client        # Package the desktop client
 make full-check    # Host tests, module boundaries, ABI and size limits
 ```
@@ -65,7 +65,7 @@ building preconfigured Spectrum packages.
 | --- | --- | --- |
 | Rules and saved games | [Chess](../src/common/chess/) · [Files](../src/common/savegame/) | [Common](../tests/common/) · [Rules](../tests/rules/) · [STJ pair](../tests/fixtures/stj/) · [Games](../examples/games/) |
 | Network | [Protocol](../src/common/protocol/) · [Session](../src/common/session/) | [Messages](../tests/net/) · [Shared scenarios](../tests/session/) |
-| Spectrum | [Runtime](../src/spectrum/) · [Assembly](../asm/) · [CX1.2 / CX2.0](../asm/vendor/cx-engine/) | [Host](../tests/spectrum/) · [Linked games](../tests/tools/test_computer_play.py) |
+| Spectrum | [Runtime](../src/spectrum/) · [Assembly](../asm/) · [CX1.2 / CX+2.0](../asm/vendor/cx-engine/) | [Host](../tests/spectrum/) · [Linked games](../tests/tools/test_computer_play.py) |
 | Qt | [Application](../src/pc/client/) · [Build](../client/) | [Desktop tests](../tests/pc/) |
 | Assets and distribution | [Graphics](../assets/) · [Updates](../src/common/update/) · [Tools](../tools/) · [Packaging](../packaging/) | [Tool tests and vectors](../tests/tools/) |
 
@@ -76,8 +76,8 @@ building preconfigured Spectrum packages.
 - [ABI checks](abi-guard.md): Classic and Next overlay contracts.
 - [Size checks](size-report.md): memory budgets and baseline comparison.
 - [Spectranext deployment](spectranext-direct.md) and [Qt game ports](qt-game-ports.md).
-- [CX1.2 / CX2.0 engine](engine.md): levels, THINK, test results and memory layout.
-- [1.6.2 Thinking Ahead](releases/1.6.2.md): release notes (automatic updates, single Classic TAP, CX1.2 / CX2.0).
+- [CX1.2 / CX+2.0 engine](engine.md): levels, THINK, test results and memory layout.
+- [1.6.2 Thinking Ahead](releases/1.6.2.md): release notes (automatic updates, single Classic TAP, CX1.2 / CX+2.0).
 - [1.6.1 Thinking Ahead](releases/1.6.1.md): maintenance release notes.
 - [1.6 Thinking Ahead](releases/1.6.md): release notes.
 - [1.5 Move by Move](releases/1.5.md): release notes.

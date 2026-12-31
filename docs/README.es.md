@@ -35,7 +35,7 @@ make preflight     # Comprobar el compilador y los paquetes Python
 make test          # Pruebas de host y vectores Z80
 make client-test   # Compilar y probar el cliente Qt
 make tap           # Classic: release/SHATRANJ.tap autocontenido (programa + DAT + OVL + 6 redes CX1.2)
-make nex           # Next (2 MB): release/Next/SHATRANJ.nex autocontenido (CX2.0)
+make nex           # Next (2 MB): release/Next/SHATRANJ.nex autocontenido (CX+2.0)
 make client        # Empaquetar el cliente de escritorio
 make full-check    # Host, límites de módulos, ABI y memoria
 ```
@@ -67,7 +67,7 @@ para generar paquetes Spectrum preconfigurados.
 | --- | --- | --- |
 | Reglas y partidas | [Ajedrez](../src/common/chess/) · [Archivos](../src/common/savegame/) | [Comunes](../tests/common/) · [Reglas](../tests/rules/) · [Pareja STJ](../tests/fixtures/stj/) · [Partidas](../examples/games/) |
 | Red | [Protocolo](../src/common/protocol/) · [Sesión](../src/common/session/) | [Mensajes](../tests/net/) · [Casos compartidos](../tests/session/) |
-| Spectrum | [Ejecución](../src/spectrum/) · [Ensamblador](../asm/) · [CX1.2 / CX2.0](../asm/vendor/cx-engine/) | [Host](../tests/spectrum/) · [Partidas enlazadas](../tests/tools/test_computer_play.py) |
+| Spectrum | [Ejecución](../src/spectrum/) · [Ensamblador](../asm/) · [CX1.2 / CX+2.0](../asm/vendor/cx-engine/) | [Host](../tests/spectrum/) · [Partidas enlazadas](../tests/tools/test_computer_play.py) |
 | Qt | [Aplicación](../src/pc/client/) · [Compilación](../client/) | [Escritorio](../tests/pc/) |
 | Recursos y distribución | [Gráficos](../assets/) · [Actualizaciones](../src/common/update/) · [Herramientas](../tools/) · [Paquetes](../packaging/) | [Herramientas y vectores](../tests/tools/) |
 
@@ -78,8 +78,8 @@ para generar paquetes Spectrum preconfigurados.
 - [Comprobaciones ABI](abi-guard.md): contratos de overlays Classic y Next.
 - [Comprobaciones de tamaño](size-report.md): límites de memoria y referencias.
 - [Despliegue de Spectranext](spectranext-direct.md) y [puertos de juego de Qt](qt-game-ports.md).
-- [Motor CX1.2 / CX2.0](engine.md): niveles, THINK, resultados de pruebas y mapa de memoria (en inglés).
-- [1.6.2 Thinking Ahead](releases/1.6.2.es.md): notas de la release (actualizaciones automáticas, TAP único de Classic, CX1.2 / CX2.0).
+- [Motor CX1.2 / CX+2.0](engine.md): niveles, THINK, resultados de pruebas y mapa de memoria (en inglés).
+- [1.6.2 Thinking Ahead](releases/1.6.2.es.md): notas de la release (actualizaciones automáticas, TAP único de Classic, CX1.2 / CX+2.0).
 - [1.6.1 Thinking Ahead](releases/1.6.1.es.md): notas de mantenimiento.
 - [1.6 Thinking Ahead](releases/1.6.es.md): notas de la release.
 - [1.5 Move by Move](releases/1.5.es.md): notas de la release.

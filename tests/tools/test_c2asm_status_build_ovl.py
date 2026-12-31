@@ -326,7 +326,7 @@ def compare(asm: list, c: list, where: str) -> None:
 
 def check_reach(recs: list, label: str) -> None:
     """The cases reach every tail, both kinds of cut and both calls."""
-    engine = b"CX+1.0" if label == "Next" else b"CX1.0"
+    engine = b"CX+2.0" if label == "Next" else b"CX1.2"
     lines = [state[2 + GUARD :].split(b"\0")[0] for _, state, _ in recs]
     for text in (
         b"CONNECTION SETUP",
