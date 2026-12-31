@@ -1,5 +1,5 @@
 type=file name=boot.zx size=230
 type=file name=SHATRANJ.INS size=3345
-type=file name=SHATRANJ.PKG size=88938
+type=file name=SHATRANJ.PKG size=89212
 type=file name=SHATRANJ.SCR size=6912
 type=file name=package.json size=676
