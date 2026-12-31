@@ -59,6 +59,7 @@ CTX_FORCE  EQU 0x5fe1
 CTX_ACTION EQU 0x5fe4
 CTX_NOTICE EQU 0x5fe5
 CTX_FLAGS  EQU 0x5fe6
+CTX_UPD    EQU 0x5fe7
 ROW_TIME   EQU 4
 ROW_NAME   EQU 11
 
@@ -71,6 +72,9 @@ test_start:
     ld sp, 0xff00
     ld a, 0xff
     ld (test_result), a
+    xor a
+    ld (0x5fed), a
+    ld (CTX_UPD), a
 IFNDEF NETCHESSZX_NEXT
     ; Offline COLOR belongs to the human, independently of saved JOIN and
     ; host COLOR. Commit and an in-Setup SAVE preserve network identity.
@@ -322,17 +326,38 @@ test_check_name_prefix:
     ld (_setup_visible_mask), hl
     ld a, 0x20
     ld (CTX_FLAGS), a
+    ld a, 0x0e
+    ld (0x517c), a
+    ld a, 0xee
+    ld (0x517d), a
+    ld a, 0xce
+    ld (0x517e), a
     call _time_config_ui_ovl_entry
     ld de, test_action_edit
     call test_compare_action
     jp nz, test_bad_save_success
-    ld a, (0x5a75)
+    ld a, (0x5a72)
+    cp 0x07
+    jp nz, test_bad_save_success
+    ld a, (0x5a76)
     cp 0x46
     jp nz, test_bad_save_success
     ld a, (0x5a79)
     cp 0x45
     jp nz, test_bad_save_success
-    ld a, (0x5a7d)
+    ld a, (0x5a7c)
+    cp 0x38
+    jp nz, test_bad_save_success
+    ld a, (0x5a7f)
+    cp 0x07
+    jp nz, test_bad_save_success
+    ld a, (0x517c)
+    cp 0x3b
+    jp nz, test_bad_save_success
+    ld a, (0x517d)
+    cp 0xbb
+    jp nz, test_bad_save_success
+    ld a, (0x517e)
     cp 0x38
     jp nz, test_bad_save_success
 
@@ -485,6 +510,8 @@ test_check_name_prefix:
     ld (_setup_visible_mask), hl
     ld a, 0x20
     ld (CTX_FLAGS), a
+    ld a, 0x0e
+    ld (0x517c), a
     call _time_config_ui_ovl_entry
     ld de, test_action_review
     call test_compare_action
@@ -492,8 +519,11 @@ test_check_name_prefix:
     ld a, (0x5a79)
     cp 0x38
     jp nz, test_bad_review
-    ld a, (0x5a7d)
+    ld a, (0x5a7c)
     cp 0x44
+    jp nz, test_bad_review
+    ld a, (0x517c)
+    cp 0x0e
     jp nz, test_bad_review
     ; EDIT returns to GAME, preserving REVIEW and the clean state.
     ld a, 13
@@ -1034,6 +1064,110 @@ IFDEF NETCHESSZX_SPECTRANEXT
     call test_check_saved_complete
 ENDIF
 
+    ; CAPS+1 (0x90) no longer opens a taboption menu in Setup.
+    xor a
+    ld (0x5fed), a
+    ld (CTX_ACTION), a
+    ld a, 0x90
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    ld a, (0x5fed)
+    or a
+    jp nz, test_bad_menu
+    ld a, (CTX_ACTION)
+    or a
+    jp nz, test_bad_menu
+
+    ; Conditional UPDATE button on Row 19 (CTX_UPD = 2): cols 18..21 in bright red (0x42),
+    ; HELP/EDIT/START shifted right by 4 cells, focus 3 selectable via LEFT from HELP.
+    xor a
+    ld (_setup_action_focus), a
+    ld (_setup_config_dirty), a
+    ld a, 10
+    ld (_setup_cursor), a
+    ld hl, 0x0fff
+    ld (_setup_defined_mask), hl
+    ld (_setup_visible_mask), hl
+    ld a, 2
+    ld (CTX_UPD), a
+    ld a, 0x83
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    ld a, (_setup_action_focus)
+    cp 3
+    jp nz, test_bad_menu
+    ld a, 0x83
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    ld a, (_setup_action_focus)
+    cp 3
+    jp nz, test_bad_menu
+    ld a, 0x20
+    ld (CTX_FLAGS), a
+    ld a, 0x0e
+    ld (0x517c), a
+    ld a, 0xee
+    ld (0x517d), a
+    ld a, 0xce
+    ld (0x517e), a
+    call _time_config_ui_ovl_entry
+    ld de, test_action_upd
+    call test_compare_action
+    jp nz, test_bad_menu
+    ld a, (0x5a72)
+    cp 0x38
+    jp nz, test_bad_menu
+    ld a, (0x5a76)
+    cp 0x46
+    jp nz, test_bad_menu
+    ld a, (0x5a79)
+    cp 0x45
+    jp nz, test_bad_menu
+    ld a, (0x5a7c)
+    cp 0x44
+    jp nz, test_bad_menu
+    ld a, (0x5a7f)
+    cp 0x07
+    jp nz, test_bad_menu
+    ld a, (0x517c)
+    cp 0x3b
+    jp nz, test_bad_menu
+    ld a, (0x517d)
+    cp 0xbb
+    jp nz, test_bad_menu
+    ld a, (0x517e)
+    cp 0x38
+    jp nz, test_bad_menu
+    ld a, 13
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    ld a, (CTX_ACTION)
+    cp 8
+    jp nz, test_bad_menu
+    ld a, (CTX_NOTICE)
+    cp 2
+    jp nz, test_bad_menu
+    ld a, (CTX_FLAGS)
+    cp 8
+    jp nz, test_bad_menu
+    ld a, 0x84
+    ld (CTX_KEY), a
+    call _time_config_step_ovl_entry
+    ld a, (_setup_action_focus)
+    or a
+    jp nz, test_bad_menu
+    ld a, 0x20
+    ld (CTX_FLAGS), a
+    call _time_config_ui_ovl_entry
+    ld a, (0x5a72)
+    cp 0x42
+    jp nz, test_bad_menu
+    ld a, (0x5a76)
+    cp 0x38
+    jp nz, test_bad_menu
+    xor a
+    ld (CTX_UPD), a
+
     xor a
     jp test_store_result
 
@@ -1128,6 +1262,8 @@ test_bad_time_marker: ld a, 9
 test_bad_name_prefix: ld a, 11
     jr test_store_result
 test_bad_rtc_accept: ld a, 12
+    jr test_store_result
+test_bad_menu:       ld a, 17
     jr test_store_result
 
 test_bad_review_options: ld a, 23
@@ -1288,11 +1424,11 @@ info_line_done:
     pop hl
     ret
 
-
 test_name_prefix:      DEFB "MNAME "
-test_action_save:      DEFB 19, "      HELP    SAVE    START",0
-test_action_edit:      DEFB 19, "      HELP    EDIT    START",0
-test_action_review:    DEFB 19, "      HELP    EDIT    LOAD ",0
+test_action_save:      DEFB 19, "        HELP  SAVE  START",0
+test_action_edit:      DEFB 19, "        HELP  EDIT  START",0
+test_action_upd:       DEFB 19, "UPDATE  HELP  EDIT  START",0
+test_action_review:    DEFB 19, "        HELP  EDIT  LOAD ",0
 test_name_valid:       DEFB "A0-9_MNZYZ",0
 test_name_damaged:     DEFB "IGn",0
 test_name_unterminated: DEFB "ABCDEFGHIJK"

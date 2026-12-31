@@ -65,6 +65,11 @@ ENDIF
     call computer_arm_hit
 search_hit_finish:
     call finish
+IFDEF THINK_CLASSIC_BOOK
+    ld a, (ponder_state)
+    or a
+    jr z, search_anew
+ENDIF
 search_hit_done:
     call close
     jr search_answer

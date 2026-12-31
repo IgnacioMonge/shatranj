@@ -51,6 +51,8 @@ REQUIRED_SYMBOLS = [
     "_spectrum_frame_wait",
     "_spectrum_gui_tick",
     "_spectrum_key_poll",
+    "_spectrum_input_flush_until_release",
+    "_spectrum_input_poll_event",
     "_spectrum_uart_send_string",
     "_spectrum_uart_send_bytes",
     "_spectrum_uart_send_crlf",
@@ -155,6 +157,7 @@ SPECTRANEXT_OMITTABLE_REQUIRED_SYMBOLS = {
 
 LINK_ONLY_SYMBOLS = [
     "ovl_read_chunked",
+    "asset_filename",
     "ovl_bank_copy",
     "ovl_piece_cache_ready",
     "ovl_review_ram_capacity",
@@ -451,7 +454,6 @@ STUDY_STAGE_SYMBOLS = (
     "_spectrum_gui_show_board_page",
     "_spectrum_help_open",
     "_spectrum_help_step",
-    "_spectrum_input_flush_until_release",
     "_spectrum_input_frame_tick",
     "_spectrum_render_board_area",
     "_spectrum_restore_decode_ctx",
@@ -461,8 +463,6 @@ STUDY_STAGE_SYMBOLS = (
 
 SPECTRANEXT_ONLY_SYMBOLS = {
     *STUDY_STAGE_SYMBOLS,
-    "_netchesszx_asm_move_parse_coords",
-    "_spectrum_gui_flash_square",
 }
 
 PORT_OPTIONAL_SYMBOLS = [

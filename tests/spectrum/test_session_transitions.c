@@ -425,7 +425,10 @@ reject_failed:
 
 /* A constant event keeps -O1 from linking every unrelated handler branch. */
 #define FIXTURE_CONTROL_STATUS(event, status) do { \
-    char fixture_payload[] = ""; \
+    char fixture_payload[sizeof("NACK RESET")] = ""; \
+    if ((event) == NETCHESSZX_SESSION_EVENT_NACK_RESET) { \
+        strcpy(fixture_payload, msg_nack_reset); \
+    } \
     SESSION_BEGIN_EVENT(event); \
     assert(session_control_handle_event((event), fixture_payload) == (status)); \
 } while (0)
@@ -626,6 +629,16 @@ static void check_remote_move_acks_before_finish(void)
     }
 }
 
+static void check_takeback_reply_limit(void)
+{
+    fixture_reset(0u);
+    assert(session_tcp_move_reply(1u, UINT16_MAX));
+    assert(fixture_send_count == 1u && strcmp(fixture_sends[0], "ACK 65535 TK") == 0);
+    netchesszx_session_set_last_accepted_takeback_ply(UINT16_MAX);
+    assert(session_cancel_remote_takeback(UINT16_MAX) == SESSION_DISPATCH_HANDLED);
+    assert(fixture_send_count == 2u && strcmp(fixture_sends[1], "ACK 65535 TK") == 0);
+}
+
 static void check_real_decision_clock(void)
 {
     static const char *const cancellations[] = {
@@ -724,6 +737,7 @@ int main(void)
              pending == CONTROL_PENDING_DRAW_CANCEL));
     }
     check_session_clears();
+    check_takeback_reply_limit();
     check_production_answer_replay();
     check_production_declined_replay();
     check_game_over_reset_supersedes_restart_offer();

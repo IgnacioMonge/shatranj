@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = {
-    "classic": ("SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"),
+    "classic": ("SHATRANJ.tap",),
     "next": ("SHATRANJ.nex",),
     "spectranext": ("SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"),
 }

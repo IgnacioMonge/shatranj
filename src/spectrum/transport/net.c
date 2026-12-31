@@ -1137,7 +1137,7 @@ ENDIF
     ret nz
     ld a,(_mqtt_stream_active)
     or a
-    jr z,mqtt_stream_filled
+    jr z,mqtt_stream_lost
     ld b,2                          ; WAIT_POLL
 mqtt_stream_fill:
     push bc
@@ -1165,7 +1165,7 @@ IF MQTT_READ_ASM_NEXT
     jr nz,mqtt_stream_lost
 ENDIF
     or a
-    jr z,mqtt_stream_timeout
+    jr z,mqtt_stream_empty
     call _mqtt_take_stream_packet
     ld a,h
     or l
@@ -1173,6 +1173,10 @@ ENDIF
 mqtt_stream_timeout:
     ld hl,-4                        ; SPECTRUM_NET_MQTT_READ_TIMEOUT
     ret
+mqtt_stream_empty:
+    ld a,(_mqtt_stream_active)
+    or a
+    jr nz,mqtt_stream_timeout
 mqtt_stream_lost:
     ld hl,-2
     ret
@@ -1193,6 +1197,9 @@ static int16_t mqtt_read_stream_packet(void)
     if (got != 0) {
         return got;
     }
+    if (!mqtt_stream_active) {
+        return -2;
+    }
     filled = mqtt_fill_stream(WAIT_POLL);
 #ifdef NETCHESSZX_NEXT
     if (spectrum_uart_error()) {
@@ -1200,7 +1207,7 @@ static int16_t mqtt_read_stream_packet(void)
     }
 #endif
     if (!filled) {
-        return SPECTRUM_NET_MQTT_READ_TIMEOUT;
+        return mqtt_stream_active ? SPECTRUM_NET_MQTT_READ_TIMEOUT : -2;
     }
     got = mqtt_take_stream_packet();
     return got == 0 ? SPECTRUM_NET_MQTT_READ_TIMEOUT : got;

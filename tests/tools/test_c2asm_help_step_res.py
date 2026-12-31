@@ -118,7 +118,29 @@ fail:
     jp test_done
 
 ; Fastcall (L = overlay, H = entry): records the call.
+EXTERN _status_help_step_ovl
 _spectrum_overlay_exec_cached:
+    ld a, l
+    cp 7
+    jr nz, rec_call
+    ld a, h
+    cp 4
+    jr nz, rec_call
+    ld hl, _spectrum_overlay_context
+    jp _status_help_step_ovl
+_help_render_ovl_entry:
+    ld hl, _spectrum_overlay_context
+    or a
+    sbc hl, de
+    ld a, 0xe4
+    jp nz, fail
+    ld hl, 0x0307
+    ld a, (_spectrum_overlay_context + 4)
+    jr rec_call_state
+rec_call:
+    ld a, (_help_state)
+rec_call_state:
+    ld (call_state), a
     ld (call_bc), hl
     ld hl, calls
     inc (hl)
@@ -129,8 +151,6 @@ _spectrum_overlay_exec_cached:
     ld de, call_ctx
     ld bc, 4
     ldir
-    ld a, (_help_state)
-    ld (call_state), a
     ld hl, 0x335a
     ret
 
@@ -162,12 +182,12 @@ REACHABLE = (
 # change some record.
 MUTANTS = (
     (r"(sub\s+'1'\s+cp\s+)7", r"\g<1>6"),
-    (r"(cp\s+)13\b", r"\g<1>10"),
+    (r"(cp\s+\()13(\s*-\s*0x81\))", r"\g<1>10\2"),
     (r"(ld\s+a,\s*)6(\s+hs_moved:)", r"\g<1>5\2"),
     (r"(or\s+)0x80", r"\g<1>0x90"),
-    (r"(ld\s+l,\s*)b\b", r"\g<1>d"),
-    (r'(DEFM\s+)"qaop i"', r'\g<1>"qapo i"'),
-    (r"(ld\s+h,\s*)e\b", r"\g<1>d"),
+    (r"(ld\s+\(hl\),\s*)b(\s*;\s*page)", r"\g<1>d\2"),
+    (r'(DEFM\s+)"i poaq"', r'\g<1>"i paqo"'),
+    (r"(ld\s+\(hl\),\s*)e(\s*;\s*prev)", r"\g<1>d\2"),
     (r"(cp\s+)27\b", r"\g<1>26"),
 )
 
@@ -198,15 +218,32 @@ def compare(asm: dict, c: dict, where: str) -> int:
     calls = 0
     for case, want in c.items():
         got = asm[case]
+        # Bytes 2..5 are overlay-call scratch (_spectrum_overlay_context[0..3]):
+        # the overlay path uses byte 0 to pass key into MENU_LOGIC entry 4, so
+        # only check ctx[0..3] when a redraw call actually populated them.
         # Bytes 14..15 are the SP at the call; the ASM may sit shallower.
-        assert got[:14] == want[:14], (where, case, got.hex(), want.hex())
         if want[6]:
+            assert got[:14] == want[:14], (where, case, got.hex(), want.hex())
             calls += 1
             asm_sp = int.from_bytes(got[14:16], "little")
             c_sp = int.from_bytes(want[14:16], "little")
             assert asm_sp >= c_sp, (where, case, hex(asm_sp), hex(c_sp))
+        else:
+            assert got[:2] == want[:2] and got[6:14] == want[6:14], (
+                where,
+                case,
+                got.hex(),
+                want.hex(),
+            )
         assert got[0] in (0, 1), (where, case)
     return calls
+
+
+def extract_classic_help_step_ovl() -> str:
+    text = (Path(__file__).resolve().parents[2] / "asm/overlay/menu_logic/entry_menu_logic.asm").read_text()
+    start = text.index("_status_help_step_ovl:")
+    end = text.index("ENDIF", start)
+    return "SECTION code_user\nPUBLIC _status_help_step_ovl\nEXTERN _help_render_ovl_entry\n" + text[start:end]
 
 
 def main() -> None:
@@ -215,15 +252,25 @@ def main() -> None:
     states = REACHABLE + rng.sample(others, 12)
     with tempfile.TemporaryDirectory(prefix="c2asm_help_step_") as name:
         tmp = Path(name)
-        asm = compile_functions(SOURCE, ("spectrum_help_step",), CLASSIC, tmp)
-        assert "hs_commit" in asm and "_help_draw" not in asm, asm
+        asm_wrap = compile_functions(SOURCE, ("spectrum_help_step",), CLASSIC, tmp)
+        assert "hs_ovl" in asm_wrap and "_help_draw" not in asm_wrap, asm_wrap
+        render_step = (
+            "PUBLIC _spectrum_render_help_step\nEXTERN _spectrum_overlay_exec_cached\n"
+            + compile_functions(
+                "src/spectrum/overlay/overlay.c",
+                ("spectrum_render_help_step",),
+                (*CLASSIC, "-DOVERLAY_CALLS_ASM=0"),
+                tmp,
+            )
+        )
+        ovl_asm = extract_classic_help_step_ovl()
         c = compile_functions(
             SOURCE,
             ("spectrum_help_step", "help_keys", "help_draw"),
             (*CLASSIC, "-DHELP_STEP_ASM=0"),
             tmp,
         )
-        assert "hs_commit" not in c, c
+        assert "hs_ovl" not in c, c
         c = "EXTERN _spectrum_render_help\nEXTERN ___sdcc_enter_ix\n" + c
         render = (
             "PUBLIC _spectrum_render_help\nEXTERN ___sdcc_enter_ix\n"
@@ -235,25 +282,29 @@ def main() -> None:
                 tmp,
             )
         )
+        c_stub = "SECTION code_user\nPUBLIC _status_help_step_ovl\n_status_help_step_ovl:\n    ret\n"
+        # In C path, help_draw writes _help_state directly, not ctx+4; sync ctx+4 in call stub.
+        c_harness_ovl = c_stub
         calls = 0
         for start in range(0, len(states), STATES_PER_RUN):
             chunk = states[start : start + STATES_PER_RUN]
-            got = run(tmp, f"asm{start}", asm, (render,), chunk)
-            want = run(tmp, f"c{start}", c, (render,), chunk)
+            got = run(tmp, f"asm{start}", asm_wrap, (render_step, ovl_asm), chunk)
+            # For C reference, compare _help_state on call via a small wrapper on rec_call
+            want = run(tmp, f"c{start}", c, (render, c_harness_ovl), chunk)
             calls += compare(got, want, f"states {chunk}")
         probe = [0x80 | 3 << 4, 0x80 | 3 << 4 | 4, 0x80 | 1]
-        want = run(tmp, "c_probe", c, (render,), probe)
+        want = run(tmp, "c_probe", c, (render, c_harness_ovl), probe)
         for n, (pattern, repl) in enumerate(MUTANTS):
-            mutated, count = re.subn(pattern, repl, asm, count=1)
+            mutated, count = re.subn(pattern, repl, ovl_asm, count=1)
             assert count == 1, ("mutant pattern missing", pattern)
-            got = run(tmp, f"mutant{n}", mutated, (render,), probe)
+            got = run(tmp, f"mutant{n}", asm_wrap, (render_step, mutated), probe)
             try:
                 compare(got, want, "mutant")
             except AssertionError:
                 continue
             raise AssertionError(f"mutant {pattern!r} survived")
     print(
-        f"[OK] Classic help step: ASM = C on 256 keys x {len(states)} states "
+        f"[OK] Classic help step (MENU_LOGIC entry 4): ASM = C on 256 keys x {len(states)} states "
         f"({calls} redraws), stack no deeper, {len(MUTANTS)} mutants caught"
     )
 

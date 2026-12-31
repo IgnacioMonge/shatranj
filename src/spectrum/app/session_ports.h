@@ -33,18 +33,18 @@
 #define SESSION_APP_RESTORE_WORKSPACE() netchesszx_save_meta_t session_app_meta
 #define SESSION_APP_RESTORE_DECODE_VALID() \
     restore_decode_session(&session_app_meta)
-/* The apply marks remote history partial only after BOARD succeeds. */
+/* Align restored board orientation with the local player's color, matching
+   PC, CPU LOAD, and GAME START. */
 #define SESSION_APP_RESTORE_APPLY() \
-    saveload_apply_snapshot(&session_app_meta, spectrum_gui_is_board_flipped())
+    saveload_apply_snapshot(&session_app_meta, (uint8_t)!netchesszx_local_is_white())
 #define SESSION_APP_RESTORE_CACHE() \
     spectrum_restore_build_b64(&restore_snapshot, &session_app_meta, \
                                restore_b64_pending)
 #define SESSION_APP_RESTORE_PREPARE_FRAME(chunk) \
     NETCHESSZX_SAVE_BUILD_RESTORE_FRAME(local_input, restore_b64_pending, chunk)
 #define SESSION_APP_RESTORE_FRAME() local_input
-/* RESTORE decode already normalizes view_flags to 0/1. */
 #define SESSION_APP_APPLY_LOADED(meta) \
-    saveload_apply_snapshot((meta), (meta)->view_flags)
+    saveload_apply_snapshot((meta), (uint8_t)!netchesszx_local_is_white())
 #define SESSION_APP_BUILD_LOADED(meta) \
     spectrum_restore_build_b64(&restore_snapshot, (meta), restore_b64_pending)
 #define SESSION_APP_BEGIN_SETUP_EXIT() (setup_restart_requested |= 1u)

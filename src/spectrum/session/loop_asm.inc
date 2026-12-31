@@ -202,6 +202,12 @@ static uint8_t session_move_event(netchesszx_session_event_t event,
     ld a,(_netchesszx_session_state+10)
     and 0x40
     jr nz,session_mv_busy
+    ld a,(_netchesszx_session_state+14)
+    cp 4
+    jr z,session_mv_busy
+    and 0x7f
+    dec a
+    jr z,session_mv_busy
     ld hl,(_netchesszx_session_state)
     sbc hl,de
     jp nc,session_mv_ack
@@ -291,19 +297,14 @@ session_mv_turn:
     jr nz,session_mv_apply
 session_mv_reject:
     call _notify_move_rejected
-session_mv_nack:
-    ld de,_netchesszx_session_send_nack_move
-    jr session_mv_send
+    jr session_mv_nack
 session_mv_notify:
     call _spectrum_gui_notify_msg
-    jr session_mv_nack
-session_mv_ack:
-    ld de,_netchesszx_session_send_ack_move
-session_mv_send:
+session_mv_nack:
     ld hl,2
     add hl,sp
     push hl
-    call session_mv_call
+    call _netchesszx_session_send_nack_move
     pop af
 session_mv_sent:
     call _tcp_required
@@ -319,35 +320,59 @@ session_mv_free:
     ld sp,hl
     ld l,a
     ret
-session_mv_call:
-    ex de,hl
-    jp (hl)
 session_mv_sync:
     call _notify_move_rejected
-    ld hl,37
+    xor a
+    jr session_mv_patch
+session_mv_ack:
+    xor a
+    inc a
+session_mv_patch:
+    pop bc
+    ld hl,35
     add hl,sp
     ld e,(hl)
     inc hl
     ld d,(hl)
-    push de
     ld hl,_NETCHESS_PROTO_NACK_PREFIX
+    jr z,session_mv_copy
+    inc hl
+    inc de
+session_mv_copy:
+    push de
+    push af
     ld bc,4
     ldir
     inc de
+    jr nz,session_mv_ply
     inc de
+session_mv_ply:
     push de
     ld hl,6
     add hl,sp
     call _netchesszx_asm_mqtt_strlen8
-    ld e,l
-    ld d,0
-    pop hl
+    pop de
+    ld h,0
     add hl,de
+    pop af
+    jr nz,session_mv_ack_end
     ex de,hl
     ld hl,session_mv_sync_text
     ld bc,5
     ldir
+    jr session_mv_reply
+session_mv_ack_end:
+    push hl
+    ld hl,10
+    add hl,sp
+    call _netchesszx_asm_mqtt_strlen8
+    pop de
+    ld h,0
+    add hl,de
+    ld (hl),0
+session_mv_reply:
     pop hl
+    push hl
     call _session_tcp_reply
     jr session_mv_map
 session_mv_apply:

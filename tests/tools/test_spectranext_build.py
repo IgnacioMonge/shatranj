@@ -273,8 +273,12 @@ class SpectraNextBuildTests(unittest.TestCase):
         self.assertNotIn("max-allocs-per-node", tap_recipe)
         # One shared SDCC allocation budget for every target; no per-target
         # hard-coded value.
-        self.assertEqual(makefile.count("max-allocs-per-node"), 1)
+        self.assertEqual(makefile.count("-Cs--max-allocs-per-node"), 1)
         self.assertIn("-Cs--max-allocs-per-node$(MAX_ALLOCS_PER_NODE)", makefile)
+        self.assertEqual(
+            re.findall(r"max-allocs-per-node(?:[= ]\"?)?([^\s\"\\]+)", makefile),
+            ["$(MAX_ALLOCS_PER_NODE)"] * makefile.count("max-allocs-per-node"),
+        )
 
     def test_pageb_overlay_backend_contract(self):
         makefile = source("Makefile")

@@ -36,6 +36,7 @@ BOOT_SYMBOLS = (
     "frame_clock_frames",
     "ovl_close_overlay_file",
     "asset_filename",
+    "_asset_tap_known",
     "ovl_esx_open_readonly",
     "ovl_handle",
     "ovl_read_chunked",

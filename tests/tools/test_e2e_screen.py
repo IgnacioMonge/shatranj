@@ -116,6 +116,34 @@ class ScreenTest(unittest.TestCase):
         self.assertGreaterEqual(len(small), 50)
         self.assertEqual(small[next(k for k, v in small.items() if v == "O")], "O")
 
+    def test_row19_shifted_start(self) -> None:
+        enc = Encoder()
+        enc.text64(152, 37, "HELP  EDIT  START")
+        for scan in range(1, 7):
+            addr = ((152 + scan) & 0xC0) << 5 | ((152 + scan) & 7) << 8 | ((152 + scan) & 0x38) << 2 | 24
+            val = (enc.scr[addr] << 16) | (enc.scr[addr + 1] << 8) | enc.scr[addr + 2]
+            val = (val << 2) & 0xFFFFFF
+            enc.scr[addr] = (val >> 16) & 0xFF
+            enc.scr[addr + 1] = (val >> 8) & 0xFF
+            enc.scr[addr + 2] = val & 0xFF
+        lines = dict(screen.lines(bytes(enc.scr)))
+        self.assertEqual(lines[153], "HELP  EDIT START")
+        self.assertTrue(screen.has(screen.text(bytes(enc.scr)), "START"))
+
+        enc2 = Encoder()
+        enc2.text64(152, 37, "UPDATE  HELP  EDIT  START")
+        for scan in range(1, 7):
+            addr = ((152 + scan) & 0xC0) << 5 | ((152 + scan) & 7) << 8 | ((152 + scan) & 0x38) << 2 | 28
+            val = (enc2.scr[addr] << 16) | (enc2.scr[addr + 1] << 8) | enc2.scr[addr + 2]
+            val = (val << 2) & 0xFFFFFF
+            enc2.scr[addr] = (val >> 16) & 0xFF
+            enc2.scr[addr + 1] = (val >> 8) & 0xFF
+            enc2.scr[addr + 2] = val & 0xFF
+        lines2 = dict(screen.lines(bytes(enc2.scr)))
+        self.assertEqual(lines2[153], "UPDATE  HELP  EDIT START")
+        self.assertTrue(screen.has(screen.text(bytes(enc2.scr)), "UPDATE"))
+        self.assertTrue(screen.has(screen.text(bytes(enc2.scr)), "START"))
+
     def test_noise_is_dropped(self) -> None:
         scr = bytearray(6144)
         scr[100:132] = bytes(range(32))

@@ -12,6 +12,7 @@ from asm_harness import ROOT, required_tool, symbol_address
 from gen_overlay_atlas import build_header, write_table
 from gen_ui_layout import layout_asm
 from gen_assets import MENU_COLD_SLOT
+from pack_single_tap import DAT_BASE, OVL_BASE
 from package_classic_boot import BOOT_SYMBOLS, BOOT_TABLES
 
 UI_LAYOUT = layout_asm(ROOT / "src/spectrum/ui/layout_zx.h")
@@ -22,6 +23,20 @@ SIZES = [2048 if n in (6, 13) else 100 for n in range(29)]
 PAYLOADS = [bytes((n * 17 + i) & 255 for i in range(size))
             for n, size in enumerate(SIZES)]
 PORTS = (0x11, 0x13, 0x14, 0x16, 0x17)
+# Mode: failing F_SEEK, in order: DAT, OVL header, OVL preload, piece DAT.
+SEEK_FAULTS = {15: 1, 16: 2, 5: 3, 9: 4}
+
+# Attached TAP: drive, path, folder given to F_CHDIR, file name then opened.
+TAP_CASES = {
+    "tap-root": (0x40, b"/SHATRANJ.TAP", b"/", b"SHATRANJ.TAP"),
+    "tap-folder": (0x40, b"/games/shatranj.tap", b"/games/", b"shatranj.tap"),
+    "tap-renamed-drive": (0x48, b"/A/B.C/CHESS16.TAP", b"/A/B.C/", b"CHESS16.TAP"),
+    "tap-short": (0x40, b"/X/A.T", b"/X/", b"A.T"),
+    "tap-longest": (0x40, b"/X/ABCDEFGH.TAP", b"/X/", b"ABCDEFGH.TAP"),
+    "tap-too-long": (0x40, b"/X/ABCDEFGHI.TAP", b"/X/", b"SHATRANJ.TAP"),
+    "tap-drive-error": (0x48, b"/X/SHATRANJ.TAP", b"/X/", b"SHATRANJ.TAP"),
+    "tap-chdir-error": (0x40, b"/X/SHATRANJ.TAP", b"/X/", b"SHATRANJ.TAP"),
+}
 
 HARNESS = r"""
 ORG 0x7000
@@ -68,8 +83,7 @@ ovl_esx_open_readonly:
     inc (hl)
     ld a, (hl)
     cp 1
-    ld a, 7
-    ret z
+    jr z, open_ok
     ld a, (case_mode)
     cp 2
     jr z, open_error
@@ -79,7 +93,7 @@ ovl_esx_open_readonly:
     cp 3
     jr z, open_error
 open_ok:
-    ld hl, 0
+    ld hl, 0x5555                       ; the TAP starts with the program
     ld (file_pos), hl
     ld a, (opens)
     add a, 6
@@ -107,9 +121,18 @@ assets_success:
     ret
 _spectrum_uart_background_pump:
     ret
-asset_filename: DEFM "SHATRANJ.DAT", 0
-ovl_filename: DEFM "SHATRANJ.OVL", 0
+ovl_filename:
+asset_filename: DEFM "SHATRANJ.TAP", 0
+_asset_tap_known: DEFB 0
 case_mode: DEFB 0
+case_seek: DEFB 0                       ; the F_SEEK call that fails
+case_tap_error: DEFB 0
+case_tap_drive: DEFB 0                  ; 0: no TAP attached
+case_tap_path: DEFS 64
+tap_calls: DEFB 0
+tap_drive_set: DEFB 0
+tap_chdir_drive: DEFB 0
+tap_folder: DEFS 64
 case_lock: DEFB 0
 case_signature: DEFW 0
 file_pos: DEFW 0
@@ -122,6 +145,12 @@ rst8_handler:
     ld a, (hl)
     inc hl
     ex (sp), hl
+    cp 0x8b
+    jp z, fake_tapein
+    cp 0x89
+    jp z, fake_drive
+    cp 0xa9
+    jp z, fake_chdir
     cp 0x9f
     jp z, fake_seek
     cp 0x9d
@@ -162,11 +191,15 @@ read_ovl_copy:
     add hl, bc
     ld (file_pos), hl
     or a
-    jr io_done
+    jp io_done
 read_dat:
     ld a, (case_mode)
     cp 1
     jp z, io_error
+    ld hl, (file_pos)
+    ld a, h
+    or l
+    jp nz, io_error
     push bc
     push ix
     pop hl
@@ -177,6 +210,18 @@ zero_dat:
     ld a, b
     or c
     jr nz, zero_dat
+    ld a, (case_mode)
+    cp 14
+    jr z, read_dat_done
+    push ix
+    pop hl
+    ld de, 677
+    add hl, de
+    ex de, hl
+    ld hl, dat_fp
+    ld bc, 4
+    ldir
+read_dat_done:
     pop bc
     jr io_done
 read_piece_dat:
@@ -206,22 +251,38 @@ piece_dat_ok:
 fake_seek:
     ld hl, seeks
     inc (hl)
-    ld a, (trap_handle)                 ; only OVL (8) and piece DAT (9) seek
+    ld a, (case_seek)
+    cp (hl)
+    jr z, io_error
+    ld a, b
+    or a
+    jr nz, io_error
+    ld a, (trap_handle)                 ; DAT (7), OVL (8) and piece DAT (9)
     cp 8
-    jr z, seek_handle_ok
+    jr z, seek_ovl
+    cp 7
+    jr z, seek_dat
     cp 9
-    jp nz, io_error
-seek_handle_ok:
-    ld a, (case_mode)
-    cp 5
-    jp z, io_error
-    cp 9
-    jr nz, seek_ok
-    ld a, (trap_handle)
-    cp 9
-    jp z, io_error
+    jr nz, io_error
+seek_dat:
+    ld a, c
+    or a
+    jr nz, io_error
+    ld hl, -{dat_base}
+    add hl, de
+    jr nc, io_error
+    ex de, hl
+    jr seek_ok
+seek_ovl:
+    ld a, c
+    cp {ovl_segment}
+    jr nz, io_error
+    ld hl, -{ovl_offset}
+    add hl, de
+    jr nc, io_error
+    ex de, hl
 seek_ok:
-    ld (file_pos), de
+    ld (file_pos), de                   ; relative to the DAT or the OVL
     or a
     jr io_done
 io_error:
@@ -229,6 +290,54 @@ io_error:
 io_done:
     ld iy, 0xdead
     ret
+fake_tapein:
+    ld a, b
+    cp 2
+    jp nz, io_error
+    ld a, (trap_handle)
+    or a
+    jp nz, io_error
+    ld a, (case_tap_error)
+    cp 1
+    jp z, io_error
+    ld a, (case_tap_drive)
+    or a
+    jp z, io_done                       ; as esxDOS: NC, A = 0, no path
+    push ix
+    pop de
+    ld hl, case_tap_path
+    ld bc, 64
+    ldir
+    ld hl, tap_calls
+    set 0, (hl)
+    jp io_done
+fake_drive:
+    ld a, (trap_handle)
+    ld (tap_drive_set), a
+    ld hl, tap_calls
+    set 1, (hl)
+    ld a, (case_tap_error)
+    cp 2
+    jp z, io_error
+    or a
+    jp io_done
+fake_chdir:
+    ld a, (trap_handle)
+    ld (tap_chdir_drive), a
+    push ix
+    pop hl
+    ld de, tap_folder
+    ld bc, 64
+    ldir
+    ld hl, tap_calls
+    set 2, (hl)
+    ld a, (case_tap_error)
+    cp 3
+    jp z, io_error
+    ld a, (opens)
+    or a
+    jp nz, io_error                     ; too late: a file is already open
+    jp io_done
 
 test_start:
     di
@@ -395,6 +504,11 @@ no_piece_cache:
 reported:
     ld a, 10
     call emit_char
+    ld a, 'T'
+    call emit_char
+    call emit_tap
+    ld a, 10
+    call emit_char
 test_done:
     jp test_done
 fatal_report:
@@ -406,6 +520,13 @@ fatal_report:
     call emit_block
     ld a, 10
     jp emit_char
+emit_tap:
+    ld hl, tap_calls
+    ld de, 3 + 64
+    call emit_block
+    ld hl, asset_filename
+    ld de, 14
+    jr emit_block
 emit_observations:
     ld hl, 0x2000
     ld de, 32
@@ -494,10 +615,13 @@ def check_count(count: int) -> int:
         source.write_text(
             "PUBLIC " + ", ".join(constants) + "\n"
             + HARNESS.format(payload_size=sum(sizes), cold_size=MENU_COLD_SLOT,
-                             cache_size=len(piece_dat))
+                             cache_size=len(piece_dat), dat_base=DAT_BASE,
+                             ovl_segment=OVL_BASE >> 16,
+                             ovl_offset=OVL_BASE & 0xFFFF)
             + "\nclassic_boot_frame_clock_isr:\n    "
             + "\n    ".join(isr) + "\novl_read_chunked:" + reader
             + "\ndump_table:\n" + dump_table + "\n    DEFB 0\n"
+            + "\ndat_fp:\n    DEFB ovl_atlas_fingerprint_0, ovl_atlas_fingerprint_1, ovl_atlas_fingerprint_2, ovl_atlas_fingerprint_3\n"
             + '\nfile_image:\n    BINARY "file.ovl"\n'
             + '\npiece_dat:\n    BINARY "piece.dat"\n'
             + "ASSERT $ < 0xc000\n"
@@ -542,6 +666,8 @@ def check_count(count: int) -> int:
             ("plus3-signature", "zx128", 0, 0, 0x3a7f, None, 1),
             ("unknown-rom", "zx128", 0, 0, 0x397f, None, 2),
             ("dat-read-error", "standard", 1, 0, 0, None, 0),
+            ("dat-fingerprint-mismatch", "standard", 14, 0, 0, None, 0),
+            ("dat-seek-error", "standard", 15, 0, 0, None, 0),
             ("seek-fallback", "zx128", 5, 0, 0, None, 0),
             ("short-preload-fallback", "zx128", 6, 0, 0, None, 0),
             ("read-preload-fallback", "zx128", 7, 0, 0, None, 0),
@@ -549,15 +675,24 @@ def check_count(count: int) -> int:
         cases += [(f"piece-fault-{mode}", "zx128", mode, 0, 0, None, 2)
                   for mode in (8, 9, 10, 11, 12, 13)]
         for model in ("standard", "zx128"):
-            for mode in (2, 3, 4):
+            for mode in (2, 3, 4, 16):
                 cases.append((f"header-{mode}-{model}", model, mode,
                               0, 0, None, None))
             for byte in range(4):
                 cases.append((f"fingerprint-{byte}-{model}", model, 0,
                               0, 0, byte, None))
+        cases += [(name, "standard", 0, 0, 0, None, 0)
+                  for name in (*TAP_CASES, "tap-query-error")]
         for name, model, mode, locked, signature, bad_byte, flag in cases:
             trial = bytearray(image)
-            for label, data in (("case_mode", bytes([mode])),
+            drive, path, folder, opened = TAP_CASES.get(
+                name, (0, b"", b"", b"SHATRANJ.TAP"))
+            tap_error = {"tap-query-error": 1, "tap-drive-error": 2, "tap-chdir-error": 3}.get(name, 0)
+            for label, data in (("case_tap_error", bytes([tap_error])),
+                                ("case_tap_drive", bytes([drive])),
+                                ("case_tap_path", path),
+                                ("case_mode", bytes([mode])),
+                                ("case_seek", bytes([SEEK_FAULTS.get(mode, 0)])),
                                 ("case_lock", bytes([locked])),
                                 ("case_signature", signature.to_bytes(2, "little"))):
                 address = symbol_address(symbols, label) - 0x6800
@@ -587,14 +722,20 @@ def check_count(count: int) -> int:
                 assert snapshot[32:] == b"\x7c\x82\x80\x7c", (name, "OVL?")
                 assert observed[8] == 2, (name, observed)
                 assert observed[9] == (1 if mode == 2 else 2), (name, observed)
-                assert observed[10] == (0 if mode == 2 else 1), (name, observed)
-                assert observed[11] == 0, (name, "preloaded invalid bundle")
+                assert observed[10] == (0 if mode in (2, 16) else 1), (name, observed)
+                assert observed[11] == (1 if mode == 2 else 2), (name, "preloaded invalid bundle")
                 continue
+            tap = bytes.fromhex(re.search(r"^T([0-9A-F]+)$", result.stdout, re.M)[1])
+            assert tap[:3] == (bytes((7, drive, drive)) if drive else bytes(3)), (name, tap)
+            assert tap[3:67].split(b"\0")[0] == folder, (name, tap)
+            assert tap[67:80].split(b"\0")[0] == opened, (name, tap)
+            assert tap[80] == bool(drive and not tap_error and name != "tap-too-long"), (name, tap)
             word = lambda offset: int.from_bytes(observed[offset:offset + 2], "little")
-            assert word(0) == (0 if mode == 1 else 1), (name, observed)
+            assert word(0) == (0 if mode in (1, 14, 15) else 1), (name, observed)
             assert word(2) == 0xfd00 and word(6) == 0x1357, (name, observed)
             assert word(12) == 0x5c3a and observed[14] == flag, (name, observed)
-            if mode == 1:
+            if mode in (1, 14, 15):
+                assert observed[8] == observed[9] == observed[11] == 1, (name, observed)
                 assert observed[4] == 0x3f and observed[5] == 0, (name, observed)
                 continue
             assert observed[4] == 0xfe and observed[5] == 4, (name, observed)
@@ -604,6 +745,8 @@ def check_count(count: int) -> int:
             assert observed[15] == piece_ready, (name, count, observed)
             assert observed[8] == 2 + piece_attempt, (name, count, observed)
             assert observed[9] == 2 + (piece_attempt and mode != 8), (name, observed)
+            preload = model == "zx128" and not locked
+            assert observed[11] == 2 + preload + (piece_attempt and mode != 8), (name, observed)
             piece_reads = (0 if not piece_attempt or mode in (8, 9) else
                            1 if mode in (10, 11) else 4)
             assert observed[22] == piece_reads, (name, observed)
@@ -624,7 +767,7 @@ def check_count(count: int) -> int:
                     tail = piece_dat[(bank - 1) * 384] if 1 <= bank <= written else 0xa5
                     assert block[29] == tail, (name, bank, "slot overrun")
             elif mode == 0:
-                assert observed[10] == 1 and observed[11] == 0, (name, observed)
+                assert observed[10] == 1, (name, observed)
             else:
                 assert observed[10] == (1 if mode == 5 else 3), (name, observed)
     return len(cases)
@@ -667,7 +810,7 @@ def main() -> None:
     check_theme_one_badge()
     cases = sum(check_count(count) for count in (27, 28, 29))
     print(f"[OK] Classic boot: {cases} cases; atlas 27/28/29, optional DAT faults, "
-          "48K, paging lock, both 128K "
+          "48K, paging lock, attached TAP path, both 128K "
           "copy modes, five real banks, IM2, IY/SP and OVL fingerprint/faults")
 
 

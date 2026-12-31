@@ -3342,45 +3342,47 @@ static void check_loaded_timers_survive_application(void)
 static void check_restore_orientation(void)
 {
     netchesszx_save_meta_t meta = { 0 };
+    uint8_t role;
     uint8_t host_color;
     uint8_t flipped;
 
     spectrum_board_reset();
     spectrum_board_snapshot_save(&restore_snapshot);
-    for (host_color = NETCHESSZX_COLOR_WHITE;
-         host_color <= NETCHESSZX_COLOR_BLACK; ++host_color) {
-        netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
-                                     NETCHESSZX_TRANSPORT_DIRECT,
-                                     host_color);
-        meta.host_color = netchesszx_session_identity_host_color();
-        for (flipped = 0u; flipped <= 1u; ++flipped) {
-            meta.view_flags = flipped ? NETCHESSZX_SAVE_VIEW_FLIPPED : 0u;
-            host_board_flipped = (uint8_t)!flipped;
-            SESSION_APP_APPLY_LOADED(&meta);
-            check(host_board_flipped == flipped,
-                  "offline load restores saved board orientation");
+    for (role = NETCHESSZX_SESSION_ROLE_HOST;
+         role <= NETCHESSZX_SESSION_ROLE_JOIN; ++role) {
+        for (host_color = NETCHESSZX_COLOR_WHITE;
+             host_color <= NETCHESSZX_COLOR_BLACK; ++host_color) {
+            uint8_t expected;
+            netchesszx_save_meta_t session_app_meta;
 
-            host_board_flipped = (uint8_t)!flipped;
-            check(spectrum_restore_build_b64(&restore_snapshot, &meta,
-                                             restore_b64_pending),
-                  "local restore orientation fixture encodes");
-            netchesszx_session_state.restore_rx_mask = RESTORE_TX_AWAIT_ACK;
-            (void)session_control_handle_event(
-                NETCHESSZX_SESSION_EVENT_RESTORE_RA,
-                (char *)NETCHESS_PROTO_RESTORE_RA);
-            check(host_board_flipped == flipped,
-                  "agreed local restore restores saved board orientation");
-        }
-        {
-            netchesszx_save_meta_t session_app_meta = meta;
-            uint8_t local_view = (uint8_t)!netchesszx_local_is_white();
+            netchesszx_session_configure(role, NETCHESSZX_TRANSPORT_DIRECT,
+                                         host_color);
+            expected = (uint8_t)!netchesszx_local_is_white();
+            meta.host_color = netchesszx_session_identity_host_color();
+            for (flipped = 0u; flipped <= 1u; ++flipped) {
+                meta.view_flags = flipped ? NETCHESSZX_SAVE_VIEW_FLIPPED : 0u;
+                host_board_flipped = (uint8_t)!expected;
+                SESSION_APP_APPLY_LOADED(&meta);
+                check(host_board_flipped == expected,
+                      "local load orients board to local player color");
 
-            session_app_meta.view_flags = local_view
-                ? 0u : NETCHESSZX_SAVE_VIEW_FLIPPED;
-            host_board_flipped = local_view;
-            SESSION_APP_RESTORE_APPLY();
-            check(host_board_flipped == local_view,
-                  "remote restore preserves local player board orientation");
+                host_board_flipped = (uint8_t)!expected;
+                check(spectrum_restore_build_b64(&restore_snapshot, &meta,
+                                                 restore_b64_pending),
+                      "local restore orientation fixture encodes");
+                netchesszx_session_state.restore_rx_mask = RESTORE_TX_AWAIT_ACK;
+                (void)session_control_handle_event(
+                    NETCHESSZX_SESSION_EVENT_RESTORE_RA,
+                    (char *)NETCHESS_PROTO_RESTORE_RA);
+                check(host_board_flipped == expected,
+                      "agreed local restore orients board to local player color");
+
+                session_app_meta = meta;
+                host_board_flipped = (uint8_t)!expected;
+                SESSION_APP_RESTORE_APPLY();
+                check(host_board_flipped == expected,
+                      "remote restore orients board to local player color");
+            }
         }
     }
 }
@@ -3436,8 +3438,8 @@ static void check_restore_ula_presentation(void)
                     }
                     check(host_ula3d_suspended == (uint8_t)(mode && panel),
                           "LOAD/RESTORE keeps ULA board visible or its panel suspended");
-                    check(host_board_flipped == (remote ? flipped : !flipped),
-                          "ULA remote restore keeps orientation; LOAD applies saved view");
+                    check(host_board_flipped == 0u,
+                          "ULA LOAD/RESTORE aligns board orientation with local player");
                     check(memcmp(spectrum_board_cells(), restore_snapshot.cells,
                                  sizeof restore_snapshot.cells) == 0,
                           "ULA LOAD/RESTORE applies the decoded board");
@@ -4289,7 +4291,7 @@ static void check_move_blocked_during_load_pending(void)
               netchesszx_session_state.game_ply == 1u &&
               netchesszx_session_state.restore_rx_mask == RESTORE_TX_PENDING &&
               trace.count == 1u &&
-              strcmp(trace.observations[0].payload, "ACK 1") == 0,
+              strcmp(trace.observations[0].payload, "ACK 1 e2e4") == 0,
           "A5 DIRECT duplicate MOVE during local RQ pending still ACKs");
 
     /* Fresh MOVE during remote RESTORE_RX_RECEIVE (0x10) also NACKs BUSY. */
@@ -4316,6 +4318,168 @@ static void check_move_blocked_during_load_pending(void)
               trace.count >= 1u &&
               strcmp(trace.observations[trace.count - 1u].payload, "ACK 1") == 0,
           "A5 DIRECT fresh MOVE after RESTORE_RX_APPLIED is accepted");
+    host_trace = 0;
+}
+
+static void check_audit_spectrum_session_fixes(void)
+{
+    DirectParityTrace trace;
+    netchesszx_session_ping_t ping;
+    char move1[] = "MOVE 1 e2e4";
+    char ack_move[] = "ACK 1 e2e4";
+    char ack_bare[] = "ACK 1";
+    char nack_busy[] = "NACK RESET BUSY";
+    char nack_bare[] = "NACK RESET";
+    char reset_msg[] = "RESET";
+    char rq_msg[] = "RQ";
+    uint8_t rc;
+
+    host_trace = &trace;
+    host_failed = 0u;
+    host_fail_length = 0u;
+
+    /* Item 1: MOVE 1 during CONTROL_PENDING_RESET at ply 2 replies NACK 1 BUSY. */
+    memset(&trace, 0, sizeof(trace));
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    confirm_action = CONFIRM_NONE;
+    local_turn = 0u;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_BLACK);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_status_active = 1u;
+    netchesszx_session_state.game_ply = 2u;
+    netchesszx_session_state.control_pending = CONTROL_PENDING_RESET;
+    netchesszx_session_ping_reset(&ping);
+    trace.count = 0u;
+    rc = session_move_event(NETCHESSZX_SESSION_EVENT_MOVE, move1, &ping);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.game_ply == 2u &&
+              trace.count == 1u &&
+              strcmp(trace.observations[0].payload, "NACK 1 BUSY") == 0,
+          "item1 Spectrum MOVE 1 during RESET replies NACK 1 BUSY");
+
+    /* Item 3: RESET during resign_pending (even with game_over) replies BUSY. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    confirm_action = CONFIRM_NONE;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_over = 1u;
+    netchesszx_session_state.resign_pending = 1u;
+    trace.count = 0u;
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESET, reset_msg);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              confirm_action == CONFIRM_NONE &&
+              trace.count == 1u &&
+              strcmp(trace.observations[0].payload, "NACK RESET BUSY") == 0,
+          "item3 Spectrum RESET during resign_pending replies BUSY without prompt");
+
+    /* Item 4: ACK 1 e2e4 ignored during TAKEBACK 1; bare ACK 1 accepted. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    confirm_action = CONFIRM_NONE;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_status_active = 1u;
+    spectrum_board_reset();
+    takeback_snapshot_save(1u);
+    takeback_snapshot_local = 1u;
+    netchesszx_session_state.game_ply = 1u;
+    netchesszx_session_state.takeback_pending_ply = 1u;
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_ACK_MOVE, ack_move);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.takeback_pending_ply == 1u &&
+              netchesszx_session_state.game_ply == 1u,
+          "item4 Spectrum ignores ACK 1 e2e4 during TAKEBACK 1");
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_ACK_MOVE, ack_bare);
+    check(rc == SESSION_DISPATCH_HANDLED_LIVE &&
+              netchesszx_session_state.takeback_pending_ply == 0u &&
+              netchesszx_session_state.game_ply == 0u,
+          "item4 Spectrum accepts bare ACK 1 for TAKEBACK 1");
+
+    /* Item 5: NACK RESET BUSY in OVER keeps session; bare NACK RESET exits. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    confirm_action = CONFIRM_NONE;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_over = 1u;
+    netchesszx_session_state.control_pending = CONTROL_PENDING_RESET;
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_NACK_RESET, nack_busy);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              netchesszx_session_state.control_pending == 0u,
+          "item5 Spectrum NACK RESET BUSY in OVER keeps session");
+    netchesszx_session_state.control_pending = CONTROL_PENDING_RESET;
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_NACK_RESET, nack_bare);
+    check(rc == SESSION_DISPATCH_EXIT,
+          "item5 Spectrum bare NACK RESET in OVER ends session");
+
+    /* Item 7: RESTORE RQ supersedes CONFIRM_RESTART_GAME on host. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_over = 1u;
+    confirm_action = CONFIRM_RESTART_GAME;
+    trace.count = 0u;
+    rc = session_control_handle_event(NETCHESSZX_SESSION_EVENT_RESTORE_RQ, rq_msg);
+    check(rc == SESSION_DISPATCH_HANDLED &&
+              confirm_action == CONFIRM_RESTORE_ACCEPT &&
+              (trace.count == 0u ||
+               strcmp(trace.observations[0].payload, "RN") != 0),
+          "item7 Spectrum RQ supersedes CONFIRM_RESTART_GAME");
+
+    /* Item 11: pressing S at game over with Help open restores side panels. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_over = 1u;
+    confirm_action = CONFIRM_RESTART_GAME;
+    host_about_visible = 0u;
+    host_side_panels_visible = 0u;
+    check(process_local_key('s') && host_about_visible == 3u &&
+              !spectrum_help_active() && host_side_panels_visible,
+          "item11 S at game over closes Help and restores side panels");
+    check(process_local_key('x') && !host_about_visible && host_side_panels_visible,
+          "item11 closing stats keeps side panels restored");
+
+    /* Item 12 (DIRECT): opponent disconnect with Help open restores side panels. */
+    host_about_visible = 0u;
+    host_side_panels_visible = 0u;
+    handle_opponent_disconnected();
+    check(!spectrum_help_active() && host_side_panels_visible,
+          "item12 DIRECT disconnect closes Help and restores side panels");
+
+    /* Item 12 (MQTT): peer reset wait with Help open closes Help and restores panels. */
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_MQTT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    host_about_visible = 0u;
+    host_side_panels_visible = 0u;
+    mqtt_peer_reset_wait_state();
+    check(!spectrum_help_active() && host_side_panels_visible,
+          "item12 MQTT peer disconnect closes Help and restores side panels");
+
+    /* Item 13: closing page at game over on host arms CONFIRM_RESTART_GAME, not wait. */
+    memset(&netchesszx_session_state, 0, sizeof(netchesszx_session_state));
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST,
+                                 NETCHESSZX_TRANSPORT_DIRECT,
+                                 NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_peer_mark_ready();
+    netchesszx_session_state.game_over = 1u;
+    confirm_action = CONFIRM_NONE;
+    host_about_visible = 1u;
+    check(process_local_key('x') && !host_about_visible &&
+              confirm_action == CONFIRM_RESTART_GAME,
+          "item13 closing page at OVER on host arms CONFIRM_RESTART_GAME");
     host_trace = 0;
 }
 
@@ -4379,6 +4543,7 @@ int main(int argc, char **argv)
     check_direct_guest_disconnect_forgets_side();
     check_disconnect_clears_cursor();
     check_move_blocked_during_load_pending();
+    check_audit_spectrum_session_fixes();
     for (i = 0u; i < direct_parity_scenario_count; ++i) {
         const DirectParityScenario *scenario = &direct_parity_scenarios[i];
 

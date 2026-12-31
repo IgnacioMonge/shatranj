@@ -8,6 +8,7 @@ from pathlib import Path
 
 from test_classic_boot import assemble
 from asm_harness import ROOT, required_tool, symbol_address
+from pack_single_tap import DAT_BASE
 
 
 HARNESS = r"""
@@ -21,6 +22,7 @@ DEFC asset_piece_offset = 889
 DEFC piece_sprite_set_size = 384
 DEFC piece_set_extra_offset = 1273
 DEFC ovl_atlas_count = {count}
+DEFC classic_dat_base = {dat_base}
 INCLUDE "asm/esxdos/classic_bank_layout.inc"
 
 test_start:
@@ -151,14 +153,17 @@ rst8_handler:
     ldir
     jr io_done
 seek:
-    ld (file_pos), de
+    ld hl, -classic_dat_base            ; DAT offset, or garbage past 64K
+    add hl, de
+    add hl, bc
+    ld (file_pos), hl
     ld hl, metadata + 3
     inc (hl)
 io_done:
     ld iy, 0xdead
     or a
     ret
-asset_filename: DEFM "SHATRANJ.DAT", 0
+asset_filename: DEFM "SHATRANJ.TAP", 0
 set_banks: DEFB 0x13, 0x14, 0x16
 set_banks_end:
 file_pos: DEFW 0
@@ -244,7 +249,7 @@ def main():
         for count, flag, ready in cases:
             path = work / "vector.asm"
             path.write_text(HARNESS.format(count=count, flag=flag, ready=ready,
-                                          calls=calls)
+                                          calls=calls, dat_base=DAT_BASE)
                             + "\nassets_success:" + results
                             + "\nassets_fail:" + failure
                             + "\n_netchesszx_piece_set_load:" + piece
@@ -289,7 +294,8 @@ def main():
             "    call capture"
         )
         path = work / "vector_di.asm"
-        path.write_text(HARNESS.format(count=27, flag=2, ready=1, calls=di_calls)
+        path.write_text(HARNESS.format(count=27, flag=2, ready=1, calls=di_calls,
+                                       dat_base=DAT_BASE)
                         + "\nassets_success:" + results
                         + "\nassets_fail:" + failure
                         + "\n_netchesszx_piece_set_load:" + piece

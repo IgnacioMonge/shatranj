@@ -35,6 +35,14 @@ ALLOWED = {
                                   "(classic_think_at + 31), which holds that RAM "
                                   "while the engine runs; a label linked there "
                                   "only shares the address"),
+    "computer_load_done": (ANY, "calls net_invalidate in the THINK image "
+                                "(classic_think_at + 47) to clear bank 5 after loading it"),
+    "computer_net_ensure": (ANY, "calls net_check_sig in the THINK image "
+                                 "(classic_think_at + 39), loaded by _computer_load"),
+    "cne_reload": (ANY, "calls net_load_stream in the THINK image "
+                        "(classic_think_at + 50), loaded by _computer_load"),
+    "cne_fail": (ANY, "calls net_invalidate in the THINK image "
+                      "(classic_think_at + 47), loaded by _computer_load"),
     "ovl_atlas_table": (ANY, "generated data (gen_overlay_atlas.py): file "
                              "boundaries, which sources() cannot see as a table"),
     "__Restart_2": (("_main",), "main() waits in computer_play(), which returns the "
@@ -69,6 +77,8 @@ ALLOWED = {
                                         "_spectrum_net_clock_retry_cancel",
                                         "_spectrum_net_clock_retry_start",
                                         "_spectrum_net_sync_time"), "Setup only"),
+    "_spectrum_update_on_boot": (ANY, "Boot preflight updater runs before Setup and GAME: CPU; borrows and restores 0x9000..0xB5FF like computer_bridge"),
+    "_spectrum_update_manual": (ANY, "Setup UPD menu runs only in Setup, never during GAME: CPU; borrows and restores 0x9000..0xB5FF like computer_bridge"),
     "_netchesszx_session_direct_send_hello": (("_spectrum_net_send_text",), NETWORK),
     "_session_begin_link": (("_handle_opponent_disconnected",
                              "_netchesszx_session_direct_send_hello"), NETWORK),
@@ -78,8 +88,13 @@ ALLOWED = {
                                       "after a failed send, and in a CPU game every "
                                       "send succeeds"),
     "_session_presence_reset_ping": (("_netchesszx_session_ping_reset",), NETWORK),
+    "_netchesszx_session_mqtt_start": (("_spectrum_net_mqtt_connect",), NETWORK),
     "pkey_transfer": (("_restore_cancel_pending_request",),
                       "no board transfer is pending in a CPU game"),
+    "_cursor_select_or_move": (("_game_start_local",),
+                               "CPU game starts active (game_status_active == 1)"),
+    "isub_takeback_busy": (("_game_start_local",),
+                           "CPU game starts active (game_status_active == 1)"),
     "session_cfm_cleanup": (("_session_mqtt_failure_cleanup",),
                             "after a failed send, and in a CPU game every send succeeds"),
     "session_cfm_takeback": (("_send_takeback_wire",), NO_TAKEBACK),
@@ -93,12 +108,14 @@ ALLOWED = {
     "session_ctl_game_start": (("_netchesszx_session_mqtt_can_accept_game_start",),
                                NO_PEER),
     "session_ctl_move_prefix": (("_apply_takeback_snapshot", "_parse_u16"), NO_PEER),
+    "session_ctl_tk_reply": (("_apply_takeback_snapshot",), NO_PEER),
     "session_ctl_takeback": (("_parse_u16",), NO_PEER),
     "session_ctl_move_reply": (("_session_tcp_move_reply",), NO_PEER),
     "session_ctl_rejected": (("_notify_control_timeout",),
                              "only for a request cancelled by its timeout"),
     "session_ctl_start_busy": (("_send_busy_move_reply",), NO_PEER),
     "session_ctl_start_valid": (("_session_send_mach",), NO_PEER),
+    "sr_pgn_next": (("sr_loop", "sr_owner"), "Setup's offline review, unreachable during GAME: CPU"),
 }
 # Overlays that a CPU game never loads.
 COLD_OVERLAYS = {

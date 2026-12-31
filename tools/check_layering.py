@@ -272,7 +272,7 @@ GAME_LOWRAM_OWNER = "src/spectrum/game_lowram.h"
 TURN_STATS_LAYOUT_OWNER = "src/common/stats/turn_stats.h"
 PLATFORM_PROTOCOL_OWNER = "src/common/protocol/platform_protocol.h"
 OVERLAY_CONTEXT_OWNER = "src/spectrum/overlay/overlay_context.h"
-LOWRAM_LITERAL_RE = re.compile(r"\b0x5[0-9A-Fa-f]{3}\b")
+LOWRAM_LITERAL_RE = re.compile(r"\b0x5[0-9A-Fa-f]{3}[uU]?\b")
 C_INT_RE = r"(?:0x[0-9A-Fa-f]+|[0-9]+)[uU]?"
 LOWRAM_DEFINE_RE = re.compile(rf"^#define\s+([A-Z0-9_]+)\s+({C_INT_RE})\b")
 ASM_EQU_RE = re.compile(rf"^\s*([A-Za-z0-9_]+)\s+EQU\s+({C_INT_RE})\b")
@@ -434,7 +434,7 @@ EXTERN_VAR_RE = re.compile(
 
 
 def is_fixed_lowram_literal(token: str) -> bool:
-    value = int(token, 16)
+    value = int(token.rstrip("uU"), 16)
     return 0x5CB6 <= value <= 0x5FFF
 
 

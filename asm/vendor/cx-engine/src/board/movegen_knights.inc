@@ -1,0 +1,32 @@
+gfs_knights:
+    ld a,c
+    add a,-33
+    ld l,a
+    call gx_one                   ; conserva L: la pareja esta a dos casillas
+    inc l
+    inc l
+    call gx_one
+    ld a,c
+    add a,-18
+    ld l,a
+    call gx_one
+    ld a,c
+    add a,-14
+    ld l,a
+    call gx_one
+    ld a,c
+    add a,14
+    ld l,a
+    call gx_one
+    ld a,c
+    add a,18
+    ld l,a
+    call gx_one
+    ld a,c
+    add a,31
+    ld l,a
+    call gx_one
+    inc l
+    inc l
+    call gx_one
+    jp cg_next

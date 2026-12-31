@@ -22,6 +22,7 @@ from pathlib import Path
 from asm_harness import ROOT, required_tool, symbol_address
 from test_classic_boot import UI_LAYOUT
 import gen_overlay_atlas as atlas
+from pack_single_tap import OVL_BASE
 from package_classic_boot import BOOT_SYMBOLS
 
 REGIONS = [(0x2000, 64), (0x2800, 64), (0x3000, 64), (0x3800, 64),
@@ -427,10 +428,11 @@ ovl_close:
     inc (hl)
     or a
     ret
-ovl_filename: DEFM "SHATRANJ.OVL", 0
+asset_filename: DEFM "SHATRANJ.TAP", 0
 ovl_handle: DEFB 0
 ovl_div_ready: DEFB 0
-case_mode: DEFB {mode}              ; 1 open, 2 2nd seek, 3 2nd read error, 4 short 2nd read
+case_mode: DEFB {mode}              ; 1 open, 2 2nd overlay seek, 3 2nd read error,
+                                    ; 4 short 2nd read, 5 seek on open
 opens: DEFB 0
 closes: DEFB 0
 reads: DEFB 0
@@ -462,14 +464,25 @@ rst8_rom:
 fake_seek:
     ld hl, seeks
     inc (hl)
+    ld a, b                         ; every OVL offset is past 64K
+    or a
+    jr nz, fail_carry
+    ld a, c
+    cp {ovl_segment}
+    jr nz, fail_carry
     ld a, (case_mode)
+    cp 5
+    jr z, fail_carry
     cp 2
     jr nz, seek_go
     ld a, (hl)
-    cp 2
+    cp 3
     jr z, fail_carry
 seek_go:
-    ld (file_pos), de
+    ld hl, -{ovl_offset}
+    add hl, de
+    jr nc, fail_carry
+    ld (file_pos), hl
     or a
     ret
 fake_read:
@@ -556,11 +569,12 @@ BOOT_CASES = [
     ("128k-paging", 16, 1, 0, 0, None),
     ("open-error", 16, 0, 1, 0, False),
     ("seek-error", 16, 0, 2, 0, False),
+    ("open-seek-error", 16, 0, 5, 0, False),
     ("read-error", 16, 0, 3, 0, False),
     ("short-read", 16, 0, 4, 0, False),
     ("unwritable-ram", 16, 0, 0, 1, False),
 ]
-KEEP = ("ovl_esx_open_readonly", "ovl_handle", "ovl_close", "ovl_filename",
+KEEP = ("ovl_esx_open_readonly", "ovl_handle", "ovl_close", "asset_filename",
         "ovl_div_ready")
 # The capsule asserts where these live (as in test_classic_boot_3d.py).
 PLACED = {
@@ -607,7 +621,9 @@ def check_boot(work: Path) -> int:
         (work / "harness.asm").write_text(
             "PUBLIC " + ", ".join(names) + "\n"
             + BOOT_HARNESS.format(dummies=dummies, flag=flag, mode=mode,
-                                  store_size=STORE_SIZE, preload=preload)
+                                  store_size=STORE_SIZE, preload=preload,
+                                  ovl_segment=OVL_BASE >> 16,
+                                  ovl_offset=OVL_BASE & 0xFFFF)
             + model_text(mask, 0, unwritable))
         assemble([required_tool("z80asm"), "-b", "-m", f"-O={work}", "-o=harness.bin",
                   f"-I={work}", str(work / "harness.asm")], ROOT)
@@ -670,7 +686,7 @@ def check_boot(work: Path) -> int:
             assert store[region_offset(5)] == bank, (name, bank, "NMI shadow")
         if not fills:
             continue
-        assert (byte("reads"), byte("seeks")) == (16, 16), name
+        assert (byte("reads"), byte("seeks")) == (16, 17), name
         for ovl_id, slot in enumerate(slots):
             if not slot:
                 continue

@@ -173,7 +173,15 @@ def main() -> None:
                 pend=0x80)
         assert s["TMP"] == journal_body(full) and s["NEW"] is None, s
         assert (s["count"], s["crc"]) == link(full), s
-    print("[OK] journal recovery link: 16 scenarios")
+
+        # Item 9: 0-byte orphan .STJ is unlinked and replaced by SAVE; non-empty .STJ is never clobbered.
+        s = run("save_replaces_empty_stj", [("save", "01")],
+                files={"STJ": b""}, pend=0x80)
+        assert s["steps"][0][0] == 1 and s["STJ"] and s["STJ"][:4] == b"STJ2", s
+        s = run("save_preserves_nonempty_stj", [("save", "01")],
+                files={"STJ": b"KEEP"}, pend=0x80)
+        assert s["steps"][0][0] == 0 and s["STJ"] == b"KEEP", s
+    print("[OK] journal recovery link: 18 scenarios")
 
 
 if __name__ == "__main__":

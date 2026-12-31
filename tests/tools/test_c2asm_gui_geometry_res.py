@@ -492,9 +492,9 @@ FLASH_CASES = [
 
 
 def run_target(label: str, defines: tuple[str, ...]) -> int:
-    # SpectraNext applies moves in GUI_LOG, which flashes through the
+    # Classic and SpectraNext apply moves in GUI_LOG, flashing through the
     # resident spectrum_gui_flash_square(row, col) wrapper instead.
-    spxn = "-DNETCHESSZX_SPECTRANEXT" in defines
+    spxn = ("-DNETCHESSZX_SPECTRANEXT" in defines) or ("-DNETCHESSZX_CLASSIC_BOOT" in defines)
     last = "spectrum_gui_flash_square" if spxn else "spectrum_gui_apply_move"
     with tempfile.TemporaryDirectory(prefix="c2asm_gui_geometry_") as name:
         tmp = Path(name)

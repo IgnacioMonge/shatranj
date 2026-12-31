@@ -316,8 +316,8 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
             # file; neither makes /SYS.
             asm_defines=()
             if xfs_overlay
-            else ("-DESX_NO_MKDIR",) if stj_saveload
-            else ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+            else () if stj_saveload
+            else ("-DESX_NO_CREATE_NEW",),
         ),
         OverlaySpec(
             "RESTORE",
@@ -396,7 +396,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                 (),
                 esx_common,
                 SPXN_XFS_LOCAL_SYMBOLS if xfs_overlay else (),
-                asm_defines=() if xfs_overlay else ("-DESX_NO_MKDIR",),
+                asm_defines=(),
             )
         )
     # SpectraNext keeps TIME at id 17 and LINK at 18 (ATLAS_EXTRA="TIME LINK
@@ -446,7 +446,7 @@ def overlay_specs(env: dict[str, str]) -> list[OverlaySpec]:
                               "src/spectrum/overlay/restore_codec.inc")
                 + (journal_replay if recovery_replay else ()),
                 xfs_locals,
-                () if xfs_overlay else ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+                () if xfs_overlay else ("-DESX_NO_CREATE_NEW",),
             )
         )
     study_extra = set(env_value(env, "ATLAS_EXTRA").split())

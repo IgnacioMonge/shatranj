@@ -88,6 +88,8 @@ def stubs(_label: str) -> list[Stub]:
         Stub("spectrum_setup_apply_initial_view"),
         Stub("spectrum_gui_animate_board_pieces"),
         Stub("status_show_phase", "L"),
+        Stub("spectrum_update_take_notice"),
+        Stub("spectrum_update_pulse"),
         Stub("suppress_current_key"),
         Stub("spectrum_input_poll_event"),
         Stub("spectrum_net_runtime_wait_frame"),
@@ -263,6 +265,7 @@ def cases(label: str) -> list[Case]:
     )
     for idx, (load_ok, online, cfg, view_rej, cpu, dirty) in enumerate(setup_combos):
         lm, co, vis, role = lobby_variants[idx % len(lobby_variants)]
+        upd_notice = (idx & 1) if label != "SpectraNext" else 0
         seq = [(load_ok, {})]
         if not load_ok:
             seq.append((1, {}))
@@ -275,7 +278,9 @@ def cases(label: str) -> list[Case]:
                 (0, {}),  # status_show_phase
             ]
         )
-        if cfg in (4, 5) or not view_rej:
+        if label != "SpectraNext":
+            seq.append((upd_notice, {}))  # spectrum_update_take_notice
+        if cfg in (4, 5) or (not view_rej and (not online or not upd_notice)):
             seq.append((0, {}))
         seq.extend(
             [
@@ -284,6 +289,8 @@ def cases(label: str) -> list[Case]:
                 (0, {}),  # poll 0 -> wait_frame
             ]
         )
+        if label != "SpectraNext":
+            seq.append((0, {}))  # spectrum_update_pulse
         if label == "SpectraNext":
             seq.append((0, {}))  # setup_lobby_sync
         seq.extend(

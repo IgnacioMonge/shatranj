@@ -1855,22 +1855,22 @@ bool runTakebackSecondRequestPromptsCase()
         box1->button(QMessageBox::Yes)->click();
         QElapsedTimer sinceFirstAnswer;
         sinceFirstAnswer.start();
-        if (!waitMqttPayload(QByteArrayLiteral("ACK 1"))) {
-            std::fputs("FAIL: F1 MQTT first TAKEBACK 1 did not send ACK 1\n", stderr);
+        if (!waitMqttPayload(QByteArrayLiteral("ACK 1 TK"))) {
+            std::fputs("FAIL: F1 MQTT first TAKEBACK 1 did not send ACK 1 TK\n", stderr);
             return false;
         }
         if (withDup) {
             // R4: illegal MOVE 1 rejected (NACK 1 ILLEGAL) must NOT clobber
-            // the duplicate TAKEBACK 1 -> ACK 1 replay while position is ply 0.
+            // the duplicate TAKEBACK 1 -> ACK 1 TK replay while position is ply 0.
             window.testFeedMqtt("w2b", "MOVE 1 e2e5 e5", false);
             if (!waitMqttPayload(QByteArrayLiteral("NACK 1 ILLEGAL"))) {
                 std::fputs("FAIL: R4 MQTT illegal MOVE 1 did not send NACK 1 ILLEGAL\n", stderr);
                 return false;
             }
             window.testFeedMqtt("w2b", "TAKEBACK 1", false);
-            if (!waitMqttPayload(QByteArrayLiteral("ACK 1")) ||
+            if (!waitMqttPayload(QByteArrayLiteral("ACK 1 TK")) ||
                 qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr) {
-                std::fputs("FAIL: R4/F1 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1\n", stderr);
+                std::fputs("FAIL: R4/F1 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1 TK\n", stderr);
                 return false;
             }
         }
@@ -1887,7 +1887,7 @@ bool runTakebackSecondRequestPromptsCase()
         QCoreApplication::processEvents();
         auto *box2 = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         const QVector<QByteArray> stray = takeMqttPackets(peer.get());
-        if (!box2 || mqttPublishPayloadCount(stray, QByteArrayLiteral("ACK 1")) != 0) {
+        if (!box2 || mqttPublishPayloadCount(stray, QByteArrayLiteral("ACK 1 TK")) != 0) {
             if (box2) box2->button(QMessageBox::No)->click();
             window.testSocket()->abort();
             std::fprintf(stderr, "FAIL: F1 MQTT second TAKEBACK 1 (withDup=%d) auto-accepted\n", withDup);
@@ -1900,9 +1900,9 @@ bool runTakebackSecondRequestPromptsCase()
             return false;
         }
         // d2d4 must still stand on ply 1 (current_ply == 1), so MOVE 1 c2c4 hits
-        // the stale-ply path (exact bare "ACK 1", never "ACK 1 c4").
+        // the stale-ply path ("ACK 1 c2c4", never "ACK 1 c4").
         window.testFeedMqtt("w2b", "MOVE 1 c2c4 c4", false);
-        const bool gotStaleAck = waitMqttPayload(QByteArrayLiteral("ACK 1"));
+        const bool gotStaleAck = waitMqttPayload(QByteArrayLiteral("ACK 1 c2c4"));
         const QVector<QByteArray> after = takeMqttPackets(peer.get());
         window.testSocket()->abort();
         if (!gotStaleAck || mqttPublishPayloadCount(after, QByteArrayLiteral("ACK 1 c4")) != 0) {
@@ -1970,12 +1970,12 @@ bool runTakebackSecondRequestPromptsCase()
             ->button(QMessageBox::Yes)->click();
         QElapsedTimer sinceFirstDirect;
         sinceFirstDirect.start();
-        if (!waitDirectLine(QByteArrayLiteral("ACK 1"))) {
+        if (!waitDirectLine(QByteArrayLiteral("ACK 1 TK"))) {
             std::fputs("FAIL: F1 DIRECT first TAKEBACK 1 not ACKed\n", stderr);
             return false;
         }
         if (withDup) {
-            // R4: rejected illegal MOVE 1 must not clobber duplicate TAKEBACK 1 -> ACK 1.
+            // R4: rejected illegal MOVE 1 must not clobber duplicate TAKEBACK 1 -> ACK 1 TK.
             peer->write("MOVE 1 e2e5\n");
             peer->flush();
             if (!waitDirectLine(QByteArrayLiteral("NACK 1 ILLEGAL"))) {
@@ -1984,7 +1984,7 @@ bool runTakebackSecondRequestPromptsCase()
             }
             peer->write("TAKEBACK 1\n");
             peer->flush();
-            if (!waitDirectLine(QByteArrayLiteral("ACK 1")) ||
+            if (!waitDirectLine(QByteArrayLiteral("ACK 1 TK")) ||
                 qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr) {
                 std::fputs("FAIL: R4/F1 DIRECT duplicate TAKEBACK 1 after illegal MOVE failed\n", stderr);
                 return false;
@@ -2006,7 +2006,7 @@ bool runTakebackSecondRequestPromptsCase()
             return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()) != nullptr;
         });
         const QByteArray stray = peer->readAll();
-        if (!prompted2 || hasExactLine(stray, QByteArrayLiteral("ACK 1"))) {
+        if (!prompted2 || hasExactLine(stray, QByteArrayLiteral("ACK 1 TK"))) {
             if (auto *b = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
                 b->button(QMessageBox::No)->click();
                 QCoreApplication::processEvents();
@@ -2025,14 +2025,14 @@ bool runTakebackSecondRequestPromptsCase()
             return false;
         }
         // d2d4 must still stand on ply 1 (current_ply == 1): MOVE 1 c2c4 hits
-        // the stale-ply path (exact line "ACK 1") and must NOT apply c4 ("ACK 1 c4").
+        // the stale-ply path ("ACK 1 c2c4") and must NOT apply c4 ("ACK 1 c4").
         peer->write("MOVE 1 c2c4\n");
         peer->flush();
         QByteArray afterBytes;
         QElapsedTimer afterWait;
         afterWait.start();
         while (afterWait.elapsed() < 1500 &&
-               !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1")) &&
+               !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c2c4")) &&
                !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c4")) &&
                !hasExactLine(afterBytes, QByteArrayLiteral("NACK 1"))) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
@@ -2041,7 +2041,7 @@ bool runTakebackSecondRequestPromptsCase()
         window.testSocket()->abort();
         peer->abort();
         if (hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c4")) ||
-            !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1"))) {
+            !hasExactLine(afterBytes, QByteArrayLiteral("ACK 1 c2c4"))) {
             std::fprintf(stderr, "FAIL: F1 DIRECT c2c4 reply unexpected after declined TAKEBACK 1: %s\n",
                          afterBytes.constData());
             return false;

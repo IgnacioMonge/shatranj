@@ -69,17 +69,25 @@ Spectrum artwork and font, with upstream terms as published when checked on
   extended with Shatranj's own symbols. Source archive:
   <https://dl.dafont.com/dl/?f=ikkle_4>. Embedded in every Spectrum build.
 
-CX1.0's opening book (`tools/opening_book.tsv`, packed by
-`tools/pack_opening_book.py`) is Shatranj's own selection of common opening
+CX1.0's opening book (`asm/vendor/cx-engine/src/book/opening_book.tsv`, packed by
+`asm/vendor/cx-engine/tools/pack_opening_book.py`) is Shatranj's own selection of common opening
 moves and weights, embedded in every Spectrum build.
 
-CX+1.0's Next 2 MB neural-network weights (`asm/chess/cx5/q_g3_ob4_kb2.bin`,
-SHA-256 `e40df577694f9bc956ec6b199b4f9ef26b41761bf3eda87e42d1ae259659e866`,
-architecture `H=32 SCReLU OB=4 KB=2`) are distributed under
-`GPL-3.0-or-later`. They were trained with `tools/cx2lab/tr_v2.c` and
-quantized with `tools/cx2lab/quant_v2.c` (`tools/cx2lab/qhook_v2.c`,
-`tools/cx2lab/sample_v2.c`, `tools/cx2lab/gen_v2.py`) from CX5 self-play
-positions labeled by Stockfish 19 (GPL-3.0); Stockfish itself is not bundled.
+Next 2 MB CX2.0's neural-network weights (`asm/vendor/cx-engine/src/accel/next_nnue/cx2_3xH128_qsplit.nqv3`,
+492,101 bytes, SHA-256 `2a4de5c956af16e0746773d138d23a57160288f7c2da2adaa7dcb9663cce7e90`,
+architecture `3×H128 Q-split`, `pr=5`, `OWN=0`, packed into 62/64 pages across
+31 NEX banks) are distributed under `GPL-3.0-or-later`. They were trained and
+quantized with `asm/vendor/cx-engine/lab/cx2lab/` (`train_qsplit.py`, `tr_v3.c`,
+`quant_v3.c`, `fit_lut_v3.c`, `pack_nqv3.py`) from engine positions labeled by
+Stockfish 19 (GPL-3.0); Stockfish itself is not bundled.
+
+Classic CX1.2's six 32 KiB neural-network weights (`asm/vendor/cx-engine/src/accel/classic_nnc/nets.bin`,
+196,608 bytes, SHA-256 `a078495a950cb31001c55cd7d51cb8cc376db8fafd2931a1b3b11694776ab8a4`,
+six 32-unit `int8+LUT` QAT networks embedded in `SHATRANJ.tap`) are distributed
+under `GPL-3.0-or-later`. They were trained and quantized with
+`asm/vendor/cx-engine/lab/rivals/` (`rank_z80.c`, `fit_nnc_exact.c`,
+`export_nnc.py`, `mknets.py`) from engine leaves labeled by Stockfish 19
+(GPL-3.0); Stockfish itself is not bundled.
 
 Desktop packages carry this file, `LICENSE` and the texts under `licenses/`;
 Spectrum release packages must carry the same set.

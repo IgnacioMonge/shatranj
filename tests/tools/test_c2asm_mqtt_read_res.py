@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import random
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -131,6 +132,12 @@ _mqtt_drain_uart_budget:
     jr z,drain_ret
     ld a,(seed_drain1)
 drain_ret:
+    cp 3
+    jr nz,drain_ok
+    xor a
+    ld (_mqtt_stream_active),a
+    ld a,2
+drain_ok:
     ld l,a
     ld h,0x5a
     jr stub_ret
@@ -353,14 +360,16 @@ MUTANTS = (
         r"(_mqtt_read_stream_packet:(?:[^\n]*\n){1,7}?\s+call\s+_mqtt_take_stream_packet\s+ld\s+a,h\s+or\s+l\s+ret\s+)nz",
         r"\g<1>z",
     ),
-    (r"(ld\s+a,\(_mqtt_stream_active\)\s+or\s+a\s+jr\s+)z", r"\g<1>nz"),
+    (r"(ld\s+a,\(_mqtt_stream_active\)\s+or\s+a\s+jr\s+z,)mqtt_stream_lost", r"\1mqtt_stream_timeout"),
+    (r"(ld\s+a,\(_mqtt_stream_active\)\s+or\s+a\s+jr\s+)z(,mqtt_stream_lost)", r"\g<1>nz\2"),
     (r"(ld\s+b,)2(\s)", r"\g<1>3\2"),
     (r"(ld\s+l,)64", r"\g<1>63"),
     (r"(jr\s+)nz(,mqtt_stream_drained)", r"\g<1>z\2"),
     (r"(sub\s+)2", r"\g<1>1"),
-    (r"(or\s+a\s+jr\s+)z(,mqtt_stream_timeout)", r"\g<1>nz\2"),
+    (r"(or\s+a\s+jr\s+)z(,mqtt_stream_empty)", r"\g<1>nz\2"),
     (r"(mqtt_stream_timeout:\s+ld\s+hl,)-4", r"\g<1>-3"),
-    (r"(mqtt_stream_lost:\s+ld\s+hl,)-2", r"\g<1>-4", "Next"),
+    (r"(mqtt_stream_empty:\s+ld\s+a,\(_mqtt_stream_active\)\s+or\s+a\s+jr\s+)nz", r"\g<1>z"),
+    (r"(mqtt_stream_lost:\s+ld\s+hl,)-2", r"\g<1>-4"),
     (r"(dec\s+l\s+jr\s+)nz(,mqtt_stream_lost)", r"\g<1>z\2", "Next"),
     (r"(_mqtt_puback_id:(?:[^\n]*\n){0,3}?\s+ld\s+a,h\s+or\s+l\s+ret\s+)z", r"\g<1>nz"),
     (r"(ld\s+a,h\s+ld\s+h,l\s+ld\s+l,)a", r"\g<1>h"),
@@ -403,6 +412,42 @@ def cases() -> list[bytes]:
             + word(rng.choice((0, 0, 1, 0x1234, 0xFF00)))
             + bytes((rng.choice((0, 1, 2, 3)),))
         )
+    abort_rng = random.Random(0x51AE)
+    for _ in range(BATCH):
+        slots = b"".join(
+            bytes(
+                (
+                    abort_rng.choice((0, 4, 19, 20, 47, 48, 49, 60)),
+                    abort_rng.randrange(256),
+                )
+            )
+            for _ in range(3)
+        )
+        out.append(
+            bytes(
+                (
+                    abort_rng.choice((0, 0, 0, 0, 1)),
+                    abort_rng.choice((0, 1, 2)),
+                    abort_rng.choice((0, 1, 5, 20, 49, 50)),
+                )
+            )
+            + slots
+            + word(abort_rng.choice((0, 0, 0, 0, 1, 5, -2, -4)))
+            + word(abort_rng.choice((0, 7, 100, -2)))
+            + bytes(
+                (
+                    abort_rng.choice((0, 1, 2, 3, 3)),
+                    abort_rng.choice((0, 1, 2, 3, 3)),
+                    abort_rng.choice((0, 0, 0, 1, 2, 3)),
+                    abort_rng.choice((0, 1, 1, 1)),
+                    abort_rng.choice((0, 1, 2)),
+                    abort_rng.choice((0, 1)),
+                )
+            )
+            + word(abort_rng.choice((0, 5, 48, -1, -3)))
+            + word(abort_rng.choice((0, 1, 0x1234)))
+            + bytes((abort_rng.choice((0, 1, 2, 3)),))
+        )
     assert all(len(case) == SEED for case in out)
     return out
 
@@ -418,12 +463,12 @@ def build(tmp: Path, name: str, functions: str) -> Vector:
     return vector
 
 
-def run(vector: Vector, batch: list[bytes]) -> list[bytes]:
+def run(vector: Vector, batch: list[bytes], timeout: float | None = None) -> list[bytes]:
     def seed(patch):
         patch("case_count", len(batch).to_bytes(2, "little"))
         patch("case_data", b"".join(batch))
 
-    ram = vector.run(seed, counter=60_000_000)
+    ram = vector.run(seed, counter=60_000_000, timeout=timeout)
     data = ram.data("result_data", len(batch) * RECORD)
     return [data[i * RECORD : (i + 1) * RECORD] for i in range(len(batch))]
 
@@ -483,9 +528,15 @@ def main() -> None:
                     continue
                 try:
                     vector = build(tmp, f"mutant{n}_{target}", mutated)
-                    for index, batch in enumerate(batches[:12]):
-                        compare(run(vector, batch), want[index], batch, "mutant")
-                except AssertionError:
+                    for index in (*range(12), len(batches) - 1):
+                        batch = batches[index]
+                        compare(
+                            run(vector, batch, timeout=10),
+                            want[index],
+                            batch,
+                            "mutant",
+                        )
+                except (AssertionError, subprocess.TimeoutExpired):
                     caught += 1
                     continue
                 raise AssertionError(

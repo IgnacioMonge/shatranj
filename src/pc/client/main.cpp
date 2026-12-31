@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QUrl>
 
 #include "main_window.h"
 #include "ui_theme.h"
@@ -21,6 +22,14 @@ int main(int argc, char *argv[])
     MainWindow window;
     window.setWindowIcon(appIcon);
     window.showNormal();
+    const QString localUpdateUrl =
+        qEnvironmentVariable("SHATRANJ_UPDATE_LOCAL_URL").trimmed();
+    if (!localUpdateUrl.isEmpty()) {
+        window.configureLocalUpdateUrl(QUrl(localUpdateUrl));
+    }
+    if (!qEnvironmentVariableIsSet("SHATRANJ_DISABLE_UPDATE_CHECK")) {
+        window.scheduleStartupUpdateCheck();
+    }
 
     return app.exec();
 }

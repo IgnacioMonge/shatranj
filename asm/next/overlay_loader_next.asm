@@ -531,8 +531,14 @@ SECTION next_boot
 next_boot_mmu0: DEFS 1
 next_boot_mmu1: DEFS 1
 next_boot_mmu2: DEFS 1
+next_boot_speed: DEFS 1
 next_expand_bundle:
     di
+    ld a, 0x07
+    call nextreg_read
+    and 3
+    ld (next_boot_speed), a
+    DEFB 0xed, 0x91, 0x07, 3            ; 28 MHz for 327 KB ZX0 bundle expand
 
     ld hl, next_boot_mmu0
     ld e, next_mmu_slot0
@@ -624,6 +630,8 @@ next_expand_map_slot1:
     call next_map_slot1
     ld a, (next_boot_mmu0)
     call next_map_slot0
+    ld a, (next_boot_speed)
+    DEFB 0xed, 0x92, 0x07
     ei
     ld a, (next_expand_left)
     or a

@@ -7,6 +7,208 @@ are documented here.
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-31 - Thinking Ahead
+
+### Added
+
+- Classic **CX1.2** now embeds six 32 KiB 32-unit `int8+LUT` QAT neural nets
+  (`196,608 B` total, `0.000 %` wraps) directly inside the single self-reading
+  `SHATRANJ.tap` (`0x20000`, stride `0x8004`) to correct its Z80 table
+  evaluation (divMMC banks 5–8; score cache in banks 9–10). In native
+  exact-T-state matches without THINK or opening book:
+  - Shipped **CX1.2** (`r3[4000:8000]` virgin holdout, 8,000 games/rival
+    `AVG10`; `INFIN` 1,000 games/rival): **51.09 %** [50.10, 52.12] (`+7.6 Elo`;
+    `+1.49 pp` [+0.16, +2.83] equal-time norm vs CX1.1, `9.86 s` vs `10.04 s`)
+    against Quirkafleeg 128K 2.1 and **70.26 %** [69.37, 71.17] (`+149.4 Elo`;
+    `+1.79 pp` [+0.55, +3.09] equal-time norm vs CX1.1, `9.95 s` vs `10.13 s`)
+    against Quirkafleeg 48K 3.3 (`+1.64 pp` / `+12.4 Elo` combined equal-time
+    norm, `14/14` phases > 0); `INFIN` 1k: **59.05 %** vs 2.1 and **71.00 %**
+    vs 3.3.
+  - Prior milestones (separate opening pools): baseline 6-net `k32` (12,000
+    games/setting) jumped from 1.6.1 tables (`24.0 %`/`29.5 %` vs QF 128K 2.0.1
+    and `40.9 %`/`46.7 %` vs QF 48K 3.2) to `49.75 %`/`57.22 %` and
+    `68.83 %`/`74.52 %`; **CX1.1** (`400/720/560` clock + refitted LUTs +
+    per-net constants, 21,996 games/row AVG10) progressed from `k32`
+    `45.72 % → 49.80 %` vs QF 128K 2.1 and `65.59 % → 69.00 %` vs QF 48K 3.3.
+  - Physical hardware timings (including real SD card net-load latency, ~4.8
+    switches/game) remain pending. If the TAP is truncated before the nets or
+    unreadable, the CPU falls back to table evaluation (similar to 1.6.1). See
+    [the engine guide](docs/engine.md).
+- Add `tools/pack_single_tap.py` and wire `make tap` to pack the Classic
+  program TAP, DAT (`0x7000`), OVL (`0x12000`) and all six 32 KiB engine nets
+  (`0x20000`) into one self-contained `release/SHATRANJ.tap` (`327,701` bytes).
+  Classic needs no separate `SHATRANJ.OVL`, `SHATRANJ.DAT` or `SHATRANJ.NET`
+  files on the SD card.
+- Automatic update detection, SHA-256 verification, and rollback-protected
+  installation on ZX Spectrum Classic (single `SHATRANJ.tap`, `divMMC` /
+  `esxDOS`) and ZX Spectrum Next (`SHATRANJ.nex`), plus update detection and
+  SHA-256-verified installer download in the Desktop Qt client
+  (`docs/update-contract.md`; SpectraNext remains out of scope):
+  - **Shared manifest, SHA-256 & two-phase GitLab Pages release feed**:
+    `src/common/update/sha256.{h,c}`, `src/common/update/update_manifest.{h,c}`,
+    `asm/update/update_manifest_z80.asm`, `tools/build_update_feed.py`
+    (`make release-spectrum`, `make update-feed`), and
+    `tools/publish_update_feed.py` (`make update-feed-dry-run`,
+    `make update-feed-publish`, `make update-feed-verify`) build, verify
+    embedded host/path/version in Classic and Next binaries, generate
+    `classic.txt` (single `SHATRANJ.tap`, up to 512 KiB) and `next.txt`
+    (`SHATRANJ.nex`) manifests and immutable `<version>/` payloads, and
+    publish to GitLab Pages in two phases (binaries first + raw anonymous
+    `HTTP/1.0` `200 OK` / exact-size / SHA-256 verification before pushing
+    manifests).
+  - **Classic & Next**: cold updater binaries (`classic_updater.bin` inside DAT
+    at `0x8300` loaded into borrowed RAM `0x9000..0xB5FF`; Next pages `78–80`
+    in NEX banks `39–40`) run on online startup preflight when `UPDATE_HOST` is
+    configured, expose Setup row-19 `UPDATE` / offline `INFO → UPDAT`
+    (`SHATNOUP` toggle), stream HTTP/1.0 GET payloads via `AT+CIPRECVDATA` +
+    direct UART FIFO reads (Next `28 MHz` turbo and `921600` baud with `115200`
+    fallback), verify SHA-256 on SD with fast bank/page LUTs, perform
+    rollback-safe `SHATOLD.*` rename swaps, and relaunch directly into the new
+    single `SHATRANJ.tap` or `SHATRANJ.nex` (with soft-reset fallback).
+  - **Desktop Qt**: `AppUpdate` (`src/pc/client/app_update_release.{h,cpp}`) and
+    `AppUpdater` (`src/pc/client/app_updater.{h,cpp}`) query the GitHub
+    latest-release API over HTTPS (`api.github.com`), show a non-modal update
+    banner and manual `"Check for Updates"` triggers, and download
+    `sha256:`-verified assets without self-replacing the running executable.
+
+### Changed
+
+- Upgrade Classic engine to **CX1.2** and Next 2 MB engine to **CX2.0** by
+  bumping `asm/vendor/cx-engine` to `c2a03a3` (via `981416d`; `0 B` added to
+  the 14,848 B Classic Z80 engine image and `0 B` added to the 32,768 B Next
+  engine image; SpectraNext keeps its 1.6.1 payload unchanged):
+  - **Classic CX1.2 (`SHATRANJ.tap` stays `327,701 B`, resident `29,955 -> 29,952 B`,
+    `−3 B`, `DAT 43,264 -> 43,520 B`, `+256 B`):** replaces the six 32 KiB nets
+    with int8+LUT QAT nets (`0.000 %` wraps), expands the Bank 13 selector and
+    patcher (`net_cfg_classic_page.asm`, `0x3E00..0x3FFF`, `256 -> 512 B`,
+    loaded from DAT `+0xA800` above the `0x3D00..0x3DFF` divMMC automap trap)
+    with a 7-slot selector (`net_match7`, separating `<8` pieces into slot 6
+    without reading SD), the 7-slot LEVEL 9 clock
+    (`400/510/750/735/640/490/325` frames, scaled proportionally on LEVEL 5–8;
+    `510` fallback), global `P_STREAK=4`/`P_DROP=9`, and SPSA-tuned per-slot
+    constants patched across 16 MAIN sites plus 4 Bank-14 sites (`0x296E`,
+    `0x2967`, `0x3060`, `0x3067` via a 24 B TT-scratch stub at `0xEB00`).
+    `CN-1` in `c2a03a3` omits rare `cx_ev_legacy` under `P_NNC` (`0-diff`),
+    raising `shatranj-classic-net` `XBASE` headroom from `1 B` to **`86 B`
+    free** (`6,570 / 6,656 B`) and updating the 4 shifted MAIN patch addresses
+    (`0xA411→0xA3BC`, `0xA3E4→0xA38F`, `0xA4F2→0xA49D`, `0xA513→0xA4BE`). In
+    native exact-T-state holdout (`r3[4000:8000]`, 8,000 games/rival, AVG10):
+    **51.09 %** [50.10, 52.12] (`+7.6` Elo; `+1.49 pp` norm vs CX1.1) against
+    Quirkafleeg 128K 2.1 and **70.26 %** [69.37, 71.17] (`+149.4` Elo;
+    `+1.79 pp` norm vs CX1.1) against Quirkafleeg 48K 3.3 (`+12.4` Elo combined
+    norm; `INFIN` 1k: **59.05 %** vs 2.1, **71.00 %** vs 3.3).
+  - **Next 2 MB CX2.0 (`SHATRANJ.nex` `393,728 -> 770,560 B`, `+376,832 B` /
+    `+23` banks, `47` banks total, `max_bank = 110 < 112` native NEX V1.1,
+    `278,016 B` below the `1 MiB` OTA limit; resident `26,648 B` unchanged):**
+    replaces the 8-bank `H=32` v2 network with the frozen `3×H128` Q-split
+    (`pr=5`, `OWN=0`, `P_NN32_MARGIN=80`) NQV3 network
+    (`cx2_3xH128_qsplit.nqv3`, `62/64` pages packed via `NP32` across banks
+    `48..63` and `96..110`, skipping TT banks `64..95` and preserving updater
+    banks `39..40` and 3D banks `36..38`), six shared NNUE loops in 0-wait BRAM
+    Page 14, an `8K × 8 B` runtime eval cache in reclaimed boot pages `24..31`
+    (`0 B` in `.nex`), 48-bit phase-pure TT isolation, `T5`/`T6` search tuning,
+    and proportional phase clock (`nn_apply_pclk`). `c2a03a3` additionally
+    rebalances `1-wait` margins (`FAST_SEARCH 27 B`, `EVAL 153 B`, `ROWS 73 B`,
+    `HIGH 234 B` free; `0.000 %` T1 delta, `next.inc` bit-exact). In Gate-3
+    exact `1-wait` 28 MHz (`BRAM={10,14}`, `frames=484`, no THINK/book):
+    **72.75 %** [67.50, 77.75] (`+170.6` Elo raw / `+186.8` Elo equal-time
+    norm, `ΔT = −6.96 %`) head-to-head vs `CX+1.0` (200 g), **45.50 %**
+    [39.75, 51.25] (`−31.4` raw / `−34.6` norm, `+193.1` Elo norm over
+    `CX+1.0`) vs Quirkafleeg Next Beta 4 (200 g), and **84.50 %**
+    [82.60, 86.35] (`+294.6` Elo) vs Stockfish 19 `UCI_Elo 2300 @ 25k`
+    (1,000 g). Physical hardware validation of the CX1.2/CX2.0 binaries is
+    pending.
+- Share the online game restore code on Spectrum, freeing 43 bytes of
+  resident memory on Classic and 38 on Next.
+- Classic now opens its own `SHATRANJ.TAP` to read assets, overlays and neural
+  nets. It boots from any folder and under any 8.3 filename: the boot loader
+  asks esxDOS for the attached TAP (`M_TAPEIN`), changes to its drive and
+  folder, and opens it by its real name; ABOUT and the engine net loader reuse
+  that name. Next and SpectraNext are unchanged. Classic boot, cache,
+  dispatcher and computer-play tests cover the single-TAP offsets and I/O
+  fallbacks.
+- Build the Z80 opponent, opening book, KPK and NNUE data from the pinned
+  [cx-engine](https://github.com/IgnacioMonge/cx-engine) submodule (`c2a03a3`).
+  Run `git submodule update --init --recursive` after pulling. Developers can
+  fast-forward the engine with `make cx-engine-update`. SpectraNext keeps its
+  1.6.1 engine payload unchanged while Classic ships CX1.2 and Next 2 MB ships
+  CX2.0.
+- Move the engine lab and split experiment ledgers (`experiments-classic.md`
+  and `experiments-next.md`) to `cx-engine`. Update build, source export,
+  attribution, report/charts, and maintenance instructions for both submodules.
+
+### Fixed
+
+- **Prerelease updater, Desktop Qt, and release-feed hardening**:
+  - Spectrum updater (`asm/update/upd_http_z80.asm`, `esx_cwd_io.asm`,
+    `update_classic.c`, `update_next_fetch.c`): suppress `BREAK` polling during
+    ESP-AT teardown (`http_cleanup`) and Next `115200`-baud recovery
+    (`usb_restore`) so a held `BREAK` key no longer aborts `AT+CIPCLOSE`/
+    `AT+CIPRECVMODE=0` or turns a cancelled `921600`-baud download into
+    `UPDATE FAILED`; flush/clear Next `_net_uart_rx_error` on HTTP entry and
+    exit and retry `AT+CIPSTART` once after `AT+CIPCLOSE` instead of reusing a
+    stale `ALREADY CONNECTED` stream; best-effort re-attach `SHATRANJ.tap` via
+    `M_TAPEIN` (`B=0`) before Classic direct TAP relaunch; report oversized
+    HTTP payloads as network errors rather than disk errors; enforce real
+    `--no-crt` `__tail` RAM bounds in `tools/build_updater.py`
+    (`next_upd_fetch.bin` `4,081/4,096 B` RAM with GitLab host/path).
+  - Desktop Qt (`app_updater.cpp`, `engine_installer.cpp`, `main_window.cpp`):
+    switch update and Stockfish HTTP requests to
+    `QNetworkRequest::UserVerifiedRedirectPolicy` with explicit
+    `redirectAllowed()` approval so disallowed redirects never dispatch an
+    outbound request; guard manual `"Check for Updates"` while an update
+    download is active and skip the 1.5 s startup check when the updater or
+    banner is already active.
+  - Release feed, shared C, and CI (`tools/build_update_feed.py`,
+    `tools/publish_update_feed.py`, `Makefile`, `sha256.{h,c}`,
+    `.github/workflows/build-{windows-client,linux-appimage}.yml`): require
+    `net_cfg_classic_page` (`DAT >= 0xAA00`) and all six 32 KiB CX1.2 neural
+    net blocks at `0x20000` in Classic OTA feeds; run binary structural checks
+    unconditionally in `load_feed()`; clear read-only flags when reusing
+    `--work-dir` on Windows; run `abi-check` and `linked-check` on
+    `UPDATE_HOST`-enabled builds in `make release-spectrum`; add `extern "C"`
+    in `sha256.h`, overflow-safe block loop in `sha256.c`, Windows notice
+    assertions, and `SHATRANJ_DISABLE_UPDATE_CHECK=1` in desktop CI smoke runs.
+- **Next CX2.0 THINK hit clock (`F2`) and atomic `Cache8K` commit (`R1`)**
+  (via `cx-engine c2a03a3`): `nclk_go` now copies `cpu_frames` into
+  `nn_eff_frames` on a THINK hit (`bit 7,(cpu_max)`), preserving the `1.75×`
+  hit deadline under `nn_apply_pclk`; `nn_cache_miss` invalidates `[+5]=0xFF`
+  before writing key/value and commits `[+5]` last so a THINK pause/resume
+  cannot read a torn `Cache8K` entry.
+
+- Tag accepted online takebacks and their retries so a delayed reply cannot
+  commit a new move at the same ply. Keep accepting bare replies from v1.6
+  and v1.6.1.
+- Reject unsupported STJ1 controls on Spectrum before replacing the current
+  game journal. STJ2 notes and reserved words retain their existing handling.
+- Restore both the ESP and the Next UART to 115200 baud after a failed
+  fast ping. Honour BREAK during the fast switch before downloading the
+  file. Stop the update if the slow link cannot be confirmed.
+- Include the Classic TAP packer and screen helper in source archives so
+  the firmware build and boot test can run from the exported tree.
+- Reject incomplete Classic TAP and Next NEX files before staging an update
+  feed, even when the embedded host check is disabled.
+- Prevent a renamed or unidentified Classic TAP from replacing another
+  copy of `SHATRANJ.tap` in the same folder.
+- Save each desktop update independently and replace a previous installer
+  only after the new download passes its size and SHA-256 checks.
+- Keep DIRECT and MQTT sessions responsive by leaving the blocking boot
+  update toggle out of the online game menu.
+- Propagate the 16-bit addition carry into `BC` in Classic `ovl_dat_read`
+  (`asm/esxdos/overlay_loader.asm`) when `classic_dat_base` (`0x7000`) plus the
+  DAT offset crosses `0x10000`, so single-TAP `F_SEEK` reads above 64 KiB (such
+  as `net_cfg_classic_page` at DAT `+0xA800`, file offset `0x11800`) land at
+  the exact byte offset.
+- Handle closed MQTT streams immediately, allow BREAK during SpectraNext
+  connection waits and restore the correct board orientation on LOAD.
+- Correct duplicate and conflicting requests, pending acknowledgements,
+  room exit and peer resets in DIRECT and MQTT games.
+- Recover missing save directories and empty journal files. Check that the
+  Classic DAT and OVL belong to the same build.
+- Restore game prompts and close stale help panels during statistics,
+  disconnect and reset. Refresh size baselines, build dependencies and
+  regression checks for the session, storage and Spectrum fixes.
+
 ## [1.6.1] - 2026-12-27 - Thinking Ahead
 
 ### Fixed
@@ -1208,8 +1410,9 @@ Initial public release of Shatranj for ZX Spectrum 48K and Windows.
 - Direct TCP requires a reachable host; MQTT is the alternative when direct
   routing is unavailable.
 
-[Unreleased]: https://github.com/IgnacioMonge/shatranj/compare/v1.5...main
-[1.6]: docs/releases/1.6.md
+[Unreleased]: https://github.com/IgnacioMonge/shatranj/compare/v1.6.1...main
+[1.6.1]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.6.1
+[1.6]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.6
 [1.5]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.5
 [1.4]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4
 [1.3]: https://github.com/IgnacioMonge/shatranj/releases/tag/v1.3

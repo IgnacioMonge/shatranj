@@ -126,7 +126,7 @@ def apply_snap_move(snap67: bytes, uci: str) -> bytes:
 
 
 def main():
-    tsv = ROOT / "tools/opening_book.tsv"
+    tsv = ROOT / "asm/vendor/cx-engine/src/book/opening_book.tsv"
     rows = pb.read_tsv(tsv)
     image, stats = pb.pack_rows(rows)
     assert len(image) == pb.BOOK_SIZE

@@ -140,6 +140,8 @@ static void test_common_protocol_events(void)
                  "unsupported nack resign");
     expect_event("ACK 12 e4", 0u, 0u,
                  NETCHESSZX_SESSION_EVENT_ACK_MOVE, "ack notation");
+    expect_event("ACK 65535 TK", 0u, 0u,
+                 NETCHESSZX_SESSION_EVENT_ACK_MOVE, "tagged takeback reply");
     expect_event("NACK 12 BUSY", 0u, 0u,
                  NETCHESSZX_SESSION_EVENT_NACK_MOVE, "nack move reason");
     expect_event("ACK 12X", 0u, 0u,

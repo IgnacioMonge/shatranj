@@ -1125,13 +1125,11 @@ uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL
     return 1u;
 }
 
-/* Classic runs spectrum_help_step as hand-written Z80; HELP_STEP_ASM=0 builds
-   its C, the host path and the reference of the C-vs-ASM vector. Next and
-   SpectraNext run the keys in MENU_LOGIC. */
+/* All three firmware targets run Help keys in MENU_LOGIC (entry 4);
+   HELP_STEP_ASM=0 builds the C reference for host tests and vectors. */
 #ifndef HELP_STEP_ASM
 #if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    !defined(NETCHESSZX_HOST_SESSION_TEST) && !defined(NETCHESSZX_NEXT) && \
-    !defined(NETCHESSZX_SPECTRANEXT)
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
 #define HELP_STEP_ASM 1
 #else
 #define HELP_STEP_ASM 0
@@ -1156,158 +1154,26 @@ uint8_t spectrum_help_step(uint8_t key) NETCHESSZX_FASTCALL
     return (uint8_t)kept_state;
 }
 #elif HELP_STEP_ASM
-/* Classic: the C below in Z80 (tests/tools/test_c2asm_help_step_res.py runs
-   both on every key and state). Like the C it writes help_state, then
-   redraws through spectrum_render_help with help_draw's two packed words. */
+/* Classic delegates Help keys to MENU_LOGIC entry 4 (_status_help_step_ovl). */
 uint8_t spectrum_help_step(uint8_t key) __naked NETCHESSZX_FASTCALL
 {
     (void)key;
 #asm
-    EXTERN _spectrum_render_help
+    EXTERN _spectrum_render_help_step
     ld a, l
-    or a
-    jr z, hs_keep                       ; no key
-    cp 0x8a
-    jr z, hs_close                      ; MENU
     cp 0x90
-    jr z, hs_close                      ; EDIT/TAB
-    cp 27
-    jr z, hs_close
-    cp 12
-    jr z, hs_close                      ; DELETE
-    ld c, a                             ; C = key
+    jr nz, hs_ovl
+    xor a
+    ld (_help_state), a
+    ld l, a
+    ret
+hs_ovl:
     ld a, (_help_state)
-    ld e, a
-    and 0x0f
-    ld b, a                             ; B = page
-    ld a, e
-    rrca
-    rrca
-    rrca
-    rrca
-    and 7
-    ld d, a                             ; D = sel
-    ld e, a                             ; E = prev
-    ld a, c
-    sub '1'
-    cp 7
-    jr nc, hs_not_digit
-    inc a                               ; A = page 1..7
-    cp b
-    jr z, hs_keep                       ; already there
-    ld d, a
-    dec d                               ; sel = page - 1
-    ld l, a
-    ld a, b                             ; from the index: mode 3, else 2
-    ld b, l
-    or a
-    ld a, 2
-    jr nz, hs_commit
-    inc a
-    jr hs_commit
-hs_keep:
-    ld l, 1
-    ret
-hs_close:
-    xor a
+    ld h, a
+    call _spectrum_render_help_step
+    ld a, h
     ld (_help_state), a
-    ld l, a
     ret
-    ; A = 0 up (0x81, Q), 1 down (0x82, A), 2 left (0x83, O),
-    ; 3 right (0x84, P), 4 Enter or Space, 5 I.
-hs_not_digit:
-    ld a, c
-    sub 0x81
-    cp 4
-    jr c, hs_dir
-    ld a, c
-    cp 13
-    ld a, 4
-    jr z, hs_dir
-    ld a, c
-    or 0x20
-    push bc
-    ld hl, hs_keys
-    ld bc, 6
-    cpir
-    ld a, c                             ; 5 - code when found
-    pop bc
-    jr nz, hs_keep                      ; any other key
-    sub 5
-    neg
-hs_dir:
-    inc b
-    dec b
-    jr nz, hs_topic
-    cp 2
-    jr nc, hs_index_open
-    rra                                 ; down: carry, next row
-    jr hs_move
-hs_index_open:
-    cp 2
-    jr z, hs_keep                       ; left
-    cp 5
-    jr z, hs_keep                       ; I
-    ld b, d
-    inc b                               ; page = sel + 1
-    ld a, 3
-    jr hs_commit
-hs_topic:
-    ld d, b
-    dec d                               ; sel = page - 1
-    cp 5
-    jr z, hs_topic_index
-    cp 4
-    jr z, hs_keep                       ; Enter or Space
-    rra                                 ; down or right: carry, next page
-hs_move:
-    ld a, d                             ; sel +/- 1 modulo 7
-    jr nc, hs_move_back
-    inc a
-    cp 7
-    jr c, hs_moved
-    xor a
-    jr hs_moved
-hs_move_back:
-    dec a
-    jp p, hs_moved
-    ld a, 6
-hs_moved:
-    ld d, a
-    ld a, b
-    or a
-    ld a, 1
-    jr z, hs_commit                     ; index cursor move, page 0
-    ld b, d
-    inc b                               ; topic: page = sel + 1
-    inc a
-    jr hs_commit
-hs_topic_index:
-    ld b, 0
-    ld a, 3
-    ; A = mode, B = page, D = sel, E = prev, as help_draw passes them.
-hs_commit:
-    ld h, e
-    ld l, a
-    push hl                             ; mode | prev << 8
-    ld a, d
-    add a, a
-    add a, a
-    add a, a
-    add a, a
-    or b
-    or 0x80
-    ld (_help_state), a
-    ld h, d
-    ld l, b
-    push hl                             ; page | sel << 8
-    call _spectrum_render_help
-    pop af
-    pop af
-    ld l, 1
-    ret
-hs_keys:
-    DEFM "qaop i"                       ; CPIR leaves BC = 5 - code
 #endasm
 }
 #else
@@ -1524,6 +1390,11 @@ void spectrum_gui_redraw_board_squares(void)
     if (about_visible) {
         return;
     }
+    if (board_coords_dirty) {
+        spectrum_render_board_coords();
+        active_coord_valid = 0u;
+        board_coords_dirty = 0u;
+    }
 #ifdef NETCHESSZX_NEXT_BANKING
     /* Free old sprite slots before restoring pieces, including TAKEBACK. */
     spectrum_gui_redraw_board_flip_squares();
@@ -1656,7 +1527,8 @@ static void wait_frames(uint8_t frames) NETCHESSZX_FASTCALL
 }
 
 #ifndef GUI_GEOMETRY_ASM /* ASM flash: gui_flash_bc in chess_move_view.inc */
-#ifdef NETCHESSZX_SPECTRANEXT
+#if defined(NETCHESSZX_SPECTRANEXT) || \
+    (defined(NETCHESSZX_CLASSIC_BOOT) && !defined(NETCHESSZX_HOST_TEST))
 void spectrum_gui_flash_square(uint8_t row, uint8_t col)
 #else
 static void flash_square(uint8_t row, uint8_t col)
@@ -1675,7 +1547,8 @@ static void flash_square(uint8_t row, uint8_t col)
         wait_frames(6u);
     }
 }
-#ifdef NETCHESSZX_SPECTRANEXT
+#if defined(NETCHESSZX_SPECTRANEXT) || \
+    (defined(NETCHESSZX_CLASSIC_BOOT) && !defined(NETCHESSZX_HOST_TEST))
 #define flash_square spectrum_gui_flash_square
 #endif
 #endif

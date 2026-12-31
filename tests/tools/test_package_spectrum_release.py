@@ -23,7 +23,7 @@ NOTICES = {
     "licenses/UartZX-MIT.txt",
 }
 TARGET_FILES = {
-    "classic": {"SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"},
+    "classic": {"SHATRANJ.tap"},
     "next": {"SHATRANJ.nex"},
     "spectranext": {"SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"},
 }
@@ -44,7 +44,7 @@ class PackageTests(unittest.TestCase):
                 relative = "asm/vendor/uartzx/LICENSE"
             self.sources[name] = self.root / relative
         self.sources.update({name: self.artifacts / name
-                             for name in TARGET_FILES["classic"] | TARGET_FILES["next"]})
+                             for name in set().union(*TARGET_FILES.values())})
         self.sources["licenses/extra.txt"] = self.root / "licenses" / "extra.txt"
         for name, path in self.sources.items():
             path.parent.mkdir(parents=True, exist_ok=True)

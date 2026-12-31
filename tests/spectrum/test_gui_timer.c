@@ -52,6 +52,8 @@ static uint8_t render_event_count;
 static uint8_t capture_render_events;
 static uint8_t about_result = 1u;
 static unsigned coord_renders;
+static unsigned board_coords_renders;
+static unsigned square_renders;
 static uint8_t menu_timer_phase;
 static uint8_t menu_clock_phase;
 
@@ -137,6 +139,12 @@ void spectrum_render_menu(uint8_t spec)
 }
 void spectrum_render_board_coord_mark(const char *spec)
 { (void)spec; ++coord_renders; }
+void spectrum_render_board_coords(void)
+{ ++board_coords_renders; }
+void spectrum_render_square(const char *spec)
+{ (void)spec; ++square_renders; }
+void spectrum_render_square_with_hint(const char *spec)
+{ (void)spec; ++square_renders; }
 uint8_t spectrum_render_about(void)
 {
     assert(timer_roll_phase == 0u && clock_roll_phase == 0u);
@@ -658,6 +666,33 @@ int main(void)
     test_roll_phase_offsets();
     test_notice_lifetimes();
     test_surface_transitions();
+    {
+        unsigned coords_before;
+
+        spectrum_gui_board_flipped = 0u;
+        board_coords_dirty = 0u;
+        active_coord_valid = 1u;
+        about_visible = 0u;
+        spectrum_gui_set_board_pieces_visible(0u);
+        coords_before = board_coords_renders;
+        spectrum_gui_set_board_view(1u);
+        assert(board_coords_dirty == 1u);
+        assert(board_coords_renders == coords_before);
+
+        about_visible = 1u;
+        spectrum_gui_redraw_board_squares();
+        assert(board_coords_renders == coords_before);
+        assert(board_coords_dirty == 1u);
+
+        about_visible = 0u;
+        square_renders = 0u;
+        spectrum_gui_set_board_pieces_visible(1u);
+        spectrum_gui_redraw_board_squares();
+        assert(board_coords_renders == coords_before + 1u);
+        assert(board_coords_dirty == 0u);
+        assert(active_coord_valid == 0u);
+        assert(square_renders == 64u);
+    }
     puts("gui/network/overlay timer tests and all phase offsets passed");
     return 0;
 }

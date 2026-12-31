@@ -17,6 +17,11 @@ classic_boot_im2_fill EQU frame_clock_vector_page - 1
 classic_boot_im2_jump EQU classic_boot_im2_fill * 0x0101
 ASSERT frame_clock_vector_pointer = classic_boot_im2_table + 0xff
 
+; Payload offsets inside the single TAP; tools/pack_single_tap.py places them.
+classic_dat_base EQU 0x7000
+classic_ovl_segment EQU 1
+classic_ovl_offset EQU 0x2000
+
 PUBLIC _spectrum_assets_load
 PUBLIC _spectrum_assets_fatal
 PUBLIC _spectrum_frame_clock_init
@@ -26,10 +31,10 @@ _spectrum_assets_load:
     push ix
     push iy
     call ovl_close_overlay_file
-    ld hl, asset_filename
-    call ovl_esx_open_readonly
+    call boot_find_tap
+    ld de, classic_dat_base
+    call boot_open_dat
     jr c, boot_assets_fail
-    ld (ovl_handle), a
 
     ld a, (ovl_handle)
     ld ix, asset_load_addr
@@ -38,13 +43,13 @@ _spectrum_assets_load:
     jr c, boot_assets_fail_close
 
     call ovl_close
-    call _spectrum_frame_clock_init
-    call _spectrum_app_tick_init
-    jp assets_success
-boot_assets_fail_close:
-    jp assets_fail_close
+    ld hl, asset_load_addr + classic_dat_fp_offset
+    call cbp_check_fp
+    jp z, boot_assets_ok
 boot_assets_fail:
     jp assets_fail
+boot_assets_fail_close:
+    jp assets_fail_close
 
 ; Fixed 15-byte slot: prepare the table fill, finish in the tail routine.
 _spectrum_frame_clock_init:
@@ -203,8 +208,8 @@ ASSERT ovl_bank_load_end <= 0xc000
 classic_boot_preload:
     xor a
     ld (ovl_piece_cache_ready), a
-    ld hl, ovl_filename
-    call ovl_esx_open_readonly
+    ld de, classic_ovl_offset
+    call boot_open_ovl
     jp c, cbp_ovl_fatal
     ld (cbp_handle), a
     ld (ovl_handle), a
@@ -213,21 +218,17 @@ classic_boot_preload:
     call ovl_read_chunked
     jp c, cbp_ovl_fatal_close
     ld hl, _overlay_scratch_base + 124
-    ld de, cbp_fingerprint
-    ld b, 4
-cbp_verify:
-    ld a, (de)
-    cp (hl)
+    call cbp_check_fp
     jp nz, cbp_ovl_fatal_close
-    inc hl
-    inc de
-    djnz cbp_verify
     ld a, (_spectrum_classic_128k)
     or a
     jp z, ovl_close                      ; 48K keeps the ordinary SD loader
-    ld a, (cbp_handle)                  ; A held the 128K flag, not the handle
     ld de, (ovl_atlas_table)
-    ld bc, 0
+    ld a, d
+    add a, classic_ovl_offset / 256
+    ld d, a
+    ld a, (cbp_handle)                  ; A held the 128K flag, not the handle
+    ld bc, classic_ovl_segment
     ld ix, 0
     ld l, 0
     push iy
@@ -324,20 +325,9 @@ cbp_im2_done:
 ; last for MENU_CONFIG's cold block), below the IM2 block written next. A
 ; failed read keeps the overlay cache and the ordinary SD fallbacks intact.
 cbp_piece_preload:
-    ld hl, asset_filename
-    call ovl_esx_open_readonly
+    ld de, classic_dat_base + asset_piece_offset
+    call boot_open_dat
     ret c
-    ld (ovl_handle), a
-    ld (cbp_handle), a
-    ld de, asset_piece_offset
-    ld bc, 0
-    ld ix, 0
-    ld l, 0
-    push iy
-    rst 8
-    defb 0x9f
-    pop iy
-    jr c, cbp_piece_close
     ld a, 4                             ; three piece sets, then MENU_CONFIG's
     ld (cbp_left), a
     ld hl, classic_boot_bank_ports + 1
@@ -405,7 +395,115 @@ cbp_ovl_bitmap:                          ; OVL? (the DAT fatal keeps its bitmap)
 cbp_fingerprint:
     DEFB ovl_atlas_fingerprint_0, ovl_atlas_fingerprint_1
     DEFB ovl_atlas_fingerprint_2, ovl_atlas_fingerprint_3
+cbp_check_fp:
+    ld de, cbp_fingerprint
+    ld b, 4
+cbp_verify:
+    ld a, (de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz cbp_verify
+    ret
+boot_assets_ok:
+    call _spectrum_frame_clock_init
+    call _spectrum_app_tick_init
+    jp assets_success
 ASSERT _overlay_scratch_base + 128 <= 0x6800
+
+; Go to the folder of the attached TAP and take its real name, so the game also
+; starts from another folder or drive, or renamed. Without an attached TAP, or
+; with a name longer than 8.3, SHATRANJ.TAP in the current folder stays.
+boot_find_tap:
+    xor a
+    ld (_asset_tap_known), a
+    ld b, 2
+    ld ix, asset_load_addr              ; free until the DAT is read
+    push iy
+    rst 8
+    defb 0x8b                           ; M_TAPEIN info: path at IX, drive in A
+    pop iy
+    ret c
+    or a
+    ret z                               ; no TAP: NC, drive 0, IX untouched
+    push af
+    push iy
+    rst 8
+    defb 0x89                           ; M_GETSETDRV: '*' now means its drive
+    pop iy
+    sbc a, a
+    inc a                               ; 1 only if the drive selection succeeded
+    ld (_asset_tap_known), a
+    ld hl, asset_load_addr
+bft_name:
+    ld d, h
+    ld e, l                             ; DE = after the last '/'
+bft_scan:
+    ld a, (hl)
+    inc hl
+    cp '/'
+    jr z, bft_name
+    or a
+    jr nz, bft_scan
+    sbc hl, de
+    ld b, h
+    ld c, l                             ; name length with its NUL
+    ex de, hl
+    push hl
+    ld a, b
+    or a
+    jr nz, bft_fallback
+    ld a, c
+    cp 14
+    jr nc, bft_fallback
+    ld de, asset_filename
+    ldir
+    jr bft_folder
+bft_fallback:
+    xor a
+    ld (_asset_tap_known), a
+bft_folder:
+    pop hl
+    ld (hl), 0                          ; keep the path up to its last '/'
+    pop af
+    ld ix, asset_load_addr
+    push iy
+    rst 8
+    defb 0xa9                           ; F_CHDIR
+    pop iy
+    ret nc
+    ld a, 0
+    ld (_asset_tap_known), a
+    ret
+
+; Open the program's own TAP and seek to BC:DE. A = handle, CF on error.
+boot_open_ovl:
+    ld bc, classic_ovl_segment
+    jr boot_open_at
+boot_open_dat:
+    ld bc, 0
+boot_open_at:
+    push bc
+    push de
+    ld hl, asset_filename
+    call ovl_esx_open_readonly
+    pop de
+    pop bc
+    ret c
+    ld (ovl_handle), a
+    ld (cbp_handle), a
+    ld ix, 0
+    ld l, 0
+    push iy
+    rst 8
+    defb 0x9f
+    pop iy
+    ld a, (ovl_handle)
+    ret nc
+    call ovl_close
+    scf
+    ret
 
 loading_hide:
     ld bc, 768 - 1
@@ -424,20 +522,9 @@ classic_boot_mask:
 classic_boot_load_3d:
     xor a                               ; esxDOS needs the ROM view
     out (C3D_DIVMMC_PORT), a
-    ld hl, asset_filename
-    call ovl_esx_open_readonly
+    ld de, classic_dat_base + C3D_CLASSIC_DAT_OFFSET
+    call boot_open_dat
     ret c
-    ld (ovl_handle), a
-    ld (cbp_handle), a
-    ld de, C3D_CLASSIC_DAT_OFFSET
-    ld bc, 0
-    ld ix, 0
-    ld l, 0
-    push iy
-    rst 8
-    defb 0x9f                           ; F_SEEK to the kernel image
-    pop iy
-    jr c, cb3_close
 
     ; A single read touches all rows of the top two bitmap thirds.
     ; The banner and clear_screen restore colours after clearing the pixels.
@@ -520,11 +607,9 @@ cdp_seed:
     out (ovl_div_port), a
     ld bc, 255
     call classic_boot_mask              ; hide the staging third
-    ld hl, ovl_filename
-    call ovl_esx_open_readonly
+    ld de, classic_ovl_offset
+    call boot_open_ovl
     ret c
-    ld (cbp_handle), a
-    ld (ovl_handle), a
     ld hl, ovl_div_slots
     ld (cdp_slot), hl
     ld hl, ovl_atlas_table
@@ -552,8 +637,11 @@ cdp_next:
     or a
     sbc hl, de
     ld (cbp_size), hl
+    ld a, d
+    add a, classic_ovl_offset / 256
+    ld d, a
     ld a, (cbp_handle)
-    ld bc, 0
+    ld bc, classic_ovl_segment
     ld ix, 0
     ld l, 0
     push iy

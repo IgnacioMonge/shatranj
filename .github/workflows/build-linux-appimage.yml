@@ -80,7 +80,7 @@ jobs:
           test -f squashfs-root/usr/share/doc/Shatranj/licenses/LICENSE.lichess-AGPL-3.0.txt
           ! ldd squashfs-root/usr/bin/shatranj-client | grep -q "not found"
           set +e
-          QT_QPA_PLATFORM=offscreen timeout 5s squashfs-root/AppRun
+          QT_QPA_PLATFORM=offscreen SHATRANJ_DISABLE_UPDATE_CHECK=1 timeout 5s squashfs-root/AppRun
           status=$?
           set -e
           test "$status" -eq 124

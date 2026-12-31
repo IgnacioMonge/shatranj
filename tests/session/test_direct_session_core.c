@@ -449,7 +449,7 @@ static void test_moves_and_tx_guard(void)
     tx_result(&remote, SESSION_TX_OK);
     check(remote.state.current_ply == 1u, "remote ply advanced");
     rx(&remote, 1u, "MOVE 1 e2e4");
-    expect_send(&remote, "ACK 1", 1u, "duplicate move re-ack");
+    expect_send(&remote, "ACK 1 e2e4", 1u, "duplicate move re-ack");
 
     fixture_init(&local, SESSION_ROLE_GUEST, SESSION_COLOR_UNKNOWN);
     link_up(&local, 1u);
@@ -645,7 +645,7 @@ static void test_takeback_cancellation_races(void)
     game_result(&f, SESSION_GAME_ACCEPTED, 3u, 0);
     tx_result(&f, SESSION_TX_OK);
     rx(&f, 1u, "CANCEL TAKEBACK 3");
-    expect_send(&f, "ACK 3", 1u, "accepted undo replays ACK across cancellation");
+    expect_send(&f, "ACK 3 TK", 1u, "accepted undo replays ACK across cancellation");
     check(f.state.current_ply == 2u && count_actions(&f, SESSION_ACT_DELIVER_GAME) == 0u,
           "crossed cancellation never undoes twice");
 
@@ -1798,11 +1798,11 @@ static void test_game_results_and_takeback(void)
               action->data.game.value == 3u,
           "accepted takeback delivered to domain");
     game_result(&f, SESSION_GAME_ACCEPTED, 3u, 0);
-    expect_send(&f, "ACK 3", 1u, "takeback ack after domain success");
+    expect_send(&f, "ACK 3 TK", 1u, "takeback ack after domain success");
     tx_result(&f, SESSION_TX_OK);
     check(f.state.current_ply == 2u, "remote takeback result rewinds ply");
     rx(&f, 1u, "TAKEBACK 3");
-    expect_send(&f, "ACK 3", 1u,
+    expect_send(&f, "ACK 3 TK", 1u,
                 "accepted takeback duplicate re-acked without prompt");
     check(find_action(&f, SESSION_ACT_REQUEST_DECISION) == 0 &&
               find_action(&f, SESSION_ACT_DELIVER_GAME) == 0,
@@ -2769,7 +2769,7 @@ static void test_late_cancel_reset_and_draw_reject_latch(void)
 
     /* R4: an illegal MOVE (NACK ILLEGAL) does not change position, so a late
        duplicate of the previously accepted remote TAKEBACK 1 must still replay
-       ACK 1 with zero decision prompts until a legal MOVE changes position. */
+       ACK 1 TK with zero decision prompts until a legal MOVE changes position. */
     make_active(&f, SESSION_ROLE_GUEST, SESSION_COLOR_WHITE);
     rx(&f, 1u, "MOVE 1 e2e4");
     game_result(&f, SESSION_GAME_ACCEPTED, 1u, "e4");
@@ -2781,7 +2781,7 @@ static void test_late_cancel_reset_and_draw_reject_latch(void)
           "R4 direct first TAKEBACK 1 prompts");
     user_decision(&f, SESSION_DECISION_ACCEPT);
     game_result(&f, SESSION_GAME_ACCEPTED, 1u, 0);
-    expect_send(&f, "ACK 1", 1u, "R4 direct TAKEBACK 1 ACKed");
+    expect_send(&f, "ACK 1 TK", 1u, "R4 direct TAKEBACK 1 ACKed");
     tx_result(&f, SESSION_TX_OK);
     /* Rejected illegal MOVE 1 leaves position unchanged at ply 0. */
     rx(&f, 1u, "MOVE 1 e2e5");
@@ -2792,14 +2792,14 @@ static void test_late_cancel_reset_and_draw_reject_latch(void)
     rx(&f, 1u, "TAKEBACK 1");
     check(find_action(&f, SESSION_ACT_REQUEST_DECISION) == 0,
           "R4 direct duplicate TAKEBACK 1 after illegal MOVE does not prompt");
-    expect_send(&f, "ACK 1", 1u, "R4 direct duplicate TAKEBACK 1 replays ACK 1");
+    expect_send(&f, "ACK 1 TK", 1u, "R4 direct duplicate TAKEBACK 1 replays ACK 1 TK");
     tx_result(&f, SESSION_TX_OK);
     /* Different TAKEBACK ply NACKs without clearing accepted_takeback. */
     rx(&f, 1u, "TAKEBACK 2");
     expect_send(&f, "NACK 2", 1u, "R4 direct TAKEBACK 2 NACKed");
     tx_result(&f, SESSION_TX_OK);
     rx(&f, 1u, "TAKEBACK 1");
-    expect_send(&f, "ACK 1", 1u, "R4 direct TAKEBACK 1 still replays ACK 1");
+    expect_send(&f, "ACK 1 TK", 1u, "R4 direct TAKEBACK 1 still replays ACK 1 TK");
     tx_result(&f, SESSION_TX_OK);
     /* Legal MOVE 1 d2d4 advances position -> new TAKEBACK 1 prompts again. */
     rx(&f, 1u, "MOVE 1 d2d4");
@@ -2810,6 +2810,57 @@ static void test_late_cancel_reset_and_draw_reject_latch(void)
     decision = find_action(&f, SESSION_ACT_REQUEST_DECISION);
     check(decision != 0 && decision->data.decision.control == SESSION_REQUEST_TAKEBACK,
           "R4 direct new TAKEBACK 1 after legal MOVE prompts");
+}
+
+static void test_audit_session_races(void)
+{
+    Fixture f;
+    char restore[SESSION_RESTORE_BYTES + 1u];
+
+    /* Item 1: lost ACK RESET followed by peer MOVE 1 must NACK BUSY, not ACK. */
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    f.state.current_ply = 2u;
+    local_request(&f, SESSION_REQUEST_RESET, 0u, 0);
+    expect_send(&f, "RESET", 1u, "item1 sends RESET");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "MOVE 1 e2e4");
+    expect_send(&f, "NACK 1 BUSY", 1u, "item1 MOVE 1 during RESET replies BUSY");
+    tx_result(&f, SESSION_TX_OK);
+    check(f.state.pending_control == SESSION_REQUEST_RESET && f.state.current_ply == 2u,
+          "item1 preserves pending RESET");
+
+    /* Item 2: lost RA followed by peer MOVE <= old ply must NACK BUSY, not ACK. */
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    f.state.current_ply = 4u;
+    memset(restore, 'A', SESSION_RESTORE_BYTES);
+    restore[SESSION_RESTORE_BYTES] = '\0';
+    local_request(&f, SESSION_REQUEST_RESTORE, 0u, restore);
+    expect_send(&f, "RQ", 1u, "item2 sends RQ");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "RY");
+    tx_result(&f, SESSION_TX_OK); /* RS00 */
+    tx_result(&f, SESSION_TX_OK); /* RS01 */
+    check(f.state.restore_phase == 2u, "item2 awaits RA");
+    rx(&f, 1u, "MOVE 1 e2e4");
+    expect_send(&f, "NACK 1 BUSY", 1u, "item2 MOVE 1 during WAIT_RA replies BUSY");
+    tx_result(&f, SESSION_TX_OK);
+
+    /* Item 4: late move ACK with detail cannot authorize pending TAKEBACK. */
+    make_active(&f, SESSION_ROLE_HOST, SESSION_COLOR_WHITE);
+    f.state.current_ply = 1u;
+    local_request(&f, SESSION_REQUEST_TAKEBACK, 1u, 0);
+    expect_send(&f, "TAKEBACK 1", 1u, "item4 sends TAKEBACK 1");
+    tx_result(&f, SESSION_TX_OK);
+    rx(&f, 1u, "ACK 1 e2e4");
+    check(find_action(&f, SESSION_ACT_DELIVER_GAME) == 0 &&
+              f.state.pending_control == SESSION_REQUEST_TAKEBACK &&
+              f.state.pending_request_id == 0u,
+          "item4 ignores late duplicate-move ACK 1 e2e4 during TAKEBACK");
+    rx(&f, 1u, "ACK 1");
+    check(find_action(&f, SESSION_ACT_DELIVER_GAME) != 0 &&
+              find_action(&f, SESSION_ACT_DELIVER_GAME)->data.game.kind ==
+                  SESSION_DELIVER_TAKEBACK,
+          "item4 accepts bare ACK 1 for TAKEBACK");
 }
 
 int main(void)
@@ -2854,6 +2905,7 @@ int main(void)
     test_chat_while_control_pending();
     test_host_duplicate_decision_and_duplicate_restore_ack();
     test_late_cancel_reset_and_draw_reject_latch();
+    test_audit_session_races();
 
     if (failures != 0) {
         printf("direct session core tests failed: %d\n", failures);

@@ -3434,14 +3434,14 @@ static void check_mqtt_audit_regressions(void)
             if (actions[i].type == SESSION_ACT_REQUEST_DECISION) saw_decision = 1;
             if (actions[i].type == SESSION_ACT_SEND) {
                 tx_id = actions[i].data.send.tx_id;
-                if (actions[i].data.send.length == 5u &&
-                    memcmp(actions[i].data.send.payload, "ACK 1", 5u) == 0) {
+                if (actions[i].data.send.length == 8u &&
+                    memcmp(actions[i].data.send.payload, "ACK 1 TK", 8u) == 0) {
                     saw_ack1 = 1;
                 }
             }
         }
         if (saw_decision || !saw_ack1) {
-            printf("FAIL: R4 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1\n");
+            printf("FAIL: R4 MQTT duplicate TAKEBACK 1 after illegal MOVE did not replay ACK 1 TK\n");
             ++failures;
             return;
         }

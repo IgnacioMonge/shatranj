@@ -81,6 +81,7 @@ if (-not $ClientOnly) {
     Remove-GeneratedPath "release\SHATRANJ.tap"
     Remove-GeneratedPath "release\SHATRANJ.OVL"
     Remove-GeneratedPath "release\SHATRANJ.DAT"
+    Remove-GeneratedPath "release\SHATRANJ.NET"
     Remove-GeneratedPath "release\NCHESSZX_MQTT_W.tap"
     Remove-GeneratedPath "release\NCHESSZX_MQTT_W.OVL"
     Remove-GeneratedPath "release\NCHESSZX_MQTT_W.DAT"

@@ -92,6 +92,7 @@ def protocol_prefixes() -> str:
         "NETCHESS_PROTO_MOVE_PREFIX",
         "NETCHESS_PROTO_TAKEBACK_PREFIX",
         "NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX",
+        "NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX",
     ):
         text = re.search(rf'const char {name}\[\] = "([^"]*)";', source).group(1)
         assert text and '"' not in text
@@ -103,6 +104,7 @@ PREFIXES, PROTOCOL = protocol_prefixes()
 # The ASM tells a MOVE text by its first letter.
 assert re.search(r'NETCHESS_PROTO_MOVE_PREFIX\[\] = "M', PROTOCOL)
 assert not re.search(r'NETCHESS_PROTO_(CANCEL_)?TAKEBACK_PREFIX\[\] = "M', PROTOCOL)
+assert 'NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX[] = " TK";' in PROTOCOL
 
 
 def text_helpers() -> str:
@@ -296,8 +298,10 @@ def cases(rng: random.Random) -> list[tuple[str, bytes]]:
 MUTANTS = (
     # session_tcp_move_reply
     ("ack byte", r"pop\s+bc\s+dec\s+sp\s+pop\s+af", "pop bc\n    pop af\n    dec sp"),
-    ("ply word", r"pop\s+de(\s+push\s+bc\s+ld\s+hl,-6)", r"pop hl\1"),
-    ("reply text size", r"ld\s+hl,-6", "ld hl,-4"),
+    ("ply word", r"pop\s+de(\s+push\s+bc\s+ld\s+hl,-9)", r"pop hl\1"),
+    ("reply text size", r"ld\s+hl,-9", "ld hl,-8"),
+    ("takeback tag", r"ld\s+de,_NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX",
+     "ld de,_NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX+1"),
     ("sender argument", r"(ld\s+sp,hl\s+)push\s+hl(\s+push\s+af)", r"\1push de\2"),
     (
         "ack kept",
@@ -315,7 +319,7 @@ MUTANTS = (
         r"call\s+_netchesszx_session_send_nack_move",
         "call _netchesszx_session_send_ack_move",
     ),
-    ("reply frame", r"(stmr_sent:\s+pop\s+af\s+pop\s+af\s+pop\s+af\s+)pop\s+af", r"\1"),
+    ("reply frame", r"stmr_sent:\s+inc\s+sp", "stmr_sent:"),
     ("tcp_required", r"jp\s+_tcp_required", "ret"),
     # send_takeback_wire, send_move_wire
     (

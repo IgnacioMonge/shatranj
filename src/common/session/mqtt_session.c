@@ -522,7 +522,7 @@ static uint8_t mqtt_send_takeback_reply(SessionState *state,
         formatted = netchess_proto_format_ack((char *)tx_scratch,
                                               tx_capacity,
                                               ply,
-                                              detail_text);
+                                              NETCHESS_PROTO_TAKEBACK_ACK_DETAIL);
     } else {
         formatted = netchess_proto_format_nack((char *)tx_scratch,
                                                tx_capacity,
@@ -594,6 +594,8 @@ static uint8_t mqtt_wait_for_peer(SessionState *state,
     state->tx_link = SESSION_LINK_NONE;
     state->pending_control = 0u;
     state->pending_origin = MQTT_ORIGIN_NONE;
+    state->withdrawn_control = 0u;
+    state->takeback_cancel_pending = 0u;
     state->pending_request_id = 0u;
     state->pending_tx_id = 0u;
     state->pending_tx_kind = MQTT_TX_NONE;
@@ -1001,6 +1003,8 @@ static uint8_t mqtt_handle_start_reply(SessionState *state,
     }
     state->pending_control = 0u;
     state->pending_origin = MQTT_ORIGIN_NONE;
+    state->withdrawn_control = 0u;
+    state->takeback_cancel_pending = 0u;
     if (accepted != 0u) {
         state->phase = SESSION_PHASE_ACTIVE;
         state->accepted_draw = 0u;
@@ -1460,6 +1464,8 @@ static uint8_t mqtt_handle_resign(SessionState *state,
     }
     state->pending_control = 0u;
     state->pending_origin = MQTT_ORIGIN_NONE;
+    state->withdrawn_control = 0u;
+    state->takeback_cancel_pending = 0u;
     state->pending_request_id = 0u;
     state->restore_phase = MQTT_RESTORE_NONE;
     state->restore_mask = 0u;
@@ -1769,6 +1775,17 @@ static uint8_t mqtt_handle_move(SessionState *state,
         state->takeback_cancel_pending = 0u;
     }
     move_length = session_text_length(move);
+    if ((state->pending_control == SESSION_REQUEST_RESET ||
+         (state->pending_control == SESSION_REQUEST_RESTORE &&
+          state->restore_phase == MQTT_RESTORE_WAIT_RA)) &&
+        state->pending_origin == MQTT_ORIGIN_LOCAL) {
+        static const uint8_t busy[] = "BUSY";
+
+        return mqtt_send_move_reply(state, ply, busy, 4u, 0u, tx_scratch,
+                                    tx_capacity, actions, &count)
+                   ? count
+                   : 0u;
+    }
     if (state->last_rx_kind == SESSION_REQUEST_MOVE &&
         state->last_value == ply &&
         (state->last_result == SESSION_GAME_ACCEPTED ||
@@ -1778,9 +1795,9 @@ static uint8_t mqtt_handle_move(SessionState *state,
                    state,
                    ply,
                    state->last_result == SESSION_GAME_ACCEPTED
-                       ? 0
+                       ? (const uint8_t *)move
                        : mqtt_reason_reject,
-                   state->last_result == SESSION_GAME_ACCEPTED ? 0u : 6u,
+                   state->last_result == SESSION_GAME_ACCEPTED ? move_length : 6u,
                    (uint8_t)(state->last_result == SESSION_GAME_ACCEPTED),
                    tx_scratch,
                    tx_capacity,
@@ -1792,8 +1809,8 @@ static uint8_t mqtt_handle_move(SessionState *state,
     if (ply <= state->current_ply) {
         return mqtt_send_move_reply(state,
                                     ply,
-                                    0,
-                                    0u,
+                                    (const uint8_t *)move,
+                                    move_length,
                                     1u,
                                     tx_scratch,
                                     tx_capacity,
@@ -1906,6 +1923,7 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
     uint8_t count = 0u;
     uint8_t detail_length;
     uint8_t accepted;
+    uint8_t takeback_ack;
     uint8_t result;
 
     if ((event->data.rx.flags & SESSION_RX_LIVE) == 0u ||
@@ -1931,7 +1949,11 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
         state->pending_request_id != 0u || value != state->pending_value) {
         return 0u;
     }
+    takeback_ack = (uint8_t)(accepted && strcmp(detail, NETCHESS_PROTO_TAKEBACK_ACK_DETAIL) == 0);
     if (state->pending_control == SESSION_REQUEST_TAKEBACK) {
+        if (accepted && detail[0] != '\0' && !takeback_ack) {
+            return 0u;
+        }
         if (!session_emit_timer_cancel(state,
                                     actions,
                                     &count,
@@ -1982,7 +2004,7 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
         }
         return count;
     }
-    if (state->pending_control != SESSION_REQUEST_MOVE) {
+    if (state->pending_control != SESSION_REQUEST_MOVE || takeback_ack) {
         return 0u;
     }
     if (accepted == 0u && session_text_equal((const uint8_t *)detail,
@@ -2005,6 +2027,8 @@ static uint8_t mqtt_handle_numeric_reply(SessionState *state,
     }
     state->pending_control = 0u;
     state->pending_origin = MQTT_ORIGIN_NONE;
+    state->withdrawn_control = 0u;
+    state->takeback_cancel_pending = 0u;
     if (accepted != 0u) {
         state->current_ply = value;
         session_clear_position_latches(state);
@@ -2353,6 +2377,8 @@ static uint8_t mqtt_handle_rx(SessionState *state,
         (event->data.rx.flags & SESSION_RX_LIVE) != 0u &&
         (event->data.rx.flags & SESSION_RX_RETAINED) == 0u &&
         session_text_equal(payload, event->data.rx.length, "BYE")) {
+        state->withdrawn_control = 0u;
+        state->takeback_cancel_pending = 0u;
         if (state->config.role == SESSION_ROLE_HOST) {
             for (timer_id = 0u; timer_id < SESSION_TIMER_COUNT; ++timer_id) {
                 if (!session_emit_timer_cancel(state,
@@ -2987,6 +3013,8 @@ static uint8_t mqtt_handle_game_result(SessionState *state,
     state->pending_request_id = 0u;
     state->pending_control = 0u;
     state->pending_origin = MQTT_ORIGIN_NONE;
+    state->withdrawn_control = 0u;
+    state->takeback_cancel_pending = 0u;
     if (!session_emit_game(actions,
                         &count,
                         SESSION_DELIVER_CONTROL_RESULT,

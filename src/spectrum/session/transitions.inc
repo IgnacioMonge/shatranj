@@ -421,77 +421,6 @@ static uint8_t local_action_ready(void)
 }
 #endif
 
-#if !APP_LOW_ASM
-static uint8_t game_start_local(uint8_t start_key)
-{
-    if (netchesszx_session_view()->game_status_active) {
-        return 1u;
-    }
-    if (!netchesszx_session_can_start_game()) {
-        SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_OPPONENT_STARTS_GAME);
-        return 1u;
-    }
-    if (netchesszx_session_view()->start_pending) {
-        SESSION_APP_WAIT_FOR_ACK();
-        return 1u;
-    }
-    SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_STARTING_GAME);
-    if (!netchesszx_session_send_start_game()) {
-        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_START_FAILED);
-        return 0u;
-    }
-    netchesszx_session_set_game_over(0u);
-    netchesszx_session_set_start_pending(1u);
-    SESSION_APP_SUPPRESS_KEY_UNTIL_RELEASE(start_key);
-    SESSION_APP_SHOW_CURSOR();
-    return 1u;
-}
-#else
-static uint8_t game_start_local(uint8_t start_key) __naked
-{
-    (void)start_key;
-#asm
-    ld a,(_netchesszx_session_state+11)
-    or a
-    jr nz,gsl_one
-    ld a,(_netchesszx_session_role)
-    or a
-    ld hl,0x0225
-    jr nz,gsl_notify_one
-    ld a,(_netchesszx_session_state+13)
-    or a
-    jr z,gsl_send
-    call _notify_wait_opponent_ack
-    jr gsl_one
-gsl_send:
-    ld hl,0x0226
-    call _spectrum_gui_notify_msg
-    call _netchesszx_session_send_start_game
-    ld a,l
-    or a
-    jr nz,gsl_started
-    ld hl,0x013e
-    call _spectrum_gui_notify_msg
-    ld l,0
-    ret
-gsl_started:
-    ld hl,0x0100
-    ld (_netchesszx_session_state+12),hl
-    ld hl,2
-    add hl,sp
-    ld l,(hl)
-    call _suppress_key_until_release
-    call _cursor_show
-    jr gsl_one
-gsl_notify_one:
-    call _spectrum_gui_notify_msg
-gsl_one:
-    ld l,1
-    ret
-#endasm
-}
-#endif
-
 /* Both callers have already required an active game. */
 static uint8_t send_local_move(const char *move)
 {
@@ -861,7 +790,7 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
     inc a
     jr z,session_ctl_nack_reset
     inc a
-    jr z,session_ctl_nack_move
+    jp z,session_ctl_nack_move
     inc a
     jr z,session_ctl_ack_resign
     inc a
@@ -875,6 +804,17 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
     pop hl
     ld l,0
     ret
+session_ctl_cancel_takeback:
+    pop hl
+    ex de,hl
+    call _netchess_proto_takeback_ply
+    jp _session_cancel_remote_takeback
+session_ctl_cancel_reset:
+    inc a
+session_ctl_cancel_draw:
+    pop hl
+    ld l,a
+    jp _session_cancel_remote_control
 session_ctl_nack_reset_notice:
     call session_ctl_rejected
     ld a,(_netchesszx_session_state+12)
@@ -902,25 +842,20 @@ session_ctl_nack_reset:
     ld hl,0x010c
     cp c
     jr z,session_ctl_nack_reset_notice
-    ld b,a
     ld a,(_netchesszx_session_state+12)
     or a
-    ld a,b
     jr z,session_ctl_nack_reset_notice
+    push hl
+    ld hl,10
+    add hl,de
+    ld a,(hl)
+    pop hl
+    or a
+    ld a,0
+    jr nz,session_ctl_nack_reset_notice
     call _spectrum_gui_notify_msg
     call _disconnect_to_setup
     jp session_ctl_exit
-session_ctl_cancel_reset:
-    inc a
-session_ctl_cancel_draw:
-    pop hl
-    ld l,a
-    jp _session_cancel_remote_control
-session_ctl_cancel_takeback:
-    pop hl
-    ex de,hl
-    call _netchess_proto_takeback_ply
-    jp _session_cancel_remote_takeback
 session_ctl_nack_start:
     ld hl,_netchesszx_session_state+13
     ld a,(hl)
@@ -972,7 +907,16 @@ session_ctl_move_prefix:
     pop af
     ld a,l
     or a
-    jr z,session_ctl_move_handled
+    jp z,session_ctl_move_handled
+    ld hl,8
+    add hl,sp
+    ld de,_NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX+1
+    push de
+    push hl
+    call _spectrum_streq
+    pop bc
+    ld b,l                  ; frame[1]: exact TK detail, frame[0]: ACK flag
+    push bc
     ld hl,2
     add hl,sp
     push hl
@@ -988,6 +932,19 @@ session_ctl_move_prefix:
     jr z,session_ctl_move_pending
     sbc hl,de
     jr nz,session_ctl_move_pending
+    pop bc
+    push bc
+    dec c
+    jr nz,session_ctl_tk_reply
+    ld a,b
+    or a
+    jr nz,session_ctl_tk_reply
+    ld hl,8
+    add hl,sp
+    ld a,(hl)
+    or a
+    jr nz,session_ctl_move_pending
+session_ctl_tk_reply:
     pop bc
     ld hl,14
     add hl,sp
@@ -1020,6 +977,9 @@ session_ctl_move_pending:
     add hl,sp
     dec c
     jr nz,session_ctl_move_nack
+    ld a,b
+    or a
+    jr nz,session_ctl_move_handled
     push hl
     call _apply_pending_local_move
     pop af
@@ -1191,6 +1151,18 @@ session_ctl_draw_nack:
     ld l,0
 session_ctl_draw_reply:
     call _send_draw_reply
+session_ctl_result:
+    ld a,l
+    or a
+    ret nz
+session_ctl_exit:
+    pop hl
+    ld l,2
+    ret
+session_ctl_nack_reset_reply:
+    ld hl,_NETCHESS_PROTO_NACK_RESET
+session_ctl_tcp_reply:
+    call _session_tcp_reply
     jr session_ctl_result
 session_ctl_reset:
     ld a,(_netchesszx_session_state+22)
@@ -1213,6 +1185,9 @@ session_ctl_reset_fresh:
     or a
     ret z
 session_ctl_reset_open:
+    ld a,(_netchesszx_session_state+9)
+    or a
+    jr nz,session_ctl_reset_busy
     ld a,(_netchesszx_session_state+12)
     or a
     jr z,session_ctl_reset_live
@@ -1228,18 +1203,6 @@ session_ctl_reset_idle:
     jr nz,session_ctl_nack_reset_reply
     ld hl,0x0a03
     jp _session_confirm_prompt
-session_ctl_nack_reset_reply:
-    ld hl,_NETCHESS_PROTO_NACK_RESET
-session_ctl_tcp_reply:
-    call _session_tcp_reply
-session_ctl_result:
-    ld a,l
-    or a
-    ret nz
-session_ctl_exit:
-    pop hl
-    ld l,2
-    ret
 session_ctl_reset_live:
     ld a,(_netchesszx_session_state+11)
     or a
@@ -1252,8 +1215,6 @@ session_ctl_reset_live:
     ld hl,(_netchesszx_session_state+4)
     or h
     or l
-    ld hl,_netchesszx_session_state+9
-    or (hl)
     jr z,session_ctl_reset_idle
 session_ctl_reset_busy:
     ld hl,_msg_nack_reset_busy
@@ -1277,7 +1238,7 @@ session_ctl_start_busy:
     call _send_busy_move_reply
     pop af
     inc sp
-    jr session_ctl_result
+    jp session_ctl_result
 session_ctl_must_reply:
     call _session_tcp_reply
 session_ctl_must:
@@ -1285,7 +1246,7 @@ session_ctl_must:
     or a
     ret nz
     pop hl
-    jr session_ctl_exit
+    jp session_ctl_exit
 session_ctl_start_direct:
     ld a,(_netchesszx_session_state+13)
     or a
@@ -1307,7 +1268,7 @@ session_ctl_start_direct:
     call _notify_error
     ld hl,session_ctl_str_nack
     call _session_tcp_control_reply
-    jr session_ctl_result
+    jp session_ctl_result
 session_ctl_game_start:
     ld a,(_netchesszx_session_role)
     or a
@@ -1374,15 +1335,18 @@ session_ctl_start_valid:
     or a
     ret z
     jr session_ctl_start_game
+session_ctl_str_nack:
+    DEFM "NACK GAME START BAD"
+    DEFB 0
+    ; Offset the TK checks before the 0x9000 cut with 25 bytes of UI text.
+    SECTION rodata_compiler
 session_ctl_str_rejected:
     DEFM NETCHESSZX_UI_ERROR_START_REJECTED
     DEFB 0
 session_ctl_str_bad:
     DEFM NETCHESSZX_UI_ERROR_BAD_START
     DEFB 0
-session_ctl_str_nack:
-    DEFM "NACK GAME START BAD"
-    DEFB 0
+    SECTION code_compiler
 #endasm
 }
 #else
@@ -1430,10 +1394,12 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
                 netchess_after_prefix(payload, ack ? NETCHESS_PROTO_ACK_PREFIX
                                                    : NETCHESS_PROTO_NACK_PREFIX),
                 ply, sizeof(ply), notation, (uint8_t)sizeof(notation))) {
+            uint8_t takeback_detail = spectrum_streq(notation, NETCHESS_PROTO_TAKEBACK_ACK_DETAIL);
             uint16_t reply_ply = parse_u16(ply);
 
             if (SESSION_LOCAL_TAKEBACK_PENDING() &&
-                reply_ply == netchesszx_session_view()->takeback_pending_ply) {
+                reply_ply == netchesszx_session_view()->takeback_pending_ply &&
+                (!ack || takeback_detail || notation[0] == '\0')) {
                 /* A NACK answering our CANCEL TAKEBACK confirms it. */
                 uint8_t cancelled = (uint8_t)(
                     netchesszx_session_view()->control_pending == CONTROL_PENDING_TAKEBACK_CANCEL);
@@ -1454,7 +1420,8 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
                 }
                 goto dispatch_live;
             } else if (netchesszx_session_view()->pending_local_ply != 0u &&
-                       reply_ply == netchesszx_session_view()->pending_local_ply) {
+                       reply_ply == netchesszx_session_view()->pending_local_ply &&
+                       (!ack || !takeback_detail)) {
                 if (ack) {
                     SESSION_APP_APPLY_PENDING_MOVE(notation);
                 } else {
@@ -1486,7 +1453,8 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
             uint8_t pending = netchesszx_session_view()->control_pending;
             uint8_t cancelled = (uint8_t)(pending == CONTROL_PENDING_RESET_CANCEL);
             netchesszx_session_set_control_pending(0u);
-            if (netchesszx_session_view()->game_over && !cancelled) {
+            if (netchesszx_session_view()->game_over && !cancelled &&
+                payload[10] == '\0') {
                 /* The opponent declined a new game: the session ends.
                    An expired request (its NACK answers our CANCEL) keeps
                    OVER and the next key offers again. */
@@ -1535,7 +1503,11 @@ static uint8_t session_control_handle_event(netchesszx_session_event_t event,
         if (SESSION_APP_CONFIRMATION() == CONFIRM_RESET_ACCEPT && netchesszx_session_view()->control_pending == 0u) {
             goto dispatch_handled;
         }
-        if (netchesszx_session_view()->game_over) {
+        if (netchesszx_session_view()->resign_pending) {
+            if (!session_tcp_reply(msg_nack_reset_busy)) {
+                goto dispatch_exit;
+            }
+        } else if (netchesszx_session_view()->game_over) {
             if (CONTROL_IS_RESET(netchesszx_session_view()->control_pending)) {
                 if (!session_tcp_reply(msg_ack_reset)) {
                     goto dispatch_exit;
@@ -1858,6 +1830,77 @@ static void session_begin_event(netchesszx_session_event_t event) __z88dk_fastca
 }
 #endif
 
+#if !APP_LOW_ASM
+static uint8_t game_start_local(uint8_t start_key)
+{
+    if (netchesszx_session_view()->game_status_active) {
+        return 1u;
+    }
+    if (!netchesszx_session_can_start_game()) {
+        SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_OPPONENT_STARTS_GAME);
+        return 1u;
+    }
+    if (netchesszx_session_view()->start_pending) {
+        SESSION_APP_WAIT_FOR_ACK();
+        return 1u;
+    }
+    SESSION_APP_NOTICE_WAIT_MSG(SPECTRUM_GUI_MSG_STARTING_GAME);
+    if (!netchesszx_session_send_start_game()) {
+        SESSION_APP_NOTICE_ERROR_MSG(SPECTRUM_GUI_MSG_START_FAILED);
+        return 0u;
+    }
+    netchesszx_session_set_game_over(0u);
+    netchesszx_session_set_start_pending(1u);
+    SESSION_APP_SUPPRESS_KEY_UNTIL_RELEASE(start_key);
+    SESSION_APP_SHOW_CURSOR();
+    return 1u;
+}
+#else
+static uint8_t game_start_local(uint8_t start_key) __naked
+{
+    (void)start_key;
+#asm
+    ld a,(_netchesszx_session_state+11)
+    or a
+    jr nz,gsl_one
+    ld a,(_netchesszx_session_role)
+    or a
+    ld hl,0x0225
+    jr nz,gsl_notify_one
+    ld a,(_netchesszx_session_state+13)
+    or a
+    jr z,gsl_send
+    call _notify_wait_opponent_ack
+    jr gsl_one
+gsl_send:
+    ld hl,0x0226
+    call _spectrum_gui_notify_msg
+    call _netchesszx_session_send_start_game
+    ld a,l
+    or a
+    jr nz,gsl_started
+    ld hl,0x013e
+    call _spectrum_gui_notify_msg
+    ld l,0
+    ret
+gsl_started:
+    ld hl,0x0100
+    ld (_netchesszx_session_state+12),hl
+    ld hl,2
+    add hl,sp
+    ld l,(hl)
+    call _suppress_key_until_release
+    call _cursor_show
+    jr gsl_one
+gsl_notify_one:
+    call _spectrum_gui_notify_msg
+gsl_one:
+    ld l,1
+    ret
+#endasm
+}
+#endif
+
 static void disconnect_to_setup_net(void)
 {
 #ifdef NETCHESSZX_SPECTRANEXT
@@ -1976,8 +2019,8 @@ typedef char session_wire_check[
     sizeof(netchesszx_session_state.control_pending) == 1u &&
     CONTROL_PENDING_TAKEBACK_CANCEL == 0x83u ? 1 : -1];
 
-/* Stack: ack (byte), ply (word), both popped here; returns L. The ply text
-   (at most five digits and the NUL) goes in 6 bytes under SP. */
+/* Only TAKEBACK replies use this helper. Stack: ack (byte), ply (word),
+   both popped here. The nine bytes under SP fit "65535 TK" and the NUL. */
 static uint8_t session_tcp_move_reply(uint8_t ack, uint16_t ply) NETCHESSZX_CALLEE __naked
 {
     (void)ack;
@@ -1988,7 +2031,7 @@ static uint8_t session_tcp_move_reply(uint8_t ack, uint16_t ply) NETCHESSZX_CALL
     pop af                  ; A = ack
     pop de                  ; DE = ply
     push bc
-    ld hl,-6
+    ld hl,-9
     add hl,sp
     ld sp,hl
     push hl                 ; the argument of the sender
@@ -1999,11 +2042,17 @@ static uint8_t session_tcp_move_reply(uint8_t ack, uint16_t ply) NETCHESSZX_CALL
     pop af
     or a
     jr z,stmr_nack
+    ld de,_NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX
+    push de
+    push hl
+    call _spectrum_append_text
     call _netchesszx_session_send_ack_move
     jr stmr_sent
 stmr_nack:
     call _netchesszx_session_send_nack_move
 stmr_sent:
+    inc sp
+    pop af
     pop af
     pop af
     pop af
@@ -2014,9 +2063,12 @@ stmr_sent:
 #else
 static uint8_t session_tcp_move_reply(uint8_t ack, uint16_t ply) NETCHESSZX_CALLEE
 {
-    char ply_text[8];
+    char ply_text[5u + sizeof(NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX)];
+    char *end = spectrum_append_u16(ply_text, ply);
 
-    (void)spectrum_append_u16(ply_text, ply);
+    if (ack) {
+        (void)spectrum_append_text(end, NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX);
+    }
     return tcp_required(ack
         ? netchesszx_session_send_ack_move(ply_text)
         : netchesszx_session_send_nack_move(ply_text));
@@ -2735,12 +2787,16 @@ static uint8_t session_move_event(netchesszx_session_event_t event,
         SESSION_APP_REJECT_MOVE();
         goto nack_move;
     }
-    if ((netchesszx_session_view()->restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u) {
+    if ((netchesszx_session_view()->restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u ||
+        CONTROL_IS_RESET(netchesszx_session_view()->control_pending)) {
         goto busy;
     }
     if (incoming_ply <= netchesszx_session_view()->game_ply) {
-        applied = netchesszx_session_send_ack_move(ply);
-        goto sent;
+        memcpy(payload + 1u, NETCHESS_PROTO_NACK_PREFIX + 1u, 4u);
+        payload[6u + netchesszx_asm_mqtt_strlen8(ply) +
+                netchesszx_asm_mqtt_strlen8(move)] = '\0';
+        return session_tcp_reply(payload + 1u) ? SESSION_DISPATCH_HANDLED
+                                               : SESSION_DISPATCH_EXIT;
     }
     if ((netchesszx_session_view()->restore_rx_mask &
          (RESTORE_TX_PENDING | RESTORE_RX_RECEIVE)) != 0u) {
@@ -4049,6 +4105,7 @@ typedef char restore_handle_event_check[
     CONFIRM_NONE == 0u &&
     sizeof(netchesszx_save_meta_t) == 11u &&
     offsetof(netchesszx_save_meta_t, view_flags) == 4u &&
+    NETCHESSZX_COLOR_WHITE == 0u && sizeof(netchesszx_local_color) == 1u &&
     offsetof(app_workspace_t, restore_b64) == 0u &&
     (CONFIRM_RESTORE_ACCEPT | (SPECTRUM_GUI_MSG_RESTORE_REQUEST << 8)) == 0x2009u &&
     SPECTRUM_GUI_MSG_PACK(SPECTRUM_GUI_MSG_LOAD_DECLINED, SPECTRUM_GUI_MSG_KIND_ERROR) == 0x0123u &&
@@ -4060,7 +4117,8 @@ typedef char restore_handle_event_check[
 /* Stack: event (byte), payload (word); returns L. Past the event check it
    pushes the address of its HANDLED return, so a handler that ends HANDLED
    returns or tail-jumps to its last callee; EXIT and RETRY drop it first.
-   RA and a complete RS keep the RESTORE meta in an 11-byte frame. */
+   RA and a complete RS share the 11-byte meta frame. After the frame and
+   the two return addresses, SP+15 holds the original event. */
 static uint8_t restore_handle_event(netchesszx_session_event_t event,
                                     char *payload) __naked
 {
@@ -4080,6 +4138,7 @@ static uint8_t restore_handle_event(netchesszx_session_event_t event,
     ret nc
     ld hl,rhe_handled
     push hl
+    ld hl,_netchesszx_session_state+10
     dec a
     jr z,rhe_ry
     dec a
@@ -4091,7 +4150,6 @@ static uint8_t restore_handle_event(netchesszx_session_event_t event,
     ld a,(_netchesszx_session_peer_ready_state)
     or a
     ret z
-    ld hl,_netchesszx_session_state+10
     bit 5,(hl)
     jr z,rhe_rq_kept
     ld (hl),0
@@ -4102,7 +4160,17 @@ rhe_rq_kept:
     bit 4,(hl)
     ld hl,_msg_restore_ry
     jr nz,rhe_reply
+    cp 4
+    push af
+    jr nz,rhe_rq_busy
+    xor a
+    ld (_confirm_action),a
+rhe_rq_busy:
     call _session_busy
+    pop af
+    jr nz,rhe_rq_busy_done
+    ld (_confirm_action),a
+rhe_rq_busy_done:
     ld a,(_netchesszx_session_state+10)
     or l
     ld hl,_netchesszx_session_state+22
@@ -4112,7 +4180,7 @@ rhe_rq_kept:
     ld hl,0x2009
     jp _session_confirm_prompt
 rhe_ry:
-    ld a,(_netchesszx_session_state+10)
+    ld a,(hl)
     add a,a
     ret nc
     call _restore_send_chunks
@@ -4123,21 +4191,15 @@ rhe_ry:
     jr rhe_exit
 rhe_rn:
     call _restore_transfer_pending
+    ld a,(_confirm_action)
+    sub 9
+    jr nz,rhe_rn_pending
+    ld (_confirm_action),a
+    jr rhe_rn_mask
+rhe_rn_pending:
     ld a,l
     or a
-    jr nz,rhe_rn_clear
-    ld a,(_confirm_action)
-    cp 9
-    jr z,rhe_rn_clear
-    ld a,(_netchesszx_session_state+10)
-    and 0x10
     ret z
-rhe_rn_clear:
-    ld a,(_confirm_action)
-    cp 9
-    jr nz,rhe_rn_mask
-    xor a
-    ld (_confirm_action),a
 rhe_rn_mask:
     xor a
     ld (_netchesszx_session_state+10),a
@@ -4160,47 +4222,13 @@ rhe_handled:
     ld l,1
     ret
 rhe_ra:
-    ld hl,_netchesszx_session_state+10
     bit 6,(hl)
     ret z
-    ld hl,-11
-    add hl,sp
-    ld sp,hl
-    call _restore_decode_session
-    ld a,l
-    or a
-    ld hl,0x011e
-    jr z,rhe_ra_notice
-    ld hl,4
-    add hl,sp
-    ld a,(hl)
-    push af
-    inc sp
-    ld hl,1
-    add hl,sp
-    push hl
-    call _saveload_apply_snapshot
-    pop af
-    inc sp
-IF RESTORE_ASM_BOARD_FAIL
-    ld a,l
-    or a
-    jp z,rhe_lost
-ENDIF
-    ld hl,0x001c
-rhe_ra_notice:
-    call _spectrum_gui_notify_msg
-    xor a
-    ld (_netchesszx_session_state+10),a
-    ld hl,11
-    add hl,sp
-    ld sp,hl
-    ret
+    jr rhe_load
 rhe_rs:
     push de
-    ld hl,_app_workspace
-    push hl
-    ld hl,_netchesszx_session_state+10
+    ld de,_app_workspace
+    push de
     push hl
     call _netchesszx_asm_restore_chunk_step
     pop af
@@ -4215,24 +4243,19 @@ rhe_rs:
     jr z,rhe_reply
     cp 2
     ret nz
+rhe_load:
     ld hl,-11
     add hl,sp
     ld sp,hl
     call _restore_decode_session
     ld a,l
     or a
-    jr nz,rhe_rs_apply
-    ld hl,_msg_restore_rn
-    call _session_tcp_send
-    xor a
-    ld (_netchesszx_session_state+10),a
-    or l
-    jr z,rhe_unframe_exit
-    ld hl,0x011e
-    jr rhe_unframe_notice
-rhe_rs_apply:
-    call _spectrum_gui_is_board_flipped
-    ld a,l
+    ld de,0x011e
+    jr z,rhe_result
+    ld a,(_netchesszx_local_color)
+    sub 1
+    sbc a,a
+    inc a
     push af
     inc sp
     ld hl,1
@@ -4246,6 +4269,26 @@ IF RESTORE_ASM_BOARD_FAIL
     or a
     jr z,rhe_lost
 ENDIF
+    ld de,0x001c
+rhe_result:
+    ; DE is the packed notice. Only RS (0x17) needs a reply, RA (0x18) ends here.
+    ld hl,15
+    add hl,sp
+    bit 3,(hl)
+    ex de,hl
+    jr nz,rhe_ra_notice
+    ld a,h                  ; INFO = 0, ERROR = 1
+    or a
+    jr z,rhe_rs_build
+    ld hl,_msg_restore_rn
+    call _session_tcp_send
+    xor a
+    ld (_netchesszx_session_state+10),a
+    or l
+    jr z,rhe_unframe_exit
+    ld hl,0x011e
+    jr rhe_unframe_notice
+rhe_rs_build:
     ld hl,0
     add hl,sp
     ld de,_app_workspace
@@ -4276,6 +4319,14 @@ rhe_unframe_notice:
     pop bc
     inc sp
     jp _spectrum_gui_notify_msg
+rhe_ra_notice:
+    call _spectrum_gui_notify_msg
+    xor a
+    ld (_netchesszx_session_state+10),a
+    ld hl,11
+    add hl,sp
+    ld sp,hl
+    ret
 IF RESTORE_ASM_BOARD_FAIL
 rhe_lost:
     ld hl,_spectrum_app_overlay_load_error
@@ -4314,10 +4365,23 @@ static uint8_t restore_handle_event(netchesszx_session_event_t event,
             return restore_dispatch_reply(msg_restore_ry);
         }
         /* A non-zero mask also covers restore_transfer_pending(); a retry of
-           the RQ just declined gets RN again. */
-        if (session_busy() || netchesszx_session_view()->restore_rx_mask != 0u ||
-            answer_replay_live()) {
-            return restore_dispatch_reply(msg_restore_rn);
+           the RQ just declined gets RN again. The local RESTART? Y/N offer
+           is superseded by a peer load request, like RESET. */
+        {
+            uint8_t was_restart = (uint8_t)(SESSION_APP_CONFIRMATION() == CONFIRM_RESTART_GAME);
+            uint8_t busy;
+
+            if (was_restart) {
+                SESSION_APP_CLEAR_CONFIRMATION();
+            }
+            busy = session_busy();
+            if (was_restart) {
+                SESSION_APP_CONFIRM(CONFIRM_RESTART_GAME);
+            }
+            if (busy || netchesszx_session_view()->restore_rx_mask != 0u ||
+                answer_replay_live()) {
+                return restore_dispatch_reply(msg_restore_rn);
+            }
         }
         SESSION_CONFIRM_PROMPT(CONFIRM_RESTORE_ACCEPT, SPECTRUM_GUI_MSG_RESTORE_REQUEST);
         goto dispatch_handled;
@@ -4333,9 +4397,9 @@ static uint8_t restore_handle_event(netchesszx_session_event_t event,
         goto dispatch_exit;
     }
     if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RN) {
+        /* restore_transfer_pending() already includes RESTORE_RX_RECEIVE. */
         if (restore_transfer_pending() ||
-            SESSION_APP_CONFIRMATION() == CONFIRM_RESTORE_ACCEPT ||
-            (netchesszx_session_view()->restore_rx_mask & RESTORE_RX_RECEIVE) != 0u) {
+            SESSION_APP_CONFIRMATION() == CONFIRM_RESTORE_ACCEPT) {
             if (SESSION_APP_CONFIRMATION() == CONFIRM_RESTORE_ACCEPT) {
                 SESSION_APP_CLEAR_CONFIRMATION();
             }

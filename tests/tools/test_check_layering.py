@@ -60,6 +60,15 @@ class TimeOwnerGuardTests(unittest.TestCase):
         self.assertFalse(any(rule == "app-no-extern-function-declarations"
                              for rule, *_ in violations))
 
+    def test_rejects_unsigned_suffixed_lowram_literals(self):
+        for token in ("0x5cb6u", "0x5FE0U", "0x5fffu"):
+            with self.subTest(token=token):
+                violations = self.violations_for({
+                    "src/spectrum/ui/probe.c": f"volatile unsigned char *p = (void *){token};\n"
+                })
+                self.assertTrue(any(rule == "lowram-map-owner" and inc == token
+                                    for rule, _, _, inc in violations))
+
     def test_space_dependencies_are_self_contained(self):
         for include in ("common/chess/position.h", "common/session/session.h",
                         "common/protocol/game_protocol.h", "spectrum/app/ux_ports.h",

@@ -32,6 +32,12 @@ EXTERN _gui_log_restore_side_panels_ovl
 IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _gui_log_apply_move_ovl
 ENDIF
+IFDEF NETCHESSZX_CLASSIC_BOOT
+EXTERN _spectrum_gui_about_visible_state
+EXTERN _netchesszx_asm_move_parse_coords
+EXTERN _spectrum_gui_redraw_square
+EXTERN _spectrum_gui_flash_square
+ENDIF
 IFDEF NETCHESSZX_NEXT_BANKING
 EXTERN _spectrum_render_chat_scroll
 ENDIF
@@ -75,9 +81,110 @@ IFDEF NETCHESSZX_SPECTRANEXT
 _gui_log_apply_move_ovl_entry:
     jp _gui_log_apply_move_ovl
 ELSE
+IFDEF NETCHESSZX_CLASSIC_BOOT
+; Classic GUI_LOG entry 7: repaint moved/captured/castling squares and flash
+; destination, matching gui_log_apply_move_ovl / chess_move_view.inc.
+; Entry: HL = _spectrum_overlay_context (+0..1 = move ptr). Preserves IX, IY.
+_gui_log_apply_move_ovl_entry:
+    ld a, (_spectrum_gui_about_visible_state)
+    or a
+    jr nz, glam_done
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    ex de, hl
+    call _netchesszx_asm_move_parse_coords
+    ld a, h
+    and l
+    inc a
+    jr z, glam_done
+    push hl
+    ld a, l
+    call glam_idx_bc
+    call glam_redraw_bc
+    pop hl
+    push hl
+    ld a, h
+    call glam_idx_bc
+    push bc
+    call glam_redraw_bc
+    pop bc
+    push bc
+    call _spectrum_gui_flash_square
+    pop bc
+    pop hl
+    push hl
+    ld e, h
+    ld d, 0
+    ld hl, 0x5f60                       ; NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR
+    add hl, de
+    ld a, (hl)
+    pop hl
+    and 0xdf
+    cp 0x50
+    jr z, glam_pawn
+    cp 0x4b
+    jr nz, glam_done
+    ld a, l
+    and 7
+    cp 4
+    jr nz, glam_done
+    ld a, l
+    xor h
+    and 0x38
+    jr nz, glam_done
+    ld a, b
+    ld b, 7
+    ld e, 5
+    cp 6
+    jr z, glam_rook
+    cp 2
+    jr nz, glam_done
+    ld b, 0
+    ld e, 3
+glam_rook:
+    push de
+    push bc
+    call glam_redraw_bc
+    pop bc
+    pop de
+    ld b, e
+    call glam_redraw_bc
+    jr glam_done
+glam_pawn:
+    ld a, l
+    xor h
+    and 7
+    jr z, glam_done
+    ld e, b
+    ld a, l
+    call glam_idx_bc
+    ld b, e
+    call glam_redraw_bc
+glam_done:
+    ld hl, 1
+    ret
+glam_idx_bc:
+    ld c, a
+    and 7
+    ld b, a                             ; B = col (high byte of pushed word)
+    ld a, c
+    rrca
+    rrca
+    rrca
+    and 7
+    ld c, a                             ; C = row (low byte of pushed word)
+    ret
+glam_redraw_bc:
+    push bc
+    call _spectrum_gui_redraw_square
+    pop bc
+    ret
+ELSE
 _gui_log_apply_move_ovl_entry:
     ld hl, 1
     ret
+ENDIF
 ENDIF
 
 _gui_log_notify_msg_ovl:

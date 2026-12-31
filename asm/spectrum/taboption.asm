@@ -41,6 +41,11 @@ EXTERN _menu_hints
 EXTERN _game_stats_open
 EXTERN _help_open
 EXTERN _about_open
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+EXTERN _update_toggle_open
+ENDIF
+ENDIF
 EXTERN _netchesszx_audio_mute
 EXTERN _spectrum_audio_cue
 EXTERN _spectrum_gui_notify_msg
@@ -476,7 +481,8 @@ IFDEF NETCHESSZX_BOARD_3D
 ELSE
     DEFB 6 * 8 + 4
 ENDIF
-    DEFB 15 * 8, 12 * 8 + 2
+    DEFB 15 * 8
+    DEFB 12 * 8 + 2                     ; HELP, ABOUT. UPDAT waits without servicing online PING.
 
 taboption_game_callbacks:
     DEFW _menu_disconnect, _menu_reset
@@ -495,15 +501,33 @@ ENDIF
 IFDEF NETCHESSZX_BOARD_3D
 PUBLIC _taboption_computer_menu
     DEFW _fileui_open, _fileui_load_open, _menu_reset, _menu_disconnect
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+    DEFW _help_open, _update_toggle_open, _about_open
+ENDIF
+ENDIF
 taboption_cpu_labels:
     DEFM "SAVE LOAD RESETLEAVE"
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+    DEFM "HELP UPDATABOUT"
+ENDIF
+ENDIF
 _taboption_computer_menu:
     DEFB 6
     DEFW taboption_computer_tabs
     DEFW taboption_game_sub_labels
     DEFW taboption_game_callbacks
     DEFB 16 * 8 + 2, 18 * 8 + 2, 3 * 8 + 3, 6 * 8 + 6, 15 * 8
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+    DEFB 20 * 8 + 3                     ; HELP, UPDAT, ABOUT
+ELSE
     DEFB 12 * 8 + 2
+ENDIF
+ELSE
+    DEFB 12 * 8 + 2
+ENDIF
 taboption_computer_tabs:
     ; Root width sets the cursor, spacing and roll width (4 for FILE, 5 else).
     DEFM "FILE", 0, "GAME ", 0, "OFFER", 0, "THEME", 0, "STATS", 0

@@ -346,6 +346,25 @@ static uint8_t direct_send_value_reply(SessionState *state,
                               state->active_link, tx_kind);
 }
 
+static uint8_t direct_send_takeback_reply(SessionState *state,
+                                          uint16_t ply,
+                                          const uint8_t *reason,
+                                          uint8_t reason_length,
+                                          uint8_t accepted,
+                                          uint8_t *tx_scratch,
+                                          uint8_t tx_capacity,
+                                          SessionAction *actions,
+                                          uint8_t *count,
+                                          uint8_t tx_kind)
+{
+    if (accepted) {
+        reason = (const uint8_t *)NETCHESS_PROTO_TAKEBACK_ACK_DETAIL;
+        reason_length = session_text_length(NETCHESS_PROTO_TAKEBACK_ACK_DETAIL);
+    }
+    return direct_send_value_reply(state, ply, reason, reason_length, accepted,
+                                   tx_scratch, tx_capacity, actions, count, tx_kind);
+}
+
 static uint8_t direct_send_takeback(SessionState *state,
                                     uint8_t *tx_scratch,
                                     uint8_t tx_capacity,
@@ -1142,6 +1161,16 @@ static uint8_t direct_handle_move(SessionState *state,
         state->takeback_cancel_pending = 0u;
     }
     move_length = session_text_length(move);
+    if ((state->pending_control == SESSION_REQUEST_RESET ||
+         (state->pending_control == SESSION_REQUEST_RESTORE &&
+          state->restore_phase == DIRECT_RESTORE_WAIT_RA)) &&
+        state->pending_origin == DIRECT_ORIGIN_LOCAL) {
+        return direct_send_value_reply(state, ply, direct_reason_busy, 4u, 0u,
+                                       tx_scratch, tx_capacity, actions,
+                                       &count, DIRECT_TX_NACK_MOVE)
+                   ? count
+                   : 0u;
+    }
     if (state->last_rx_kind == SESSION_REQUEST_MOVE &&
         state->last_value == ply &&
         state->last_result != SESSION_GAME_ACCEPTED &&
@@ -1154,7 +1183,8 @@ static uint8_t direct_handle_move(SessionState *state,
                    : 0u;
     }
     if (ply <= state->current_ply) {
-        return direct_send_value_reply(state, ply, 0, 0u, 1u, tx_scratch,
+        return direct_send_value_reply(state, ply, (const uint8_t *)move,
+                                       move_length, 1u, tx_scratch,
                                        tx_capacity, actions, &count,
                                        DIRECT_TX_ACK_MOVE)
                    ? count
@@ -1242,9 +1272,9 @@ static uint8_t direct_send_duplicate_reply(SessionState *state,
     const char *text;
 
     if (control == SESSION_REQUEST_TAKEBACK) {
-        return direct_send_value_reply(state, value, 0, 0u, accepted,
-                                       tx_scratch, tx_capacity, actions,
-                                       count, DIRECT_TX_NACK_MOVE);
+        return direct_send_takeback_reply(state, value, 0, 0u, accepted,
+                                          tx_scratch, tx_capacity, actions, count,
+                                          DIRECT_TX_NACK_MOVE);
     }
     if (control == SESSION_REQUEST_RESET) {
         text = accepted ? "ACK RESET" : "NACK RESET";
@@ -1456,6 +1486,7 @@ static uint8_t direct_handle_numeric_ack(SessionState *state,
     uint16_t value;
     uint8_t count = 0u;
     uint8_t detail_length;
+    uint8_t takeback_ack;
 
     if (!netchess_proto_parse_ack((const char *)payload,
                                   value_text, sizeof(value_text),
@@ -1463,10 +1494,11 @@ static uint8_t direct_handle_numeric_ack(SessionState *state,
         return 0u;
     }
     value = session_parse_u16(value_text);
+    takeback_ack = (uint8_t)(strcmp(detail, NETCHESS_PROTO_TAKEBACK_ACK_DETAIL) == 0);
     if (state->pending_control == SESSION_REQUEST_MOVE &&
         state->pending_origin == DIRECT_ORIGIN_LOCAL &&
         state->pending_request_id == 0u &&
-        value == state->pending_value) {
+        value == state->pending_value && !takeback_ack) {
         session_emit_timer_cancel(state, actions, &count,
                                  SESSION_TIMER_CONTROL);
         state->current_ply = value;
@@ -1494,7 +1526,8 @@ static uint8_t direct_handle_numeric_ack(SessionState *state,
     } else if (state->pending_control == SESSION_REQUEST_TAKEBACK &&
                state->pending_origin == DIRECT_ORIGIN_LOCAL &&
                state->pending_request_id == 0u &&
-               value == state->pending_value) {
+               value == state->pending_value &&
+               (detail[0] == '\0' || takeback_ack)) {
         session_emit_timer_cancel(state, actions, &count,
                                  SESSION_TIMER_CONTROL);
         state->pending_request_id = session_next_delivery_id(state);
@@ -1598,10 +1631,10 @@ static uint8_t direct_handle_control_request_rx(SessionState *state,
             state->pending_request_id = 0u;
             state->takeback_cancel_pending = 1u;
         }
-        return direct_send_value_reply(state, value, 0, 0u, accepted,
-                                         tx_scratch, tx_capacity, actions, &count,
-                                         matched ? DIRECT_TX_NACK_TAKEBACK
-                                                 : DIRECT_TX_NACK_RESET_BUSY)
+        return direct_send_takeback_reply(state, value, 0, 0u, accepted,
+                                          tx_scratch, tx_capacity, actions, &count,
+                                          matched ? DIRECT_TX_NACK_TAKEBACK
+                                                  : DIRECT_TX_NACK_RESET_BUSY)
                    ? count : 0u;
     }
     if (session_text_equal(payload, length, NETCHESS_PROTO_CANCEL_RESET) ||
@@ -2445,7 +2478,7 @@ static uint8_t direct_send_control_reply(SessionState *state,
     uint8_t tx_kind;
 
     if (control == SESSION_REQUEST_TAKEBACK) {
-        return direct_send_value_reply(
+        return direct_send_takeback_reply(
             state, state->pending_value, 0, 0u, accepted, tx_scratch,
             tx_capacity, actions, count,
             accepted ? DIRECT_TX_ACK_TAKEBACK : DIRECT_TX_NACK_TAKEBACK);
@@ -2624,7 +2657,7 @@ static uint8_t direct_handle_game_result(SessionState *state,
             state->last_rx_kind = SESSION_REQUEST_TAKEBACK;
             state->last_value = state->pending_value;
             state->last_result = event->data.game.result;
-            if (!direct_send_value_reply(
+            if (!direct_send_takeback_reply(
                     state, state->pending_value, detail, detail_length,
                     accepted, tx_scratch, tx_capacity, actions, &count,
                     accepted ? DIRECT_TX_ACK_TAKEBACK

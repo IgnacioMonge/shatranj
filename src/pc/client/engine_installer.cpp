@@ -54,6 +54,8 @@ QNetworkRequest githubRequest(const QUrl &url)
 {
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("shatranj-client"));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::UserVerifiedRedirectPolicy);
     // A stalled transfer aborts as a network error and reaches onFailed.
     request.setTransferTimeout(30000);
     return request;
@@ -136,9 +138,12 @@ void EngineInstaller::checkLatest()
     QObject::connect(reply, &QNetworkReply::redirected, this,
                      [this, reply](const QUrl &target) {
         if (reply != reply_) return;
-        if (!isAllowedUrl(target, true)) {
-            fail(QStringLiteral("blocked unsafe redirect to %1").arg(target.toString()));
+        const QUrl resolved = target.isRelative() ? reply->url().resolved(target) : target;
+        if (!isAllowedUrl(resolved, true)) {
+            fail(QStringLiteral("blocked unsafe redirect to %1").arg(resolved.toString()));
+            return;
         }
+        emit reply->redirectAllowed();
     });
     QObject::connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
         if (reply != reply_) return;
@@ -215,9 +220,12 @@ void EngineInstaller::install(const StockfishAsset &asset)
     QObject::connect(reply, &QNetworkReply::redirected, this,
                      [this, reply](const QUrl &target) {
         if (reply != reply_) return;
-        if (!isAllowedUrl(target, false)) {
-            fail(QStringLiteral("blocked unsafe redirect to %1").arg(target.toString()));
+        const QUrl resolved = target.isRelative() ? reply->url().resolved(target) : target;
+        if (!isAllowedUrl(resolved, false)) {
+            fail(QStringLiteral("blocked unsafe redirect to %1").arg(resolved.toString()));
+            return;
         }
+        emit reply->redirectAllowed();
     });
     QObject::connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
         if (reply != reply_) return;

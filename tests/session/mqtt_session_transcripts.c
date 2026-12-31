@@ -1596,7 +1596,7 @@ static const MqttTranscriptStep move_remote_accept_steps[] = {
         EV_RX("MOVE 1 e2e4 e4", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("ACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("ACK 1 e2e4", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -4024,6 +4024,40 @@ static const MqttTranscriptStep control_local_takeback_steps[] = {
     }
 };
 
+static const MqttTranscriptStep takeback_reused_ply_steps[] = {
+    GUEST_ACTIVE_ONE_PLY_PRIVATE_PREFIX,
+    { "undo e2e4", EV_LOCAL(SESSION_REQUEST_TAKEBACK, 1u, 0, SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+        OBS_SEND("TAKEBACK 1", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "undo handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    { "old move ACK cannot undo", EV_RX("ACK 1 e2e4", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      NO_STATE_CHANGE },
+    { "only the exact tag matches", EV_RX("ACK 1 TKx", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      NO_STATE_CHANGE },
+    { "tagged ACK requests undo", EV_RX("ACK 1 TK", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_GAME(SESSION_DELIVER_TAKEBACK, 1u, 1u, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 4u },
+    { "undo commits", EV_GAME_RESULT(SESSION_GAME_ACCEPTED, 1u, 0),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_TAKEBACK, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 3u },
+    { "reuse ply 1", EV_LOCAL(SESSION_REQUEST_MOVE, 0u, "d2d4", SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_SEND("MOVE 1 d2d4", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "move handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    { "delayed duplicate undo ACK cannot commit d2d4", EV_RX("ACK 1 TK", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      NO_STATE_CHANGE },
+    { "BUSY rearms the move", EV_RX("NACK 1 BUSY", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 1u },
+    { "legacy bare ACK commits d2d4", EV_RX("ACK 1", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_GAME(SESSION_DELIVER_LOCAL_MOVE, 0u, 1u, "d2d4"),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_MOVE, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 4u }
+};
+
 static const MqttTranscriptStep control_remote_takeback_cancel_steps[] = {
     GUEST_ACTIVE_REMOTE_ONE_PLY_PREFIX,
     {
@@ -4181,7 +4215,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
-            OBS_SEND("ACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("ACK 1 TK", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         4u
@@ -4199,7 +4233,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         "accepted takeback duplicate is reacked",
         EV_RX("TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
-            OBS_SEND("ACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("ACK 1 TK", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -4210,6 +4244,25 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
             OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "crossed cancellation replays the accepted takeback",
+        EV_RX("CANCEL TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("ACK 1 TK", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "crossed cancellation reply handoff",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         2u
     },
@@ -6252,6 +6305,14 @@ const MqttTranscript mqtt_session_transcripts[] = {
         SESSION_COLOR_WHITE,
         (uint8_t)(sizeof(control_crossed_resign_host_steps) /
                   sizeof(control_crossed_resign_host_steps[0]))
+    },
+    {
+        "mqtt-takeback-reused-ply",
+        takeback_reused_ply_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(takeback_reused_ply_steps) / sizeof(takeback_reused_ply_steps[0]))
     },
     {
         "mqtt-control-local-takeback",

@@ -56,6 +56,8 @@ static void test_ack_nack(void)
     expect_sent("NACK 13", "nack move text");
     check(netchesszx_session_send_ack_move("65535"), "max ack move sent");
     expect_sent("ACK 65535", "max ack move text");
+    check(netchesszx_session_send_ack_move("65535 TK"), "max takeback ack sent");
+    expect_sent("ACK 65535 TK", "max takeback ack text");
     check(netchesszx_session_send_nack_move("65535"), "max nack move sent");
     expect_sent("NACK 65535", "max nack move text");
 }

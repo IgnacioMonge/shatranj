@@ -2,12 +2,15 @@ SECTION code_user
 
 PUBLIC _about_render_ovl_entry
 PUBLIC _game_stats_render_ovl_entry
+PUBLIC _about_update_toggle_ovl_entry
 
 IFDEF NETCHESSZX_NEXT_BANKING
+INCLUDE "asm/next/extension_bank_layout.asm"
 
-    DEFB 2
+    DEFB 3
     DW _about_render_ovl_entry
     DW _game_stats_render_ovl_entry
+    DW _about_update_toggle_ovl_entry
 
 ; The banking Next build owns a separate Layer 2 About image. Keep only a
 ; valid atlas entry; the loader never calls this ZX renderer.
@@ -25,6 +28,8 @@ IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _spxn_dat_bind
 EXTERN _esx_fclose
 EXTERN _esx_handle
+ELSE
+EXTERN asset_filename
 ENDIF
 
 about_row_bytes EQU 32
@@ -70,9 +75,10 @@ about_input_size EQU 477
 ENDIF
 ENDIF
 
-    DEFB 2
+    DEFB 3
     DW _about_render_ovl_entry
     DW _game_stats_render_ovl_entry
+    DW _about_update_toggle_ovl_entry
 
 _about_render_ovl_entry:
     push ix
@@ -95,7 +101,7 @@ IFDEF NETCHESSZX_SPECTRANEXT
     or a
     jp z, about_fail_close
 ELSE
-    ld ix, about_asset_filename
+    ld ix, asset_filename
     ld b, 0x01
     ld a, '*'
     push iy
@@ -105,7 +111,7 @@ ELSE
     jp c, about_fail
     ld (about_handle), a
 
-    ld de, about_payload_offset
+    ld de, 0x7000 + about_payload_offset ; DAT base in the single TAP
     ld bc, 0
     ld ix, 0
     ld l, 0
@@ -352,13 +358,149 @@ IFNDEF NETCHESSZX_SPECTRANEXT
 about_directory_cursor: DEFW 0
 about_output_left: DEFW 0
 ENDIF
-IFNDEF NETCHESSZX_SPECTRANEXT
-about_asset_filename:
-    DEFM "SHATRANJ.DAT"
-    DEFB 0
-ENDIF
 
 ENDIF
 
 _game_stats_render_ovl_entry:                  ; falls into gs_render_page
 INCLUDE "asm/overlay/about/game_stats_render.asm"
+
+; ABOUT entry 2: in-game INFO -> UPDAT toggle for boot-check flag (SHATNOUP).
+; Runs entirely in overlay RAM so CX5 borrowed RAM (Classic 0x9000..0xB5FF)
+; stays untouched during CPU games.
+_about_update_toggle_ovl_entry:
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+    EXTERN _spectrum_gui_notify_persistent
+    EXTERN _spectrum_input_poll_event
+    EXTERN _spectrum_input_flush_until_release
+    EXTERN _spectrum_uart_background_pump
+    push ix
+    push iy
+IFNDEF NETCHESSZX_SPECTRANEXT
+    ei
+ENDIF
+IFNDEF NETCHESSZX_NEXT_BANKING
+    call ovl_close_overlay_file
+ENDIF
+    ld b, 0x01                          ; FA_READ
+    call aut_esx_open
+    ld d, 0                             ; D = 0 -> SHATNOUP absent (enabled)
+    jr c, aut_have_state
+    call aut_esx_close
+    ld d, 1                             ; D = 1 -> SHATNOUP present (disabled)
+aut_have_state:
+    push de
+    ld a, d
+    or a
+    ld hl, aut_str_disable
+    jr z, aut_prompt
+    ld hl, aut_str_enable
+aut_prompt:
+    call _spectrum_gui_notify_persistent
+    call _spectrum_input_flush_until_release
+aut_wait:
+    call _spectrum_input_poll_event
+    ld a, l
+    or a
+    jr nz, aut_key
+    call aut_pump_frame
+    jr aut_wait
+aut_key:
+    cp 'y'
+    jr z, aut_yes
+    cp 'Y'
+    jr z, aut_yes
+    cp 'n'
+    jr z, aut_clear
+    cp 'N'
+    jr z, aut_clear
+    cp 0x8a                             ; BREAK
+    jr nz, aut_wait
+aut_clear:
+    pop de
+aut_done_msg:
+    ld hl, aut_str_empty
+    call _spectrum_gui_notify_persistent
+    pop iy
+    pop ix
+    ret
+aut_yes:
+    pop de
+    ld a, d
+    or a
+    jr nz, aut_enable
+    ld b, 0x0e                          ; FA_WRITE | FA_CREATE_AL
+    call aut_esx_open
+    jr c, aut_done_msg
+    call aut_esx_close
+    ld hl, aut_str_disabled
+    jr aut_confirm
+aut_enable:
+    ld ix, aut_no_upd_name
+    ld a, '*'
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    push iy
+    rst 8
+    defb 0xAD                           ; F_UNLINK
+    pop iy
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+    jr c, aut_done_msg
+    ld hl, aut_str_enabled
+aut_confirm:
+    call _spectrum_gui_notify_persistent
+    ld b, 35
+aut_pause:
+    push bc
+    call aut_pump_frame
+    pop bc
+    djnz aut_pause
+    jr aut_done_msg
+
+aut_pump_frame:
+    call _spectrum_frame_wait
+    jp _spectrum_uart_background_pump
+
+aut_esx_open:
+    ld ix, aut_no_upd_name
+    ld a, '*'
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    push iy
+    rst 8
+    defb 0x9A                           ; F_OPEN
+    pop iy
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+    ret
+
+aut_esx_close:
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    push iy
+    rst 8
+    defb 0x9B                           ; F_CLOSE
+    pop iy
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+    ret
+
+aut_no_upd_name:  DEFM "SHATNOUP", 0
+aut_str_disable:  DEFM "DISABLE BOOT UPDATE? Y/N", 0
+aut_str_enable:   DEFM "ENABLE BOOT UPDATE? Y/N", 0
+aut_str_disabled: DEFM "BOOT UPDATE DISABLED", 0
+aut_str_enabled:  DEFM "BOOT UPDATE ENABLED", 0
+aut_str_empty:    DEFB 0
+ELSE
+    ret
+ENDIF
+ELSE
+    ret
+ENDIF

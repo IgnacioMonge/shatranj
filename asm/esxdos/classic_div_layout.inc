@@ -2,8 +2,9 @@
 ; that fills it (asm/spectrum/classic_boot.asm) and the loader that copies from
 ; it (ovl_div_load). tools/gen_overlay_atlas.py assigns ovl_div_slots and
 ; ovl_div_sig_addr; this file holds the port side. Banks 11-14 through the
-; CONMEM window at 0x2000; 5-10 take the esxDOS 0.8.9 NMI RAM copy and 15 the
-; ULA 3D kernel. Each bank keeps its signature at ovl_div_sig_addr (its own
+; CONMEM window at 0x2000; 15 takes the ULA 3D kernel; 5-10 take CX1.0's net and
+; its scores, checked before use because the esxDOS 0.8.9 NMI menu can copy the
+; RAM over them. Each bank keeps its signature at ovl_div_sig_addr (its own
 ; port value, then ovl_div_sig_tag) and the NMI bank shadow at 0x3DF9; nothing
 ; else lives in 0x3DF0-0x3DFF. No include guard: include once per module.
 ovl_div_port      EQU 0xe3

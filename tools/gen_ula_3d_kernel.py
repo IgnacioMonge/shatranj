@@ -32,9 +32,9 @@ RESIDENT_SYMBOLS = {
 }
 C3D_SIZE = 8192
 CLASSIC_DAT = (ROOT / "asm/esxdos/classic_dat.inc").read_text()
-CLASSIC_DAT_OFFSET, CLASSIC_STORED = (
+CLASSIC_DAT_OFFSET, CLASSIC_STORED, CLASSIC_DAT_FP_OFFSET = (
     int(re.search(rf"^{name}\s+EQU\s+([0-9]+)", CLASSIC_DAT, re.M).group(1))
-    for name in ("C3D_CLASSIC_DAT_OFFSET", "C3D_CLASSIC_STORED"))
+    for name in ("C3D_CLASSIC_DAT_OFFSET", "C3D_CLASSIC_STORED", "classic_dat_fp_offset"))
 BANK_LAYOUT = (ROOT / "asm/esxdos/classic_bank_layout.inc").read_text()
 MENU_COLD_DAT_OFFSET, MENU_COLD_SLOT = (
     int(re.search(rf"^{name}\s+EQU\s+([0-9]+)", BANK_LAYOUT, re.M).group(1))
@@ -117,12 +117,21 @@ def append_to_dat(
     help_pack: bytes = b"",
     menu_cold: bytes | None = None,
     zx0: str = "z88dk-zx0",
+    fingerprint: bytes | None = None,
 ) -> None:
     """The release DAT: the assets, zero padding, then the kernel (and help pack) at offset.
 
     menu_cold, MENU_CONFIG's linked cold block, fills the zero slot
-    gen_assets.py leaves for it."""
+    gen_assets.py leaves for it. fingerprint, when provided (4 bytes from the
+    paired SHATRANJ.OVL header), binds the DAT to that exact build."""
     assets = dat_in.read_bytes()
+    if fingerprint is not None:
+        if len(fingerprint) != 4:
+            raise SystemExit(f"DAT fingerprint must be 4 bytes, got {len(fingerprint)}")
+        fp_end = CLASSIC_DAT_FP_OFFSET + 4
+        if len(assets) < fp_end or any(assets[CLASSIC_DAT_FP_OFFSET:fp_end]):
+            raise SystemExit(f"{dat_in}: no zero fingerprint slot at {CLASSIC_DAT_FP_OFFSET}")
+        assets = assets[:CLASSIC_DAT_FP_OFFSET] + fingerprint + assets[fp_end:]
     if menu_cold is not None:
         start, end = MENU_COLD_DAT_OFFSET, MENU_COLD_DAT_OFFSET + MENU_COLD_SLOT
         if not 0 < len(menu_cold) <= MENU_COLD_SLOT:
@@ -148,6 +157,7 @@ def main():
     parser.add_argument("--dat-offset", type=lambda v: int(v, 0), default=CLASSIC_DAT_OFFSET)
     parser.add_argument("--help-pack", type=Path, help="3072-byte help pack to append after 3D kernel")
     parser.add_argument("--menu-cold", type=Path, help="MENU_CONFIG cold block for its DAT slot")
+    parser.add_argument("--ovl", type=Path, help="paired SHATRANJ.OVL to copy the 4-byte atlas fingerprint from")
     args = parser.parse_args()
     symbols = assemble(args.org, resident_addresses(args.map), args.output, args.assembler)
     code = symbols["c3d_code_end"] - args.org
@@ -160,8 +170,14 @@ def main():
             if len(help_pack) != 3072:
                 raise SystemExit(f"{args.help_pack}: got {len(help_pack)} bytes, expected 3072")
         menu_cold = args.menu_cold.read_bytes() if args.menu_cold else None
+        fingerprint = None
+        if args.ovl:
+            ovl_bytes = args.ovl.read_bytes()
+            if len(ovl_bytes) < 128:
+                raise SystemExit(f"{args.ovl}: shorter than 128-byte atlas header")
+            fingerprint = ovl_bytes[124:128]
         append_to_dat(args.dat_in, args.output.read_bytes(), args.dat_offset, args.dat_out,
-                      help_pack, menu_cold, args.zx0)
+                      help_pack, menu_cold, args.zx0, fingerprint=fingerprint)
         print(f"[ULA3D] {args.dat_out}: kernel at offset {args.dat_offset}")
 
 

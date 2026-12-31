@@ -33,6 +33,9 @@
 #include "spectrum/platform/audio.h"
 #include "spectrum/platform/text.h"
 #include "spectrum/render_status.h"
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+#include "spectrum/update/update_shared.h"
+#endif
 #include "common/protocol/game_protocol.h"
 #include "common/protocol/mqtt_session_protocol.h"
 #include "common/savegame/journal.h"
@@ -766,6 +769,9 @@ static void restore_about_full_board_if_visible(void)
 {
     if (spectrum_gui_about_visible()) {
         about_restore_full_board();
+    } else if (!spectrum_gui_side_panels_visible()) {
+        spectrum_help_close();
+        spectrum_gui_restore_side_panels();
     }
 }
 
@@ -1127,7 +1133,7 @@ void game_stats_open(void)
         notify_info_msg(SPECTRUM_GUI_MSG_GAME_NOT_STARTED);
         return;
     }
-    spectrum_help_close();
+    restore_about_full_board_if_visible();
     cursor_hide();
     spectrum_presentation_hide_board();
     game_stats_render();
@@ -3592,7 +3598,13 @@ static uint8_t process_local_key(uint8_t key) NETCHESSZX_FASTCALL
                                  ? SPECTRUM_GUI_MSG_RESTART_REQUEST
                                  : SPECTRUM_GUI_MSG_RESET_REQUEST);
         } else if (netchesszx_session_view()->game_over) {
-            notify_wait_msg(SPECTRUM_GUI_MSG_RESTART_WAIT);
+            if (netchesszx_session_view()->resign_pending) {
+                notify_wait_msg(SPECTRUM_GUI_MSG_WAITING_RESIGN_ACK);
+            } else if (netchesszx_session_view()->control_pending) {
+                notify_wait_opponent_ack();
+            } else {
+                session_game_over_idle();
+            }
         }
         return 1u;
     }
@@ -4300,20 +4312,108 @@ uint8_t spectrum_setup_start(uint8_t key) NETCHESSZX_FASTCALL
    in-game FILE menu does. */
 static void setup_review_close(void)
 {
+#ifdef NETCHESSZX_NEXT_BANKING
     spectrum_presentation_restore_about(spectrum_board_cells());
+#else
+    spectrum_gui_set_board_snapshot(spectrum_board_cells());
+    spectrum_gui_restore_board_area();
+#endif
     status_show_phase(STATUS_PHASE_GAME_SETUP);
     suppress_current_key();
 }
 
 /* The browser cannot go on (overlay load or refresh failed). */
+#if !APP_LOW_ASM
 static void setup_review_fail(void)
 {
     setup_review_close();
     notify_error(spectrum_app_overlay_load_error);
 }
+#else
+static void setup_review_fail(void) __naked
+{
+#asm
+    call _setup_review_close
+    jp gsr_notify
+#endasm
+}
+#endif
 
 #ifdef NETCHESSZX_SPECTRANEXT
 static void setup_lobby_finish(uint8_t want) NETCHESSZX_FASTCALL;
+#endif
+
+void spectrum_setup_info(uint8_t mode) NETCHESSZX_FASTCALL;
+
+#if !APP_COLD_ASM
+#ifndef NETCHESSZX_SPECTRANEXT
+static void setup_restore_idle(void)
+{
+    uint8_t online = (uint8_t)!(setup_restart_requested & SETUP_LINK_OFFLINE_BIT);
+
+    spectrum_setup_redraw();
+    if (online) {
+        notify_info_msg(SPECTRUM_GUI_MSG_SETUP_KEYS);
+        if (!spectrum_net_runtime_clock_ready()) {
+            spectrum_link_clock_retry_start();
+        }
+    } else {
+        notify_info(preflight_retry_msg == spectrum_app_overlay_load_error
+                        ? spectrum_app_overlay_load_error
+                        : msg_preflight_failed);
+    }
+}
+#endif
+
+void spectrum_setup_info(uint8_t mode) NETCHESSZX_FASTCALL
+{
+    spectrum_link_clock_retry_cancel();
+#ifndef NETCHESSZX_SPECTRANEXT
+    if (mode) {
+        spectrum_update_manual(mode);
+        setup_restore_idle();
+    }
+#else
+    (void)mode;
+#endif
+    suppress_current_key();
+}
+#else
+typedef char setup_info_asm_check[
+    sizeof(setup_restart_requested) == 1u &&
+    SETUP_LINK_OFFLINE_BIT == 2u &&
+    SPECTRUM_GUI_MSG_PACK(SPECTRUM_GUI_MSG_SETUP_KEYS, SPECTRUM_GUI_MSG_KIND_INFO) == 0x0033u
+    ? 1 : -1];
+
+void spectrum_setup_info(uint8_t mode) NETCHESSZX_FASTCALL __naked
+{
+    (void)mode;
+#asm
+    push hl
+    call _spectrum_net_clock_retry_cancel
+    pop hl
+#ifndef NETCHESSZX_SPECTRANEXT
+    ld a,l
+    or a
+    jr z,sri_done
+    call _spectrum_update_manual
+    call _spectrum_setup_redraw
+    ld a,(_setup_restart_requested)
+    and 2                   ; SETUP_LINK_OFFLINE_BIT
+    jr nz,sri_offline
+    ld hl,0x0033            ; SPECTRUM_GUI_MSG_SETUP_KEYS, INFO
+    call _spectrum_gui_notify_msg
+    call _spectrum_net_runtime_clock_ready
+    dec l
+    call nz,_spectrum_net_clock_retry_start
+    jr sri_done
+sri_offline:
+    call ssr_notify_offline
+sri_done:
+#endif
+    jp _suppress_current_key
+#endasm
+}
 #endif
 
 uint8_t spectrum_setup_review(uint8_t key) NETCHESSZX_FASTCALL
@@ -4670,6 +4770,10 @@ static uint8_t session_setup_run(uint8_t config_state, uint8_t online)
 #endif
         spectrum_gui_animate_board_pieces();
         status_show_phase(STATUS_PHASE_GAME_SETUP);
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+        {
+            uint8_t upd_notice = spectrum_update_take_notice();
+#endif
         if (config_state == SPECTRUM_CONFIG_STATE_INVALID) {
             notify_error_msg(SPECTRUM_GUI_MSG_CONFIG_INVALID);
         } else if (config_state == SPECTRUM_CONFIG_STATE_IO) {
@@ -4680,7 +4784,13 @@ static uint8_t session_setup_run(uint8_t config_state, uint8_t online)
         } else {
 #endif
             if (online) {
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+                if (!upd_notice) {
+                    notify_info_msg(SPECTRUM_GUI_MSG_SETUP_KEYS);
+                }
+#else
                 notify_info_msg(SPECTRUM_GUI_MSG_SETUP_KEYS);
+#endif
             } else {
                 /* Why GAME offers only REVIEW and CPU. */
                 notify_info(preflight_retry_msg == spectrum_app_overlay_load_error
@@ -4688,6 +4798,9 @@ static uint8_t session_setup_run(uint8_t config_state, uint8_t online)
                                 : msg_preflight_failed);
             }
         }
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+        }
+#endif
     }
     suppress_current_key();
 
@@ -4695,15 +4808,21 @@ static uint8_t session_setup_run(uint8_t config_state, uint8_t online)
         key = spectrum_input_poll_event();
         if (key == 0u) {
             spectrum_net_runtime_wait_frame();
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+            spectrum_update_pulse();
+#endif
 #ifdef NETCHESSZX_SPECTRANEXT
             setup_lobby_sync(setup_lobby_wanted(online));
 #endif
             continue;
         }
 #ifndef NETCHESSZX_HOST_SESSION_TEST
-        if (spectrum_gui_about_visible() == 2u) {
-            setup_review_key(key);
-            continue;
+        {
+            uint8_t page = spectrum_gui_about_visible();
+            if (page == 2u) {
+                setup_review_key(key);
+                continue;
+            }
         }
 #endif
         if (spectrum_setup_step(key)) {
@@ -4737,6 +4856,9 @@ static uint8_t session_setup_run(uint8_t config_state, uint8_t online) __naked
     EXTERN _spectrum_setup_open
     EXTERN _spectrum_gui_animate_board_pieces
     EXTERN _spectrum_setup_step
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+    EXTERN _spectrum_update_pulse
+#endif
 #ifdef NETCHESSZX_BOARD_3D
     EXTERN _spectrum_setup_apply_initial_view
 #endif
@@ -4785,6 +4907,15 @@ ssr_open:
     pop bc                  ; C = view_rejected
 #endif
     pop de                  ; E = config_state, D = online
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+    push bc
+    push de
+    call _spectrum_update_take_notice
+    ld a,l
+    pop de
+    pop bc
+    ld b,a                  ; B = upd_notice
+#endif
 #ifdef NETCHESSZX_SPECTRANEXT
     push de                 ; keep online in D across notice and loop
 #endif
@@ -4802,17 +4933,18 @@ ssr_open:
 #endif
     inc d
     dec d
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+    jr z,ssr_offline
+    dec b
+    jr z,ssr_notice_done
+    ld hl,0x0033            ; SETUP_KEYS, info
+    jr ssr_msg
+ssr_offline:
+#else
     ld hl,0x0033            ; SETUP_KEYS, info
     jr nz,ssr_msg
-    ld hl,(_preflight_retry_msg)
-    ld de,_spectrum_app_overlay_load_error
-    or a
-    sbc hl,de
-    jr z,ssr_offline_info
-    ld de,_msg_preflight_failed
-ssr_offline_info:
-    ex de,hl
-    call _notify_info
+#endif
+    call ssr_notify_offline
     jr ssr_notice_done
 ssr_msg:
     call _spectrum_gui_notify_msg
@@ -4824,6 +4956,9 @@ ssr_loop:
     or a
     jr nz,ssr_have_key
     call _spectrum_net_runtime_wait_frame
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+    call _spectrum_update_pulse
+#endif
 #ifdef NETCHESSZX_SPECTRANEXT
     pop de
     push de
@@ -4873,6 +5008,16 @@ ssr_ret:
     xor (hl)
     ld l,a
     ret
+ssr_notify_offline:
+    ld hl,(_preflight_retry_msg)
+    ld de,_spectrum_app_overlay_load_error
+    or a
+    sbc hl,de
+    jr z,ssr_offline_info
+    ld de,_msg_preflight_failed
+ssr_offline_info:
+    ex de,hl
+    jp _notify_info
 #ifdef NETCHESSZX_SPECTRANEXT
 ssr_lobby_wanted:
     ld a,l
@@ -5438,11 +5583,10 @@ connection_setup:
             config_state &= (uint8_t)~1u;
         }
         spectrum_gui_restore_board_area();
-        status_show_connection_setup();
     } else {
         spectrum_gui_draw_board();
-        status_show_connection_setup();
     }
+    status_show_connection_setup();
     /* Every return to Setup must replenish the one-shot ESP hard-reset budget
        and force a fresh CIFSR into resident last_ip; skipping this strands a
        wedged link with no way back. A warm return does that silently: the
@@ -5468,6 +5612,11 @@ connection_setup:
         }
         link_offline &= 1u;
     }
+#if !defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_SESSION_TEST)
+    if (!link_offline) {
+        spectrum_update_on_boot();
+    }
+#endif
     /* Offline there is no SNTP to retry; its AT waits would stall Setup.
        Still probe a local hardware RTC once on cold boot so TIME offers
        RTC and offline saves stamp the real date. */

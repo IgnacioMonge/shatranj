@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import struct
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -24,12 +25,15 @@ LOADER_RAW_BANK_COUNT = 20
 OVERLAY_PAGE_COUNT = 26
 # board3d_contract.inc owns the matching hardware page numbers.
 BOARD3D_RESOURCE_BANK = 35
+UPDATE_BANKS = (39, 40)
 BOARD3D_FRAMEBUFFER_BANKS = {*range(9, 12), *range(41, 44)}
 # asm/spectrum/computer_next.inc owns the matching page numbers.
 COMPUTER_BANK = 44
 COMPUTER_KPK_BANK = 46
 COMPUTER_NN32_BANK = 48
-COMPUTER_NN32_BANKS = 8
+COMPUTER_NN32_BANKS = 8  # Legacy 1-net raw blob (8 contiguous banks: 48..55)
+NEX_BANK_ORDER = (5, 2, 0, 1, 3, 4, *range(6, 112))
+TT_BANKS = frozenset(range(NEXT["TT_PAGE"] // 2, (NEXT["TT_PAGE"] + NEXT["TT_PAGES"]) // 2))
 HEADER_BUNDLE_OFFSET = 34304  # After the About palette, before the About bitmap.
 HEADER_MAP_OFFSET = 0x0600
 HEADER_PALETTE_OFFSET = 0x07E0
@@ -206,6 +210,53 @@ def validate_extra_pages(
             raise SystemExit(f"Next extra page {page} holds bundle data")
 
 
+def parse_nn32_banks(blob: bytes) -> dict[int, bytes]:
+    """Decode --computer-nn32 into {bank_no: 16384 B}.
+
+    Accepts either an NP32 ordered page-table container (CX2.0 3xH128: 62 pages
+    across banks 48..63 and 96..110, skipping TT banks 64..95) or the legacy
+    contiguous 8-bank raw blob (131,072 B, banks 48..55).
+    """
+    if blob.startswith(b"NP32"):
+        if len(blob) < 6:
+            raise SystemExit("NN32 NP32 container is truncated")
+        _, count = struct.unpack_from("<4sH", blob, 0)
+        expected = 6 + count * (1 + PAGE_SIZE)
+        if count == 0 or len(blob) != expected:
+            raise SystemExit(
+                f"NN32 NP32 container length mismatch: got {len(blob)} B for {count} pages (expected {expected} B)"
+            )
+        pages: dict[int, bytes] = {}
+        pos = 6
+        for _ in range(count):
+            page = blob[pos]
+            pos += 1
+            if not 0 <= page < 224:
+                raise SystemExit(f"NN32 NP32 page {page} out of NEX V1.1 2 MB range (0..223)")
+            if page in pages:
+                raise SystemExit(f"NN32 NP32 duplicate page {page}")
+            bank = page // 2
+            if bank in TT_BANKS:
+                raise SystemExit(f"NN32 NP32 page {page} (bank {bank}) collides with TT banks")
+            pages[page] = blob[pos : pos + PAGE_SIZE]
+            pos += PAGE_SIZE
+        bank_map: dict[int, bytes] = {}
+        for bank in sorted({p // 2 for p in pages}):
+            lo = pages.get(bank * 2, bytes(PAGE_SIZE))
+            hi = pages.get(bank * 2 + 1, bytes(PAGE_SIZE))
+            bank_map[bank] = lo + hi
+        return bank_map
+    if len(blob) == COMPUTER_NN32_BANKS * BANK_SIZE:
+        return {
+            COMPUTER_NN32_BANK + i: blob[i * BANK_SIZE : (i + 1) * BANK_SIZE]
+            for i in range(COMPUTER_NN32_BANKS)
+        }
+    raise SystemExit(
+        f"NN32 runtime must be an NP32 container or {COMPUTER_NN32_BANKS * BANK_SIZE} B raw blob, "
+        f"got {len(blob)} bytes"
+    )
+
+
 def build_header(load_banks: list[int], pc: int, sp: int) -> bytearray:
     header = bytearray(NEX_HEADER_SIZE)
     header[0:4] = b"Next"
@@ -319,6 +370,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--graphics-bank", type=Path)
     parser.add_argument("--board3d-assets", type=Path)
     parser.add_argument("--board3d-kernel", type=Path)
+    parser.add_argument("--update-fetch-bin", type=Path)
+    parser.add_argument("--update-check-bin", type=Path)
+    parser.add_argument("--update-verify-bin", type=Path)
     parser.add_argument(
         "--graphics-bank-offset", type=lambda value: int(value, 0), default=0
     )
@@ -541,6 +595,33 @@ def main(argv: list[str]) -> int:
 
     packed_bundle = packed + bytes(packed_size - len(packed))
     bundle_banks = list(range(args.bundle_bank_base, compressed_end))
+    upd_bins = (args.update_fetch_bin, args.update_check_bin, args.update_verify_bin)
+    if any(upd_bins) and not all(upd_bins):
+        raise SystemExit(
+            "--update-fetch-bin, --update-check-bin, and --update-verify-bin must be supplied together"
+        )
+    update_bank_bytes = b""
+    update_banks: list[int] = []
+    if all(upd_bins):
+        upd_fetch = args.update_fetch_bin.read_bytes()
+        upd_check = args.update_check_bin.read_bytes()
+        upd_verify = args.update_verify_bin.read_bytes()
+        for label, blob in (("fetch", upd_fetch), ("check", upd_check), ("verify", upd_verify)):
+            if len(blob) > OVERLAY_EXEC_SIZE:
+                raise SystemExit(
+                    f"Next update {label} binary exceeds {OVERLAY_EXEC_SIZE} B ({len(blob)} B)"
+                )
+        update_bank_bytes = (
+            upd_fetch.ljust(OVERLAY_EXEC_SIZE, b"\0")
+            + resident_mirror
+            + upd_check.ljust(OVERLAY_EXEC_SIZE, b"\0")
+            + resident_mirror
+            + upd_verify.ljust(OVERLAY_EXEC_SIZE, b"\0")
+            + resident_mirror
+            + bytes(OVERLAY_EXEC_SIZE)
+            + resident_mirror
+        )
+        update_banks = list(UPDATE_BANKS)
     computer = args.computer_image.read_bytes() if args.computer_image else b""
     if computer and len(computer) != 2 * BANK_SIZE:
         raise SystemExit("the CPU engine must fill two 16K banks")
@@ -557,15 +638,23 @@ def main(argv: list[str]) -> int:
             )
         kpk = raw_kpk.ljust(2 * BANK_SIZE, b"\0")
         kpk_banks = [COMPUTER_KPK_BANK, COMPUTER_KPK_BANK + 1]
-    nn32 = b""
+    nn32_bank_map: dict[int, bytes] = {}
     nn32_banks: list[int] = []
     if args.computer_nn32:
-        nn32 = args.computer_nn32.read_bytes()
-        if len(nn32) != COMPUTER_NN32_BANKS * BANK_SIZE:
-            raise SystemExit(
-                f"NN32 runtime must be {COMPUTER_NN32_BANKS * BANK_SIZE} bytes, got {len(nn32)}"
-            )
-        nn32_banks = list(range(COMPUTER_NN32_BANK, COMPUTER_NN32_BANK + COMPUTER_NN32_BANKS))
+        nn32_bank_map = parse_nn32_banks(args.computer_nn32.read_bytes())
+        nn32_banks = sorted(nn32_bank_map)
+    nn32_set = set(nn32_banks)
+    if nn32_set & TT_BANKS:
+        raise SystemExit(f"NN32 banks {sorted(nn32_set & TT_BANKS)} overlap TT banks")
+    non_nn32_claimed = (
+        set(main_present + bundle_banks + sorted(board3d) + update_banks + computer_banks + kpk_banks)
+        | set(range(args.raw_bank_base, raw_end))
+        | (BOARD3D_FRAMEBUFFER_BANKS if args.board3d_assets else set())
+    )
+    if nn32_set & non_nn32_claimed:
+        raise SystemExit(
+            f"NN32 banks {sorted(nn32_set & non_nn32_claimed)} overlap existing NEX banks"
+        )
     if args.board3d_assets:
         reserved = BOARD3D_FRAMEBUFFER_BANKS
         claimed = set(main_present + bundle_banks + computer_banks + kpk_banks + nn32_banks) | set(
@@ -573,14 +662,24 @@ def main(argv: list[str]) -> int:
         )
         if claimed & (board3d.keys() | reserved) or reserved & board3d.keys():
             raise SystemExit("3D pages overlap live loader or bundle banks")
+    if update_banks:
+        upd_claimed = set(
+            main_present + bundle_banks + sorted(board3d) + computer_banks + kpk_banks + nn32_banks
+        ) | BOARD3D_FRAMEBUFFER_BANKS | set(range(args.raw_bank_base, raw_end))
+        if set(UPDATE_BANKS) & upd_claimed:
+            raise SystemExit(f"updater banks {UPDATE_BANKS} overlap existing NEX banks")
     load_banks = (
         main_present
         + bundle_banks
         + sorted(board3d)
+        + update_banks
         + computer_banks
         + kpk_banks
         + nn32_banks
     )
+    expected_order = [bank for bank in NEX_BANK_ORDER if bank in set(load_banks)]
+    if len(load_banks) != len(expected_order) or load_banks != expected_order:
+        raise SystemExit(f"NEX bank order mismatch: {load_banks} != {expected_order}")
     header = build_header(load_banks, pc, sp)
 
     with args.out.open("wb") as handle:
@@ -594,9 +693,11 @@ def main(argv: list[str]) -> int:
             handle.write(packed_bundle[offset : offset + BANK_SIZE])
         for bank in sorted(board3d):
             handle.write(board3d[bank])
+        handle.write(update_bank_bytes)
         handle.write(computer)
         handle.write(kpk)
-        handle.write(nn32)
+        for bank in nn32_banks:
+            handle.write(nn32_bank_map[bank])
 
     banks = ",".join(str(bank) for bank in load_banks)
     sprite_msg = f"; sprites {len(sprite_patterns)}" if sprite_patterns else ""

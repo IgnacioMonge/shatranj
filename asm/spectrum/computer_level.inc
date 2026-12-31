@@ -1,7 +1,10 @@
 ; The engine is mapped: give it LEVEL's limits. The stored value counts from
 ; level 5; 10 and up keep the level in the units digit. Levels 0 to 2 read one
 ; ply, 3 and 4 two and three, with root noise of +-256 down to +-16 (a pawn
-; is 41). Levels 5 to 9 use a nominal 96 to 484 frames at 50 Hz.
+; is 41). Levels 5 to 9 use a nominal 96 to 484 frames at 50 Hz; on Classic
+; with neural nets (CX1.2), the host updates classic_level_frames per slot
+; (LEVEL 9: 400/510/750/735/640/490/325 frames for 8..16+Q, 8..16noQ, 17..24+Q,
+; 17..24noQ, 25..28, 29..32, <8 pieces, scaled on LEVEL 5..8; 510 fallback).
 computer_set_level:
     ld a, (_netchesszx_cpu_level)
     cp 10
@@ -14,11 +17,21 @@ computer_level_ready:
     jr nc, computer_level_noise         ; levels 0 to 4: A = 5 to 9
     ld e, a                             ; levels 5 to 9: A = 0 to 4
     ld d, c                             ; C = 0
+IFDEF THINK_CLASSIC_BOOK
+    ld hl, classic_level_frames
+    add hl, de
+    add hl, de
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    ex de, hl
+ELSE
     ld hl, computer_level_halves
     add hl, de
     ld l, (hl)
     ld h, c                             ; C = 0
     add hl, hl
+ENDIF
     ld a, (computer_keys)
     inc a
     jr nz, computer_level_store
@@ -42,8 +55,10 @@ computer_level_noise:
     add a, 2
     ld b, a
     jr computer_level_store
+IFNDEF THINK_CLASSIC_BOOK
 computer_level_halves:                  ; frames / 2 for levels 5 to 9
     DEFB 48, 72, 108, 162, 242
+ENDIF
 
 ; On a THINK hit for LEVEL 5-9, arm a 1.75x hard cap from now so stable
 ; replies stop after 3/16 of LEVEL and unstable ones keep 7/16..7/4.

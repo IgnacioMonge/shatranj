@@ -27,7 +27,7 @@ PUBLIC _netchesszx_local_color, _netchesszx_board_light_attr
 PUBLIC _spectrum_render_fileui_frame, _spectrum_render_ikkle_at
 PUBLIC _spectrum_render_ikkle_abs_at
 PUBLIC _spectrum_frame_wait, compute_screen_base, piece_sprites_16x16, pixel_down_hl
-PUBLIC ovl_close_overlay_file, ovl_read_chunked
+PUBLIC ovl_close_overlay_file, ovl_read_chunked, asset_filename
 PUBLIC _esx_fopen, _esx_fclose, _esx_handle, _spxn_xfs_fseek, _spxn_dat_bind
 EXTERN _game_stats_render_ovl_entry
 INCLUDE "ui_layout.inc"
@@ -197,6 +197,7 @@ pixel_down_hl:
  ret
 ovl_close_overlay_file:
 ovl_read_chunked:
+asset_filename:
 _esx_fopen:
 _esx_fclose:
 _spxn_xfs_fseek:

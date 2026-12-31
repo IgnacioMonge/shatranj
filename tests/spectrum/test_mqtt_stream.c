@@ -752,6 +752,26 @@ static void test_binary_rx_during_transparent_tx(void)
     set_uart(incoming, 0u);
 }
 
+static void test_closed_stream_reports_link_loss(void)
+{
+    char payload[8] = "old";
+
+    mqtt_reset_session_state();
+    set_uart(NULL, 0u);
+    ack_send_calls = 0u;
+    check(mqtt_read_stream_packet() == -2,
+          "closed stream: raw read reports link loss without waiting");
+    check(spectrum_net_mqtt_read_payload(payload, sizeof(payload)) == -2 &&
+              strcmp(payload, "old") == 0 && ack_send_calls == 0u,
+          "closed stream: payload read reports link loss without keepalive");
+
+    mqtt_stream_active = MQTT_STREAM_ACTIVE;
+    mqtt_stream_len = 0u;
+    check(mqtt_read_stream_packet() == SPECTRUM_NET_MQTT_READ_TIMEOUT &&
+              mqtt_stream_active == MQTT_STREAM_ACTIVE,
+          "empty active stream: stays timeout rather than false disconnect");
+}
+
 #ifdef NETCHESSZX_NEXT
 static void test_next_mqtt_flow_reconnect(void)
 {
@@ -977,6 +997,7 @@ int main(void)
     test_full_publish_queue_does_not_consume_packet();
     test_binary_rx_during_transparent_tx();
     test_direct_queued_payloads_skip_overlay();
+    test_closed_stream_reports_link_loss();
 #ifdef NETCHESSZX_NEXT
     test_next_mqtt_flow_reconnect();
     test_next_mqtt_tx_budget();

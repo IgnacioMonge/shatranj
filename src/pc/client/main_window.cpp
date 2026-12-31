@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QEvent>
@@ -92,6 +93,7 @@ extern "C" {
 #include "common/chess/legal.h"
 #include "common/ui_messages.h"
 #include "app_banner.h"
+#include "app_updater.h"
 #include "board_widget.h"
 #include "chess_helpers.h"
 #include "command_input_widget.h"
@@ -1381,6 +1383,44 @@ public:
             showAboutDialog();
         };
         layout->addWidget(banner);
+
+        auto *updateBanner = new QWidget(root);
+        updateBanner->setObjectName(QStringLiteral("updateBanner"));
+        updateBanner->setStyleSheet(
+            "QWidget#updateBanner { background:" SHZ_CARD ";"
+            " border:1px solid " SHZ_ACCENT_DEEP "; border-radius:" SHZ_R "; }"
+            "QWidget#updateBanner QPushButton { padding:3px 10px; min-height:18px; }");
+        auto *updateBannerRow = new QHBoxLayout(updateBanner);
+        updateBannerRow->setContentsMargins(12, 6, 12, 6);
+        updateBannerRow->setSpacing(8);
+        updateBannerLabel_ = new QLabel(updateBanner);
+        updateBannerLabel_->setStyleSheet(
+            "QLabel { color:" SHZ_TEXT "; font-weight:600; background:transparent; }");
+        updateBannerLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        updateDownloadButton_ = new QPushButton(QStringLiteral("Download"), updateBanner);
+        updateDownloadButton_->setStyleSheet(
+            "QPushButton { background:" SHZ_ACCENT_FILL "; color:" SHZ_TEXT ";"
+            " border:1px solid " SHZ_ACCENT_DEEP "; }"
+            "QPushButton:hover { background:" SHZ_ACCENT_FILL_HOVER "; }");
+        updateReleaseButton_ = new QPushButton(QStringLiteral("Release page"), updateBanner);
+        updateCancelButton_ = new QPushButton(QStringLiteral("Cancel"), updateBanner);
+        updateOpenFolderButton_ = new QPushButton(QStringLiteral("Open folder"), updateBanner);
+        updateDismissButton_ = new QPushButton(QStringLiteral("Dismiss"), updateBanner);
+        for (QPushButton *btn : {updateDownloadButton_, updateReleaseButton_,
+                                 updateCancelButton_, updateOpenFolderButton_,
+                                 updateDismissButton_}) {
+            btn->setAutoDefault(false);
+            btn->setDefault(false);
+        }
+        updateBannerRow->addWidget(updateBannerLabel_, 1);
+        updateBannerRow->addWidget(updateDownloadButton_);
+        updateBannerRow->addWidget(updateOpenFolderButton_);
+        updateBannerRow->addWidget(updateCancelButton_);
+        updateBannerRow->addWidget(updateReleaseButton_);
+        updateBannerRow->addWidget(updateDismissButton_);
+        updateBanner->hide();
+        layout->addWidget(updateBanner);
+        updateBanner_ = updateBanner;
         auto *topCard = new QWidget(root);
         topCard->setObjectName(QStringLiteral("topCard"));
         auto *topRows = new QVBoxLayout(topCard);
@@ -1622,6 +1662,8 @@ public:
             QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("Help"));
             connect(helpMenu->addAction(QStringLiteral("Shatranj Help")), &QAction::triggered,
                     this, [this]() { openHelp(); });
+            connect(helpMenu->addAction(QStringLiteral("Check for Updates...")), &QAction::triggered,
+                    this, [this]() { requestManualUpdateCheck(); });
         }
 #endif
         sidePanel->addLayout(chatHeaderRow);
@@ -1885,10 +1927,36 @@ public:
 
     ~MainWindowImpl() override
     {
+        appUpdater_.cancel();
         delete helpWindow_;
         for (QTcpSocket *sock : findChildren<QTcpSocket *>()) {
             QObject::disconnect(sock, nullptr, this, nullptr);
         }
+    }
+
+    void configureLocalUpdateUrl(const QUrl &url)
+    {
+        const QString scheme = url.scheme().toLower();
+        const QString host = url.host().toLower();
+        const bool loopback =
+            (host == QLatin1String("127.0.0.1") ||
+             host == QLatin1String("localhost") ||
+             host == QLatin1String("::1"));
+        if (url.isValid() && url.userInfo().isEmpty() && loopback &&
+            (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
+            appUpdater_.setAllowLocalhostForTest(true);
+            appUpdater_.setLatestUrlForTest(url);
+        }
+    }
+
+    void scheduleStartupUpdateCheck()
+    {
+        QTimer::singleShot(1500, this, [this]() {
+            if (appUpdater_.isBusy() || updateBannerActive_ || updateDownloading_) {
+                return;
+            }
+            appUpdater_.checkForUpdates(false);
+        });
     }
 
 private:
@@ -2153,6 +2221,7 @@ private:
         connect(directServer_, &QTcpServer::newConnection, this, [this]() {
             acceptDirectClient();
         });
+        configureUpdater();
     }
 
     struct MoveRecord {
@@ -2203,6 +2272,7 @@ private:
         if (on == boardFullScreen_) return;
         boardFullScreen_ = on;
         banner_->setVisible(!on);
+        updateBanner_->setVisible(!on && updateBannerActive_);
         topCard_->setVisible(!on);
         boardWidget_->setExpanding(on);
         const Qt::Alignment top = on ? Qt::Alignment() : Qt::AlignTop;
@@ -2324,9 +2394,17 @@ private:
 
         auto *buttonRow = new QHBoxLayout();
         buttonRow->setContentsMargins(0, 0, 0, 8);
-        auto *closeButton = new QPushButton("Close", &dialog);
+        auto *checkUpdatesButton = new QPushButton(QStringLiteral("Check for Updates"), &dialog);
+        auto *closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
+        connect(checkUpdatesButton, &QPushButton::clicked, this, [this, &dialog]() {
+            dialog.accept();
+            requestManualUpdateCheck();
+        });
         connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
-        buttonRow->addWidget(closeButton, 0, Qt::AlignCenter);
+        buttonRow->addStretch(1);
+        buttonRow->addWidget(checkUpdatesButton);
+        buttonRow->addWidget(closeButton);
+        buttonRow->addStretch(1);
         layout->addLayout(buttonRow);
 
         dialog.adjustSize();
@@ -3074,7 +3152,8 @@ private:
         }
     }
 
-    void handleDirectControlResult(uint16_t control, uint8_t result)
+    void handleDirectControlResult(uint16_t control, uint8_t result,
+                                   const QByteArray &payload = QByteArray())
     {
         if (result == SESSION_CONTROL_CANCELLED ||
             result == SESSION_CONTROL_EXPIRED) {
@@ -3123,9 +3202,11 @@ private:
         case SESSION_REQUEST_RESET:
             if (rejected) {
                 directUiBusy_ = false;
+                const bool declined = payload.isEmpty() ||
+                    payload == QByteArrayLiteral("NACK RESET");
                 setStatusText(gameOver_ ? NETCHESSZX_UI_ERROR_RESTART_REJECTED
                                         : NETCHESSZX_UI_ERROR_RESET_REJECTED);
-                if (gameOver_) {
+                if (gameOver_ && declined) {
                     // The opponent declined a new game: the session ends.
                     appendLog(NETCHESSZX_UI_ERROR_RESTART_REJECTED);
                     leaveAfterDeclinedRestart();
@@ -3223,7 +3304,7 @@ private:
             }
             break;
         case SESSION_DELIVER_CONTROL_RESULT:
-            handleDirectControlResult(value, deliveryId);
+            handleDirectControlResult(value, deliveryId, payload);
             break;
         case SESSION_DELIVER_RESTORE:
             if (deliveryId != 0u) {
@@ -7149,8 +7230,154 @@ private:
     bool directConnectRetryActive_ = false;
     bool hostPlaysWhite_ = true;
     bool pcPlaysWhite_ = false;
+    void requestManualUpdateCheck()
+    {
+        if (updateDownloading_) {
+            if (updateBanner_ != nullptr) {
+                updateBanner_->setVisible(!boardFullScreen_);
+            }
+            QMessageBox::information(
+                this, QStringLiteral("Updates"),
+                QStringLiteral("An update download is already in progress."));
+            return;
+        }
+        appUpdater_.checkForUpdates(true);
+    }
+
+    void showAvailableUpdateBanner()
+    {
+        updateDownloading_ = false;
+        updateBannerActive_ = true;
+        updateBannerLabel_->setText(
+            QStringLiteral("Shatranj %1 available").arg(availableUpdate_.version));
+        updateDownloadButton_->setVisible(availableUpdate_.canDownload);
+        updateDownloadButton_->setEnabled(availableUpdate_.canDownload);
+        updateOpenFolderButton_->hide();
+        updateCancelButton_->hide();
+        updateReleaseButton_->show();
+        updateDismissButton_->show();
+        updateBanner_->setVisible(!boardFullScreen_);
+        if (!boardFullScreen_) {
+            resizeToContent();
+        }
+    }
+
+    void configureUpdater()
+    {
+        appUpdater_.onUpdateAvailable = [this](const AppUpdateRelease &release, bool) {
+            availableUpdate_ = release;
+            downloadedUpdatePath_.clear();
+            showAvailableUpdateBanner();
+        };
+        appUpdater_.onUpToDate = [this](bool userInitiated) {
+            if (!userInitiated) return;
+            QMessageBox::information(
+                this, QStringLiteral("Updates"),
+                QStringLiteral("Shatranj %1 is up to date.")
+                    .arg(QString::fromLatin1(kAppVersion)));
+        };
+        appUpdater_.onDownloadProgress = [this](qint64 received, qint64 total) {
+            if (!updateDownloading_) {
+                updateDownloading_ = true;
+                updateDownloadButton_->hide();
+                updateOpenFolderButton_->hide();
+                updateCancelButton_->show();
+            }
+            if (total > 0) {
+                const qint64 pct = qMin<qint64>(100, (received * 100) / total);
+                updateBannerLabel_->setText(
+                    QStringLiteral("Downloading Shatranj %1... %2%")
+                        .arg(availableUpdate_.version)
+                        .arg(pct));
+            } else {
+                updateBannerLabel_->setText(
+                    QStringLiteral("Downloading Shatranj %1...")
+                        .arg(availableUpdate_.version));
+            }
+        };
+        appUpdater_.onDownloadVerified = [this](const QString &savedPath) {
+            updateDownloading_ = false;
+            downloadedUpdatePath_ = savedPath;
+            updateBannerActive_ = true;
+            updateBannerLabel_->setText(
+                QStringLiteral("Saved verified: %1").arg(QFileInfo(savedPath).fileName()));
+            updateDownloadButton_->hide();
+            updateCancelButton_->hide();
+            updateOpenFolderButton_->show();
+            updateReleaseButton_->show();
+            updateDismissButton_->show();
+            updateBanner_->setVisible(!boardFullScreen_);
+            if (!boardFullScreen_) {
+                resizeToContent();
+            }
+        };
+        appUpdater_.onFailed = [this](const QString &error, bool userInitiated) {
+            if (updateDownloading_) {
+                showAvailableUpdateBanner();
+                QMessageBox::warning(this, QStringLiteral("Update Download Failed"), error);
+                return;
+            }
+            if (userInitiated) {
+                QMessageBox::warning(this, QStringLiteral("Update Check Failed"), error);
+            }
+        };
+
+        connect(updateDownloadButton_, &QPushButton::clicked, this, [this]() {
+            QString defaultDir = QStandardPaths::writableLocation(
+                QStandardPaths::DownloadLocation);
+            if (defaultDir.isEmpty()) defaultDir = QDir::homePath();
+            const QString dir = QFileDialog::getExistingDirectory(
+                this, QStringLiteral("Choose Download Folder"), defaultDir);
+            if (dir.isEmpty()) return;
+            updateDownloading_ = true;
+            updateBannerLabel_->setText(
+                QStringLiteral("Downloading Shatranj %1...")
+                    .arg(availableUpdate_.version));
+            updateDownloadButton_->hide();
+            updateOpenFolderButton_->hide();
+            updateCancelButton_->show();
+            appUpdater_.downloadUpdate(availableUpdate_, dir);
+        });
+        connect(updateReleaseButton_, &QPushButton::clicked, this, [this]() {
+            if (availableUpdate_.releaseUrl.isValid()) {
+                QDesktopServices::openUrl(availableUpdate_.releaseUrl);
+            }
+        });
+        connect(updateCancelButton_, &QPushButton::clicked, this, [this]() {
+            appUpdater_.cancel();
+            showAvailableUpdateBanner();
+        });
+        connect(updateOpenFolderButton_, &QPushButton::clicked, this, [this]() {
+            if (!downloadedUpdatePath_.isEmpty()) {
+                QDesktopServices::openUrl(
+                    QUrl::fromLocalFile(QFileInfo(downloadedUpdatePath_).absolutePath()));
+            }
+        });
+        connect(updateDismissButton_, &QPushButton::clicked, this, [this]() {
+            appUpdater_.cancel();
+            updateDownloading_ = false;
+            updateBannerActive_ = false;
+            updateBanner_->hide();
+            if (!boardFullScreen_) {
+                resizeToContent();
+            }
+        });
+    }
+
     BoardWidget *boardWidget_ = nullptr;
     QWidget *banner_ = nullptr;
+    QWidget *updateBanner_ = nullptr;
+    QLabel *updateBannerLabel_ = nullptr;
+    QPushButton *updateDownloadButton_ = nullptr;
+    QPushButton *updateReleaseButton_ = nullptr;
+    QPushButton *updateCancelButton_ = nullptr;
+    QPushButton *updateOpenFolderButton_ = nullptr;
+    QPushButton *updateDismissButton_ = nullptr;
+    AppUpdater appUpdater_{QString::fromLatin1(kAppVersion), this};
+    AppUpdateRelease availableUpdate_;
+    QString downloadedUpdatePath_;
+    bool updateBannerActive_ = false;
+    bool updateDownloading_ = false;
     QWidget *topCard_ = nullptr;
     QWidget *sideWidget_ = nullptr;
     QBoxLayout *mainRow_ = nullptr;
@@ -7190,6 +7417,16 @@ void MainWindow::setWindowIcon(const QIcon &icon)
 void MainWindow::showNormal()
 {
     impl_->showNormal();
+}
+
+void MainWindow::configureLocalUpdateUrl(const QUrl &url)
+{
+    impl_->configureLocalUpdateUrl(url);
+}
+
+void MainWindow::scheduleStartupUpdateCheck()
+{
+    impl_->scheduleStartupUpdateCheck();
 }
 
 bool MainWindow::testCanReviewGame() const { return impl_->testCanReviewGame(); }

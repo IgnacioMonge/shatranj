@@ -440,7 +440,13 @@ menu_config_nav_option:
 menu_config_nav_step:
     ld a, b
     call setup_row_step
-    ld (_setup_cursor), a
+    ld hl, _setup_cursor
+    cp (hl)
+    jr nz, menu_config_nav_moved
+    pop af
+    jr menu_config_nav_done
+menu_config_nav_moved:
+    ld (hl), a
     ; Arriving on TIME's row: REVIEW's options start from AUTO going down
     ; (D = 1), from INFO going up (unused outside REVIEW).
     cp ROW_TIME

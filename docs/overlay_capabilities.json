@@ -14,6 +14,7 @@
       "allowed_symbols": [
         "ovl_close_overlay_file",
         "ovl_read_chunked",
+        "asset_filename",
         "spxn_dat_bind",
         "spectrum_game_stats",
         "spectrum_gui_about_visible_state",
@@ -23,7 +24,11 @@
         "netchesszx_board_light_attr",
         "spectrum_frame_wait",
         "spectrum_append_u16",
-        "pixel_down_hl"
+        "pixel_down_hl",
+        "spectrum_gui_notify_persistent",
+        "spectrum_input_poll_event",
+        "spectrum_input_flush_until_release",
+        "spectrum_uart_background_pump"
       ]
     },
     "board": {
@@ -398,6 +403,8 @@
         "setup_timezone_value",
         "setup_restart_requested",
         "spxn_xfs_firmware_probe",
+        "taboption_menu",
+        "taboption_set_menu",
         "edit_len",
         "edit_pos"
       ]

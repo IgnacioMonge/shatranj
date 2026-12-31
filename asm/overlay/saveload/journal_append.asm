@@ -16,9 +16,7 @@ EXTERN _esx_fwrite
 EXTERN _esx_fclose
 EXTERN _esx_fsync
 EXTERN _esx_funlink
-IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_mkdir
-ENDIF
 EXTERN _esx_handle
 EXTERN _esx_buf
 EXTERN _esx_count
@@ -686,20 +684,9 @@ IFDEF NETCHESSZX_SPECTRANEXT
 ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
     call ja_spxn_live_path
-ELSE
-    ; A CPU game can replace the live handle but must never truncate the
-    ; network history named by the last recovery checkpoint.
-    ld a, (_setup_restart_requested)
-    and 4
-    ld hl, ja_tmp
-    jr z, ja_create_path
-    ld hl, ja_cpu_tmp
-ja_create_path:
-ENDIF
     call _esx_fcreate
     ld a, (_esx_handle)
     or a
-IFDEF NETCHESSZX_SPECTRANEXT
     ret z
 ja_create_opened:
     call _esx_fclose
@@ -712,8 +699,35 @@ ja_create_opened:
     ret
 ja_create_fail:
     xor a
-ENDIF
     ret
+ELSE
+    ; A CPU game can replace the live handle but must never truncate the
+    ; network history named by the last recovery checkpoint.
+    ld a, (_setup_restart_requested)
+    and 4
+    ld hl, ja_tmp
+    jr z, ja_create_path
+    ld hl, ja_cpu_tmp
+ja_create_path:
+    push hl
+    call _esx_fcreate
+    ld a, (_esx_handle)
+    or a
+    jr nz, ja_create_pop
+    ld (ja_tmp + 11), a
+    ld hl, ja_tmp
+    call _esx_mkdir
+    ld a, '/'
+    ld (ja_tmp + 11), a
+    pop hl
+    call _esx_fcreate
+    ld a, (_esx_handle)
+    or a
+    ret
+ja_create_pop:
+    pop hl
+    ret
+ENDIF
 
 ; HL = buffer, BC = count. Z when every byte was written.
 ja_io_write:

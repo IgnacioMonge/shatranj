@@ -34,6 +34,10 @@ ENDIF
 PUBLIC _spectrum_overlay_context
 PUBLIC ovl_close_overlay_file
 PUBLIC ovl_read_chunked
+IFNDEF NETCHESSZX_SPECTRANEXT
+PUBLIC ovl_esx_open_readonly
+PUBLIC ovl_close_fd
+ENDIF
 
 EXTERN _spectrum_uart_background_pump
 IFDEF NETCHESSZX_CLASSIC_BOOT
@@ -42,6 +46,8 @@ PUBLIC ovl_bank_load_end
 PUBLIC ovl_bank_copy
 PUBLIC ovl_piece_cache_ready
 PUBLIC ovl_review_ram_capacity
+PUBLIC asset_filename
+PUBLIC _asset_filename, _asset_tap_known
 ENDIF
 
 IFDEF NETCHESSZX_SPECTRANEXT
@@ -69,6 +75,10 @@ EXTERN asm_z80_pop_ei
 ENDIF
 
 _spectrum_overlay_context EQU 0x5FE0
+; Payload offsets inside the single TAP; tools/pack_single_tap.py places them.
+classic_dat_base EQU 0x7000
+classic_ovl_segment EQU 1
+classic_ovl_offset EQU 0x2000
 _overlay_scratch_base EQU 0x672B
 IFDEF NETCHESSZX_SPECTRANEXT
 _overlay_code_slot EQU 0x2000
@@ -529,13 +539,21 @@ odr_spxn_fail_pop:
     pop de
     jr odr_fail
 ELSE
+    ld a, h
+    add a, classic_dat_base / 256
+    ld h, a
     push hl
     ld hl, asset_filename
     call ovl_esx_open_readonly
     pop de
     jr c, odr_fail_pop
     ld (ovl_handle), a
+    ld h, a
     ld bc, 0
+    ld a, d
+    cp classic_dat_base / 256
+    rl c
+    ld a, h
     ld ix, 0
     ld l, 0
     push iy
@@ -1357,7 +1375,10 @@ IFNDEF NETCHESSZX_SPECTRANEXT
 ovl_select_atlas_entry:
     call ovl_atlas_size
     ret c
-    ld bc, 0
+    ld a, d
+    add a, classic_ovl_offset / 256
+    ld d, a
+    ld bc, classic_ovl_segment
     ld a, (ovl_handle)
     ld ix, 0
     ld l, 0
@@ -1422,6 +1443,7 @@ IFDEF NETCHESSZX_SPECTRANEXT
     scf
     ret
 ELSE
+ovl_close_fd:
     push ix
     push iy
     rst 8
@@ -1434,6 +1456,15 @@ ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
 SECTION spxn_boot
 ENDIF
+IFDEF NETCHESSZX_CLASSIC_BOOT
+ovl_filename:
+asset_filename:
+_asset_filename:
+    DEFM "SHATRANJ.TAP"
+    DEFB 0
+_asset_tap_known:
+    DEFB 0                     ; fallback name alone never authorizes an update
+ELSE
 ovl_filename:
     DEFM "SHATRANJ.OVL"
     DEFB 0
@@ -1441,6 +1472,7 @@ ovl_filename:
 asset_filename:
     DEFM "SHATRANJ.DAT"
     DEFB 0
+ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
 ; Bind retained SHATRANJ.DAT at 0x7DFC, verify its 4-byte atlas fingerprint,
 ; and leave the borrow open at 0x7E00 (borrowed pages 0..4). CF on error.

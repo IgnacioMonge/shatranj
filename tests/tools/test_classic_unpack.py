@@ -25,9 +25,11 @@ def check(build, tape):
         assert symbols[name] == resident[name]
     tap = tape.read_bytes()
     blocks = parse_blocks(tap)
+    program_blocks = blocks[:8]
+    program_tap = b"".join(tap_block(*block) for block in program_blocks)
     boot = (build / "SHATRANJ_CLASSIC_BOOT.bin").read_bytes()
     intro = (build / "SHATRANJ_CLASSIC_BOOT_intro.bin").read_bytes()
-    stream = blocks[7][1]
+    stream = program_blocks[7][1]
     entry, source = symbols["classic_unpack"], symbols["cbz_source"]
     intro_org = symbols["loading_start"]
     assert source + len(stream) == intro_org == 0xF800
@@ -46,21 +48,21 @@ def check(build, tape):
             intro_code=intro,
         )
 
-    assert validate(tap).payload == code
+    assert validate(program_tap).payload == code
     bad = bytearray(stream)
     bad[1] ^= 1
     pairs = [
         tap_block(*header) + tap_block(*data)
-        for header, data in zip(blocks[::2], blocks[1::2])
+        for header, data in zip(program_blocks[::2], program_blocks[1::2])
     ]
     basic, animation, capsule, packed = pairs
     for damaged in (
-        tap[:-1],
+        program_tap[:-1],
         basic + capsule + packed,
         basic + capsule + animation + packed,
-        package_tap(tap, boot, stream, entry, intro[:-1] + bytes([intro[-1] ^ 1])),
-        package_tap(tap, boot, bad, entry, intro),
-        package_tap(tap, boot, stream + b"x", entry, intro),
+        package_tap(program_tap, boot, stream, entry, intro[:-1] + bytes([intro[-1] ^ 1])),
+        package_tap(program_tap, boot, bad, entry, intro),
+        package_tap(program_tap, boot, stream + b"x", entry, intro),
     ):
         try:
             validate(damaged)

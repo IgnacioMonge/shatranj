@@ -137,8 +137,8 @@ PORT=5000 MQTT_HOST=broker.example MQTT_PORT=1883 MQTT_CODE=1234 make tap
 ## Test Direct TCP with hardware
 
 1. Build the matching Classic or Next target (`make tap` or `make nex`).
-2. On a Classic host, copy `SHATRANJ.tap`, `SHATRANJ.OVL`, and `SHATRANJ.DAT`
-   together; on Next (2 MB), copy the self-contained `SHATRANJ.nex`.
+2. On a Classic host, copy the self-contained `SHATRANJ.tap`; on Next (2 MB),
+   copy the self-contained `SHATRANJ.nex`.
 3. Start the host and note its LAN address and configured port (the default is
    `5000` for the Classic build).
 4. Start the Qt client, select `Direct` and `Guest`, enter the address/port,

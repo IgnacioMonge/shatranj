@@ -161,7 +161,7 @@ def conditional_lines(path):
         elif directive and directive[0] == "endif" and guards:
             guards.pop()
         elif line:
-            lines.append((line, True in guards))
+            lines.append((line, True in guards, False not in guards))
     return lines
 
 
@@ -178,7 +178,10 @@ def asm_equ(path, name):
 def check_next_rst8_mmu1(path, label, extension_page):
     lines = conditional_lines(path)
 
-    rst_indices = [index for index, (line, _) in enumerate(lines) if line == "rst 8"]
+    rst_indices = [
+        index for index, (line, _, active) in enumerate(lines)
+        if active and line == "rst 8"
+    ]
     enter = "defb 0xed, 0x91, 0x51, 0xff"
     leaves = {
         "defb 0xed, 0x91, 0x51, next_extension_page",
@@ -187,14 +190,14 @@ def check_next_rst8_mmu1(path, label, extension_page):
     if not rst_indices:
         print(f"[ERR] {label} has no Next RST 8 sites")
         return False
-    if any(not guarded for line, guarded in lines if line == enter or line in leaves):
+    if any(active and not guarded for line, guarded, active in lines if line == enter or line in leaves):
         print(f"[ERR] {label} has an MMU1 write outside NETCHESSZX_NEXT_BANKING")
         return False
     for index in rst_indices:
         before = lines[max(0, index - 3):index]
         after = lines[index + 1:index + 4]
-        if (not any(line == enter and guarded for line, guarded in before) or
-                not any(line in leaves and guarded for line, guarded in after)):
+        if (not any(line == enter and guarded and active for line, guarded, active in before) or
+                not any(line in leaves and guarded and active for line, guarded, active in after)):
             print(f"[ERR] {label} RST 8 at site {index} does not expose and restore MMU1 ROM")
             return False
     print(f"[OK] {label} protects MMU1 at {len(rst_indices)} RST 8 sites")
@@ -231,6 +234,27 @@ def main(argv):
             (d / "src").mkdir()
             (d / "src/y.c").write_text("    rst 8\n", encoding="utf-8")
             assert rst8_sources(d) == {"asm/x/new.inc", "src/y.c"}, rst8_sources(d)
+            mmu1_ok = d / "asm/x/mmu1_ok.asm"
+            mmu1_ok.write_text(
+                "IFDEF NETCHESSZX_NEXT_BANKING\n"
+                "    DEFB 0xed, 0x91, 0x51, 0xff\n"
+                "    rst 8\n"
+                "    defb 0x9a\n"
+                "    DEFB 0xed, 0x91, 0x51, next_extension_page\n"
+                "ELSE\n"
+                "    rst 8\n"
+                "    defb 0x9a\n"
+                "ENDIF\n",
+                encoding="utf-8",
+            )
+            assert check_next_rst8_mmu1(mmu1_ok, "selftest_ok", 0x20)
+            mmu1_bad = d / "asm/x/mmu1_bad.asm"
+            mmu1_bad.write_text(
+                "    rst 8\n"
+                "    defb 0x9a\n",
+                encoding="utf-8",
+            )
+            assert not check_next_rst8_mmu1(mmu1_bad, "selftest_bad", 0x20)
         mix = "call\t_abi_one\npush\thl\nld\ta,0x78\npush\taf\ninc\tsp\ndec\thl\npush\thl\ncall\t_abi_mix"
         assert lone_byte_push("ld\ta,0x56\npush\taf\ninc\tsp\ncall\t_abi_one", "abi_one", "0x56", False) is None
         assert lone_byte_push(mix, "abi_mix", "0x78", True) is None
@@ -249,6 +273,7 @@ def main(argv):
         ("asm/overlay/about/entry_about.asm", "Classic About overlay"),
         ("asm/overlay/mqtt_tx/rtc_probe.asm", "Classic RTC probe"),
         ("asm/spectrum/classic_boot.asm", "Classic boot capsule"),
+        ("asm/spectrum/think_classic_page.asm", "Classic net loader"),
     )
     next_mmu1_contracts = (
         ("asm/esxdos/esx_fileio_spectalk.asm", "Next file I/O"),
@@ -259,6 +284,8 @@ def main(argv):
         ("asm/esxdos/esx_fsync.asm", "Next SAVELOAD F_SYNC"),
         ("asm/esxdos/esx_frename.asm", "Next overwrite F_RENAME"),
         ("asm/overlay/review_io/file_ports.asm", "Next REVIEW_IO seek"),
+        ("asm/overlay/about/entry_about.asm", "Next About overlay"),
+        ("asm/update/esx_cwd_io.asm", "Updater CWD esxDOS I/O"),
     )
     covered = rst8_sources(root)
     missing = sorted(covered - {path for path, _ in iy_contracts + next_mmu1_contracts})

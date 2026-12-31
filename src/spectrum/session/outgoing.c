@@ -7,12 +7,16 @@
 #include "spectrum/platform/text.h"
 #include "spectrum/transport/link.h"
 
+/* ACK prefix, five digits, and the optional suffix including its NUL. */
+#define MOVE_REPLY_CAP (4u + 5u + sizeof(NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX))
+
 #ifdef NETCHESSZX_SDCC_IY
 /* The inline ASM hardcodes these literals (C macros carry a u suffix). */
 typedef char session_outgoing_asm_contract[
     NETCHESSZX_SESSION_ROUTE_CONTROL == 1 &&
     NETCHESSZX_SESSION_ROUTE_GAME == 3 &&
-    NETCHESSZX_SESSION_ROUTE_ACK == 4 ? 1 : -1];
+    NETCHESSZX_SESSION_ROUTE_ACK == 4 &&
+    MOVE_REPLY_CAP <= SPECTRUM_LINK_PAYLOAD_MAX ? 1 : -1];
 
 /* Every sender loads its text (HL) and publish route (A), then shares the
    transport tail. Entries fall through to reuse the next route load. */
@@ -64,10 +68,10 @@ uint8_t netchesszx_session_send_ack_text(const char *text) NETCHESSZX_FASTCALL
     return spectrum_link_send_text(text);
 }
 
-#define MOVE_PLY_TEXT_MAX 5u
-#define MOVE_REPLY_CAP ((sizeof("NACK ") - 1u) + MOVE_PLY_TEXT_MAX + 1u)
+/* Keep these literals on the host. SDCC emits them even inside sizeof. */
 typedef char move_reply_capacity_check[
-    MOVE_REPLY_CAP == sizeof("NACK 65535") ? 1 : -1];
+    MOVE_REPLY_CAP == sizeof("ACK 65535 TK") &&
+    MOVE_REPLY_CAP >= sizeof("NACK 65535") ? 1 : -1];
 
 static uint8_t send_prefixed_text(const char *prefix, const char *text)
 {

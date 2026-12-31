@@ -29,10 +29,10 @@ semantics.
 | Payload | Meaning |
 | --- | --- |
 | `MOVE <ply> <move> [notation]` | Coordinate move. Promotion suffix may be `q`, `r`, `b`, or `n`. |
-| `ACK <ply> [notation]` | Move or takeback accepted. |
+| `ACK <ply> [notation]` | Move accepted. The exact detail `TK` is reserved for TAKEBACK and cannot commit a MOVE. |
 | `NACK <ply> [reason]` | Move or takeback rejected. Reason is optional and advisory; `BUSY` means the receiver has a pending decision or correlated request. |
-| `TAKEBACK <ply>` | Request undo of the last applied ply. Response is generic `ACK/NACK <ply>`. |
-| `CANCEL TAKEBACK <ply>` | Withdraw that pending undo. Reply `NACK <ply>`, or replay `ACK <ply>` if already applied. |
+| `TAKEBACK <ply>` | Request undo of the last applied ply. Reply `ACK <ply> TK` or `NACK <ply> [reason]`. Accept a bare ACK from older peers. Ignore all other ACK details. |
+| `CANCEL TAKEBACK <ply>` | Withdraw that pending undo. Reply `NACK <ply>`, or replay `ACK <ply> TK` if already applied. |
 | `DRAW` | Offer a draw; acceptance ends the current game. |
 | `ACK DRAW` / `NACK DRAW` | Draw response. |
 | `CANCEL DRAW` | Cancel a still-pending DRAW request. The receiver answers `NACK DRAW`. |

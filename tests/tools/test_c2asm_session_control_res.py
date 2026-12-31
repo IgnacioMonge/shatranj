@@ -239,6 +239,10 @@ prefix_done:
     call queue_pop
     ld hl,(plytail_not)
     ld c,0x4e
+    or a
+    jr nz,plytail_fill_not
+    ld c,0
+plytail_fill_not:
     ld b,a
     ld a,(plytail_notcap)
     call fill_text
@@ -436,6 +440,9 @@ word_ffff: DEFW 0xffff
 _NETCHESS_PROTO_ACK_PREFIX:
     DEFM "ACK "
     DEFB 0
+_NETCHESS_PROTO_TAKEBACK_ACK_SUFFIX:
+    DEFM " TK"
+    DEFB 0
 _NETCHESS_PROTO_NACK_PREFIX:
     DEFM "NACK "
     DEFB 0
@@ -599,6 +606,18 @@ def directed(rng: random.Random, event: int) -> bytes:
 
 def cases(rng: random.Random) -> list[tuple[str, bytes]]:
     result = []
+    # Match ply 1 against each local operation. Script the parser's notation
+    # and the exact-TK comparison independently of the random mutations.
+    for takeback in (0, 1):
+        for detail, present, tagged in (("bare", 0, 0), ("uci", 1, 0), ("TK", 1, 1)):
+            data = bytearray(IMAGE_SIZE)
+            data[STATE + (4 if takeback else 2)] = 1
+            data[OFFSET["_takeback_snapshot_local"]] = takeback
+            queue = VARS_SIZE + PAYLOAD_SIZE
+            # Prefix, ply, notation, parse success, streq, ply source, apply.
+            data[queue:queue + 7] = bytes((4, 1, present, 1, tagged, 1 - takeback, 1))
+            data[-MUT_SIZE:] = b"\xff" * MUT_SIZE
+            result.append((f"ack-takeback{takeback}-{detail}", bytes(data) + b"\x04"))
     for event in HANDLED:
         count = 400 if event in (0x04, 0x09, 0x0E, 0x0F, 0x13, 0x1A) else 120
         for n in range(count):

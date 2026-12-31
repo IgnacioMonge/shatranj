@@ -20,6 +20,7 @@ PUBLIC rcv_crc
 PUBLIC rcv_close
 PUBLIC rcv_magic
 PUBLIC rcv_slot_path
+PUBLIC rcv_path
 PUBLIC rcv_valid
 PUBLIC rcv_newest
 PUBLIC rcv_keep

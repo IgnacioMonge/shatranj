@@ -2159,6 +2159,45 @@ test_save_focus_span:
     ld a, (_spectrum_overlay_context + 6)
     cp 0x22
     jp nz, test_bad_nav
+
+    ; DOWN on bottom ROW_ACTION keeps focus and leaves CTX_FLAGS = 0 (no redraw/blink).
+    ld a, 10
+    ld (_setup_cursor), a
+    ld a, 1
+    ld (_setup_config_dirty), a
+    xor a
+    ld (_setup_action_focus), a
+    ld a, 0x82
+    ld (_spectrum_overlay_context), a
+    ld de, _spectrum_overlay_context
+    call _menu_config_nav_ovl_entry
+    ld a, (_setup_cursor)
+    cp 10
+    jp nz, test_bad_nav
+    ld a, (_setup_action_focus)
+    or a
+    jp nz, test_bad_nav
+    ld a, (_spectrum_overlay_context + 6)
+    or a
+    jp nz, test_bad_nav
+
+    xor a
+    ld (_setup_config_dirty), a
+    ld a, 1
+    ld (_setup_action_focus), a
+    ld a, 0x82
+    ld (_spectrum_overlay_context), a
+    ld de, _spectrum_overlay_context
+    call _menu_config_nav_ovl_entry
+    ld a, (_setup_cursor)
+    cp 10
+    jp nz, test_bad_nav
+    ld a, (_setup_action_focus)
+    dec a
+    jp nz, test_bad_nav
+    ld a, (_spectrum_overlay_context + 6)
+    or a
+    jp nz, test_bad_nav
     xor a
     jp test_store_result
 

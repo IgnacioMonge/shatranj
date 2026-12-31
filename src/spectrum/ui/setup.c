@@ -49,6 +49,7 @@ uint8_t netchesszx_setup_nav_key_alias(uint8_t key)
 /* Host session tests link Setup without the application: no browser or help. */
 uint8_t spectrum_setup_review(uint8_t key) { (void)key; return 0u; }
 void spectrum_setup_help(void) {}
+void spectrum_setup_info(uint8_t mode) { (void)mode; }
 uint8_t spectrum_help_active(void) { return 0u; }
 uint8_t spectrum_help_open(uint8_t page) NETCHESSZX_FASTCALL { (void)page; return 0u; }
 uint8_t spectrum_help_step(uint8_t key) NETCHESSZX_FASTCALL { (void)key; return 0u; }
@@ -106,6 +107,7 @@ typedef char spectrum_setup_step_check[
     NETCHESSZX_SETUP_ACTION_SET == 2u && NETCHESSZX_SETUP_ACTION_START == 3u &&
     NETCHESSZX_SETUP_ACTION_SAVE == 4u && NETCHESSZX_SETUP_ACTION_TIMEZONE == 5u &&
     NETCHESSZX_SETUP_ACTION_REVIEW == 6u && NETCHESSZX_SETUP_ACTION_HELP == 7u &&
+    NETCHESSZX_SETUP_ACTION_INFO == 8u &&
     SETUP_MASK_BOARD == 0x0080u && SETUP_MASK_SET == 0x0100u &&
     SETUP_MASK_ALL == 0x0fffu &&
     SETUP_ROW_LINK_FIRST == 1u && SETUP_ROW_LINK_SECOND == 2u &&
@@ -195,6 +197,12 @@ sstep_not_review:
     call _spectrum_setup_help
     jp sstep_suppress
 sstep_not_help:
+    cp 8                                ; INFO (0=ABOUT, 1=UPDATE)
+    jr nz,sstep_not_info
+    ld l,(ix-6)                         ; notice = mode
+    call _spectrum_setup_info
+    jp sstep_suppress
+sstep_not_info:
     cp 4                                ; SAVE
     jp z,sstep_save
     cp 5                                ; TIMEZONE
@@ -546,6 +554,11 @@ uint8_t spectrum_setup_step(uint8_t key) NETCHESSZX_FASTCALL
     }
     if (action == NETCHESSZX_SETUP_ACTION_HELP) {
         spectrum_setup_help();
+        spectrum_input_suppress_until_release(key);
+        return 0u;
+    }
+    if (action == NETCHESSZX_SETUP_ACTION_INFO) {
+        spectrum_setup_info(notice);
         spectrum_input_suppress_until_release(key);
         return 0u;
     }

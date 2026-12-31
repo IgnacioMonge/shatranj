@@ -151,7 +151,7 @@ static void testGamePorts(DesktopSessionController::Mode mode)
     check(counter == 1 && remoteMoves == 1 && hasSent("ACK 1", "ack_w"),
           "game accepts a move illegal in the initial chess position");
     receive("MOVE 1 a1a2");
-    check(counter == 1 && remoteMoves == 1 && hasSent("ACK 1", "ack_w"),
+    check(counter == 1 && remoteMoves == 1 && hasSent("ACK 1 a1a2", "ack_w"),
           "duplicate move is acknowledged without applying it twice");
     receive("MOVE 2 b1b2");
     check(counter == 1 && remoteMoves == 2 && hasSent("NACK 2 INVALID", "ack_w"),
@@ -165,7 +165,7 @@ static void testGamePorts(DesktopSessionController::Mode mode)
     check(counter == 2 && localMoves == 1, "peer ACK commits the local game move");
     receive("TAKEBACK 2");
     acceptDecision(SESSION_REQUEST_TAKEBACK);
-    check(counter == 1 && takebacks == 1 && hasSent("ACK 2", "ack_w"),
+    check(counter == 1 && takebacks == 1 && hasSent("ACK 2 TK", "ack_w"),
           "takeback delegates state rollback to the game");
 
     restore(QByteArray(SESSION_RESTORE_BYTES, 'A'));

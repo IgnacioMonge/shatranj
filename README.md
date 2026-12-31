@@ -4,11 +4,11 @@
 
 <p align="center">
   <strong>Online &amp; offline chess across the ZX Spectrum family and modern desktops.</strong><br>
-  Direct TCP, MQTT, or MATCH · Built-in offline engine (CX1.0 / CX+1.0) · ZX Spectrum Classic, Next (2 MB), and Spectranext · Windows, macOS, and Linux
+  Direct TCP, MQTT, or MATCH · Built-in offline engine (CX1.2 / CX2.0) · ZX Spectrum Classic, Next (2 MB), and Spectranext · Windows, macOS, and Linux
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.6-blue" alt="Version 1.6">
+  <img src="https://img.shields.io/badge/version-1.6.2-blue" alt="Version 1.6.2">
   <img src="https://img.shields.io/badge/protocols-Direct%20TCP%20%7C%20MQTT%20%7C%20MATCH-2ea44f" alt="Protocols: Direct TCP, MQTT, and MATCH">
   <img src="https://img.shields.io/badge/desktop-Windows%20%7C%20macOS%20%7C%20Linux-41cd52" alt="Desktop: Windows, macOS, and Linux">
   <img src="https://img.shields.io/badge/Spectrum-Classic%20%7C%20Next%20%7C%20Spectranext-d52b1e" alt="Spectrum: Classic, Next, and Spectranext">
@@ -20,29 +20,31 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/Download-Shatranj%201.6-238636?style=for-the-badge" alt="Download Shatranj 1.6"></a>
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/Engine-Shatranj%20CX1.0-8957e5?style=for-the-badge" alt="Shatranj CX1.0 engine"></a>
+  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest"><img src="https://img.shields.io/badge/Download-Shatranj%201.6.2-238636?style=for-the-badge" alt="Download Shatranj 1.6.2"></a>
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><img src="https://img.shields.io/badge/Engine-CX1.2%20%C2%B7%20CX2.0-8957e5?style=for-the-badge" alt="Shatranj CX1.2 and CX2.0 engines"></a>
 </p>
 
 ---
 
-Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a Spectrum fitted with a Spectranext cartridge, or the Qt desktop client on Windows, macOS, and Linux — over Direct TCP, MQTT, or Spectranext MATCH with no account or central server. When no opponent is at hand, Shatranj plays you offline on the Spectrum itself, powered by its built-in Z80 engine ([CX1.0 / CX+1.0](https://ignaciomonge.github.io/shatranj/engine/)).
+Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a Spectrum fitted with a Spectranext cartridge, or the Qt desktop client on Windows, macOS, and Linux — over Direct TCP, MQTT, or Spectranext MATCH with no account or central server. When no opponent is at hand, Shatranj plays you offline on the Spectrum itself, powered by its built-in Z80 engine ([CX1.2 / CX2.0](https://ignaciomonge.github.io/shatranj/engine/)).
 
-## What's new in 1.6
+## What's new in 1.6.2
 
 <p align="center">
-  <img src="docs/screenshots/shatranj-1.6-hero.png" alt="Setup on a Spectranext with GAME set to CPU, LEVEL 9 and THINK on over a 3D board, beside a 3D game against CX1.0 on a ZX Spectrum 128K with ANALYSIS showing the line it is exploring" width="880">
+  <img src="docs/screenshots/shatranj-1.6.2-update.png" alt="Automatic update in Shatranj 1.6.2: ZX Spectrum Next showing V1.6.2 AVAILABLE and the UPDATE button in Setup, beside ZX Spectrum Classic (128K) downloading the 1.6.2 single TAP with progress bar and ETA" width="880">
 </p>
 
 <p align="center">
-  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (CX1.0 / CX+1.0) over 300 games per Classic match (200 on Next 2 MB). Classic own clocks: 91.7% vs Colossus 4.2, 77.2% vs Quirkafleeg 2.9, 71.2% vs Quirkafleeg NNUE 128K, 55.0% vs Stockfish 19 at 2100. Next 2 MB 28 MHz 1-wait: 79.3% vs Quirkafleeg Next Beta 2. Classic ten-second limit: 96.7% vs Colossus 4.2 and 77.7% vs Quirkafleeg 2.9" width="880">
-  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (CX1.0 / CX+1.0) over 300 games per Classic match (200 on Next 2 MB). Classic own clocks: 91.7% vs Colossus 4.2, 77.2% vs Quirkafleeg 2.9, 71.2% vs Quirkafleeg NNUE 128K, 55.0% vs Stockfish 19 at 2100. Next 2 MB 28 MHz 1-wait: 79.3% vs Quirkafleeg Next Beta 2. Classic ten-second limit: 96.7% vs Colossus 4.2 and 77.7% vs Quirkafleeg 2.9" width="880">
+  <img src="docs/assets/cx1-results.svg#gh-light-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880">
+  <img src="docs/assets/cx1-results-dark.svg#gh-dark-mode-only" alt="Shatranj (Classic CX1.2 / Next 2 MB CX2.0, 2,200 games, THINK off): Classic own clocks (300g each) Colossus 4.2 95.5% (280-13-7), Quirkafleeg 48K 3.3 71.5% (191-47-62), Quirkafleeg NNUE 128K 2.1 51.3% (124-60-116), Stockfish 19 2100 71.2% (188-51-61); Next 2 MB 28 MHz 1-wait (200g each) Stockfish 19 2300 85.5% (156-30-14), Quirkafleeg Next Beta 4 45.5% (55-72-73); Classic 10 s cap (300g each) Colossus 4.2 98.5% (293-5-2), Quirkafleeg 48K 3.3 54.2% (130-65-105)." width="880"><br>
+  <sub>Large-scale holdout confirmation (THINK off, no book): Classic CX1.2 scores 51.09% vs Quirkafleeg 128K 2.1 and 70.26% vs 48K 3.3 (8,000 games/rival, AVG10; 59.05% / 71.00% INFIN); Next 2 MB CX2.0 scores 84.50% vs Stockfish 19 2300 @ 25k (1,000 games), 72.75% (+186.8 Elo equal-time) vs 1.6 CX+1.0, and 45.50% vs Quirkafleeg Next Beta 4 (200 games, 28 MHz 1-wait).</sub>
 </p>
 
 <p align="center">
-  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>Shatranj CX1.0 interactive report</strong></a> ·
+  <a href="https://ignaciomonge.github.io/shatranj/engine/"><strong>Shatranj CX1.2 / CX2.0 interactive report</strong></a> ·
   <a href="docs/engine.md"><strong>Engine guide</strong></a> ·
-  <a href="docs/releases/1.6.md"><strong>1.6 release notes</strong></a> ·
+  <a href="docs/releases/1.6.2.md"><strong>1.6.2 release notes</strong></a> ·
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
   <a href="#gallery--piece-sets"><strong>Gallery</strong></a> ·
   <a href="#quick-start"><strong>Quick start</strong></a>
 </p>
@@ -50,7 +52,11 @@ Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a S
 <table>
   <tbody>
     <tr>
-      <td><strong>Play offline against Shatranj</strong><br><code>GAME → CPU</code> runs CX1.0 on Classic with divMMC and Spectranext, and CX+1.0 on the 2 MB Next (512 KiB TT, 3-piece KPK bitbase, H=32 8-bit NNUE). No network, no PC.</td>
+      <td><strong>Automatic updates for Classic, Next &amp; Desktop</strong><br>Online version check at boot, live progress bar and ETA, SHA-256 verification on SD, rollback-safe swap (<code>SHATOLD.*</code>), and direct relaunch on Classic single TAP and Next NEX (28 MHz / <code>921600</code> baud with RTS/CTS + <code>115200</code> fallback), plus HTTPS + <code>sha256:</code> atomic downloads on Desktop Qt (Spectranext updates from the web / <code>/install/</code>).</td>
+      <td><strong>Single self-contained Classic TAP</strong><br><code>SHATRANJ.tap</code> (327,701 B) embeds program, assets, overlays, and all six CX1.2 neural nets — no separate <code>.OVL</code>, <code>.DAT</code>, or <code>.NET</code> files on SD; boots from any folder or 8.3 filename under esxDOS.</td>
+    </tr>
+    <tr>
+      <td><strong>Play offline against CX1.2 &amp; CX2.0</strong><br><code>GAME → CPU</code> runs <strong>CX1.2</strong> on Classic with divMMC (six embedded 32 KiB int8+LUT QAT neural nets, 7-slot phase clock, per-slot constants), <strong>CX1.0</strong> on Spectranext, and <strong>CX2.0</strong> on the 2 MB Next (3×H128 Q-split NNUE across 62/64 pages, 512 KiB phase-pure TT, 24 KiB KPK bitbase, proportional phase clock). No network, no PC.</td>
       <td><strong>Ten levels &amp; THINK</strong><br>From beginner mistakes at LEVEL 0 to about 10 s/move at LEVEL 9 (Next searches up to 13 plies at 28 MHz). <strong>THINK</strong> is on by default while <strong>ANALYSIS</strong> shows the line.</td>
     </tr>
     <tr>
@@ -69,7 +75,7 @@ Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a S
 | Client | Platforms | Network &amp; offline modes | Distribution |
 | --- | --- | --- | --- |
 | **Qt desktop** | Windows, macOS, Linux | Direct TCP, MQTT, Stockfish assistant, Review | Platform package or executable |
-| **ZX Spectrum Classic** | 48K or 128K ZX Spectrum | Direct TCP, MQTT, CPU offline (9 plies) | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
+| **ZX Spectrum Classic** | 48K or 128K ZX Spectrum | Direct TCP, MQTT, CPU offline (9 plies) | `SHATRANJ.tap` (self-contained) |
 | **Spectrum Next** | ZX Spectrum Next (2 MB, 28 MHz) | Direct TCP, MQTT, CPU offline (13 plies) | `SHATRANJ.nex` (self-contained) |
 | **Spectranext** | ZX Spectrum with Spectranext cartridge | Direct TCP, MQTT, MATCH (fw 1.2+), CPU offline | Direct launch or guided installer from the web |
 
@@ -77,11 +83,11 @@ Play two-player chess across an original 48K Spectrum, a 2 MB Spectrum Next, a S
 - **Resilient &amp; offline-capable:** Spectrum clients resume games interrupted by a crash, reset, or power cut; **REVIEW** replays PGNs, full Spectrum journals, and CPU saves offline, while Qt can let Stockfish play your side or inspect Qt saves.
 
 > [!NOTE]
-> **Spectrum hardware:** Network play on Classic and Next uses a supported UART-to-ESP link with ESP-AT firmware (a ZX-Uno-compatible UART requires ESP transmit flow control via CTS, configured by [NetManZX](https://github.com/IgnacioMonge/NetManZX)); MQTT/ROOM requires ESP-AT firmware supporting `AT+CIPRECVMODE` (tested with AT 1.7 and 2.x). Next uses a single NEX file and **requires 2 MB RAM** from 1.6 onwards; Spectranext uses the cartridge's own networking (firmware 1.0+, 1.2+ for MATCH). `GAME → CPU` needs no network, though Classic still needs divMMC/esxDOS for its OVL and DAT files.
+> **Spectrum hardware:** Network play on Classic and Next uses a supported UART-to-ESP link with ESP-AT firmware (a ZX-Uno-compatible UART requires ESP transmit flow control via CTS, configured by [NetManZX](https://github.com/IgnacioMonge/NetManZX)); MQTT/ROOM requires ESP-AT firmware supporting `AT+CIPRECVMODE` (tested with AT 1.7 and 2.x). Next uses a single NEX file and **requires 2 MB RAM** from 1.6 onwards; Spectranext uses the cartridge's own networking (firmware 1.0+, 1.2+ for MATCH). `GAME → CPU` needs no network, though Classic still needs divMMC/esxDOS to read assets, overlays, and CX1.2 neural nets from `SHATRANJ.tap`.
 
 ## Download and installation
 
-Download ready-to-run builds from the [latest public release](https://github.com/IgnacioMonge/shatranj/releases/latest). Choose the desktop package for your OS, the three-file Classic set, or the self-contained Next NEX; the Spectranext edition launches straight from the web.
+Download ready-to-run builds of **Shatranj 1.6.2** from the [latest public release](https://github.com/IgnacioMonge/shatranj/releases/latest). Choose the desktop package for your OS, the single-TAP Classic package, or the self-contained Next NEX; the Spectranext edition launches straight from the web.
 
 ### Desktop
 
@@ -89,17 +95,17 @@ Download the package for Windows, macOS, or Linux, extract it if necessary, and 
 
 ### ZX Spectrum Classic
 
-Copy `SHATRANJ.tap`, `SHATRANJ.OVL`, and `SHATRANJ.DAT` into the same directory on the divMMC card and load `SHATRANJ.tap`. Two pawns circle above `loading` while the game unpacks and stay on screen until the banner appears.
+Copy `SHATRANJ.tap` to any folder on the divMMC card and load it. Two pawns circle above `loading` while the game unpacks and stay on screen until the banner appears.
 
-> [!IMPORTANT]
-> Keep `SHATRANJ.tap`, `SHATRANJ.OVL`, and `SHATRANJ.DAT` from the **exact same build** together, and keep their filenames unchanged.
+> [!NOTE]
+> From 1.6.2 onwards, `SHATRANJ.tap` (`327,701` B) is self-contained (program, assets, overlays, and all six **CX1.2** neural nets — no separate `.OVL`, `.DAT`, or `.NET` files on SD) and boots from any folder or 8.3 filename under esxDOS.
 
 ### Spectrum Next
 
 Copy `SHATRANJ.nex` to the Next SD card and launch it from the NextZXOS browser.
 
 > [!IMPORTANT]
-> **2 MB Spectrum Next required.** From Shatranj 1.6, `SHATRANJ.nex` bundles CX+1.0's neural network in banks 48–55 and marks 2 MB mandatory. A 1 MB Next cannot open 1.6 (even for online play) and should stay on **Shatranj 1.5**.
+> **2 MB Spectrum Next required.** From Shatranj 1.6 onwards, `SHATRANJ.nex` marks 2 MB mandatory; in 1.6.2, **CX2.0** packs its `3×H128` Q-split NNUE (`62/64` pages) across **banks 48–63 and 96–110** (`770,560` B NEX, leaving banks 64–95 for the 512 KiB TT). A 1 MB Next cannot open 1.6 or later (even for online play) and should stay on **Shatranj 1.5**.
 
 ### Spectranext cartridge
 
@@ -113,6 +119,14 @@ Copy `SHATRANJ.nex` to the Next SD card and launch it from the NextZXOS browser.
 > [!NOTE]
 > A GitHub Release ZIP is **not** a mountable Spectranext resource; enter one of the HTTPS addresses above instead.
 
+### Automatic updates
+
+- **Classic (single `SHATRANJ.tap`) &amp; Spectrum Next (`SHATRANJ.nex`):** Builds configured with an update host check once per online boot (`BREAK` skips; Setup **UPD** / **UPDATE** and offline CPU **INFO → UPDAT** toggle auto-check via `SHATNOUP`). Confirmed updates download over HTTP/1.0, verify SHA-256 on SD, swap safely through `SHATOLD.*` with rollback on disk error, and relaunch directly (Classic requires its canonical `SHATRANJ.tap` filename in the current folder; renamed copies prompt for manual update). Plain HTTP + SHA-256 protects against UART/SD corruption and truncated or mixed files, not an active on-path MITM. *Physical LAN OTA passed on Classic divMMC (`esxDOS 0.9.0`) and 2 MB Next KS3; `esxDOS 0.8.x`, renamed/subfolder TAP checks, Next KS2 `921600`-baud RTS/CTS, and live public-feed checks remain pending on physical hardware.*
+- **Desktop Qt:** Checks the GitHub latest release over HTTPS (`api.github.com`), shows a non-modal update banner (and manual **Check for Updates** in the About dialog, plus macOS Help menu), and downloads a `sha256:`-verified installer with atomic `QSaveFile` without self-replacing the running executable.
+- **Spectranext:** Out of scope for the in-app updater — web launches always fetch the latest release, and local installs update via `https://ignaciomonge.github.io/shatranj/install/`.
+
+See [docs/update-contract.md](docs/update-contract.md) for the full contract.
+
 ## Quick start
 
 ### Play the computer
@@ -125,7 +139,7 @@ Copy `SHATRANJ.nex` to the Next SD card and launch it from the NextZXOS browser.
 2. Choose your **COLOR** and a **LEVEL** from 0 to 9. **THINK** is on by default; switch it off if you prefer.
 3. Press **START**.
 
-**BREAK** asks the computer to play its best move so far. **EDIT** opens the in-game menu, where **FILE** saves or resumes CPU games and **GAME** resets or leaves. The [CX1.0 page](docs/engine.md) has the controls, the levels and the full results.
+**BREAK** asks the computer to play its best move so far. **EDIT** opens the in-game menu, where **FILE** saves or resumes CPU games and **GAME** resets or leaves. The [engine guide](docs/engine.md) has the controls, the levels and the full results.
 
 ### Online play (Direct TCP, MQTT, and MATCH)
 
@@ -233,6 +247,7 @@ Review needs no connection and never changes the file. On a Spectrum, choose **R
 | Let Stockfish play your side | Install it in **Preferences > Engine** (optionally with a pause before each move), then press the **♞** button next to the gear; it turns violet while Stockfish plays |
 | See statistics | Press **Game stats** (bar-chart button) during or after the game |
 | 3D view and full screen | Press **3D** at the top right. Enable the star to orbit and zoom. **F11** enlarges the board and **Esc** returns. |
+| Check for updates | Click **Check for Updates** in the About dialog (or **Help → Check for Updates...** on macOS), or use the non-modal update banner |
 | Read the manual | Press **?** or **F1** and select a language. [Read the desktop manual](assets/pc-client/manual/manual.en.md). |
 
 The client remembers connection settings and recent valid Direct guest addresses. It also shows game, turn, and move clocks.
@@ -256,7 +271,7 @@ The client remembers connection settings and recent valid Direct guest addresses
 | After a game | `S` opens the statistics; the host answers `RESTART? Y/N` |
 | About screen | `C` shows what is new (Classic and Spectranext) |
 
-The game tabs are **FILE · NTWRK · OFFER · THEME · STATS · INFO**. Use Left/Right to choose a tab, Up/Down to select an action and Enter/Space to confirm. In a CPU game the tabs are **FILE** (SAVE, LOAD), **GAME** (RESET, LEAVE), **OFFER**, **THEME**, **STATS** and **INFO** (THINK is configured in Setup). **OFFER → NOTE** adds a private note to the position. **THEME** groups board, pieces (ASSET), hints, flip, view and sound. **INFO** opens Help or About. STATS stays open when the opponent moves and refreshes after the move is confirmed, updating the data without repainting the frame or headers. Clocks and the connection stay active while you read it.
+The game tabs are **FILE · NTWRK · OFFER · THEME · STATS · INFO**. Use Left/Right to choose a tab, Up/Down to select an action and Enter/Space to confirm. In a CPU game the tabs are **FILE** (SAVE, LOAD), **GAME** (RESET, LEAVE), **OFFER**, **THEME**, **STATS** and **INFO** (THINK is configured in Setup). **OFFER → NOTE** adds a private note to the position. **THEME** groups board, pieces (ASSET), hints, flip, view and sound. **INFO** opens Help or About (and **UPDAT** in offline CPU mode when an update host is configured, toggling `SHATNOUP`; online DIRECT and MQTT keep only Help and About). STATS stays open when the opponent moves and refreshes after the move is confirmed, updating the data without repainting the frame or headers. Clocks and the connection stay active while you read it.
 
 </details>
 
@@ -280,7 +295,7 @@ Any other submitted text is sent as chat. When a pawn reaches its last rank, Qt 
 <details>
 <summary><strong>Build from source &amp; development guides</strong> (<code>make tap</code>, <code>make nex</code>, <code>make test</code>, <code>make client-test</code>)</summary>
 
-Initialize the pinned UartZX dependency after cloning, pulling or switching branches:
+Initialize the pinned UartZX submodule after cloning, pulling or switching branches (`cx-engine` is bundled in the public source tree):
 
 ```sh
 git submodule update --init --recursive
@@ -293,13 +308,13 @@ For a new checkout, use `git clone --recurse-submodules`. GitHub source archives
 The repository Makefile is the supported entry point:
 
 ```sh
-make tap              # classic TAP + OVL + DAT
-make nex              # self-contained Spectrum Next NEX
+make tap              # self-contained classic SHATRANJ.tap (program + DAT + OVL + 6 CX1.2 nets)
+make nex              # self-contained Spectrum Next NEX (2 MB, CX2.0)
 make client-test      # Qt build and tests
 make test             # shared and Spectrum host tests
 ```
 
-`make tap` writes the Classic files to `release/`; keep its TAP, OVL, and DAT together. `make nex` writes the self-contained Next image to `release/Next/SHATRANJ.nex`.
+`make tap` writes the self-contained Classic image to `release/SHATRANJ.tap`. `make nex` writes the self-contained Next image to `release/Next/SHATRANJ.nex`.
 
 See the [developer documentation](docs/README.md) for build requirements, architecture, protocol specifications, and validation. Desktop-specific build instructions are in the [Qt client guide](client/README.md).
 

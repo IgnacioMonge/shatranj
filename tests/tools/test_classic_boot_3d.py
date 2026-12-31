@@ -16,6 +16,7 @@ from pathlib import Path
 from asm_harness import ROOT, required_tool, symbol_address
 from test_classic_boot import UI_LAYOUT
 from gen_overlay_atlas import write_table
+from pack_single_tap import DAT_BASE
 from package_classic_boot import BOOT_SYMBOLS, unpack_defs
 from gen_ula_3d_kernel import classic_slot
 
@@ -51,6 +52,8 @@ ovl_esx_open_readonly:
     jr z, fail_carry
     ld hl, opens                ; only a granted handle must be closed
     inc (hl)
+    ld hl, 0x1000               ; the TAP starts with the program
+    ld (file_pos), hl
     ld a, 9
     or a
     ret
@@ -62,7 +65,7 @@ ovl_close:
     inc (hl)
     or a
     ret
-asset_filename: DEFM "SHATRANJ.DAT", 0
+asset_filename: DEFM "SHATRANJ.TAP", 0
 ovl_handle: DEFB 0
 c3d_ready: DEFB 0
 case_mode: DEFB 0               ; 1 open, 2 seek, 3 read error, 4 short read
@@ -352,7 +355,7 @@ def build(work: Path, loader: int, key: int) -> tuple[str, Path]:
                                "frame_clock_vector_pointer", "frame_clock_vector_page",
                                "c3d_resident_key", "fake_divmmc"]) + "\n"
         + HARNESS.format(dummies=dummies, key=key, loader=loader,
-                         dat_offset=DAT_OFFSET))
+                         dat_offset=DAT_BASE + DAT_OFFSET))
     binary = work / "harness3d.bin"
     return assemble(source, binary, work), binary
 

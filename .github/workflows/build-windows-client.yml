@@ -69,9 +69,15 @@ jobs:
           if ((Get-ChildItem "$app/assets/pc-client/boards" -File).Count -ne 5) {
               throw "Unexpected packaged board count"
           }
+          foreach ($notice in @("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/LICENSE.lichess-AGPL-3.0.txt")) {
+              if (-not (Test-Path "$app/$notice")) {
+                  throw "Packaged notice file is missing: $notice"
+              }
+          }
 
           $env:QT_QPA_PLATFORM = "windows"
           $env:QT_PLUGIN_PATH = $app
+          $env:SHATRANJ_DISABLE_UPDATE_CHECK = "1"
           $process = Start-Process "$app/shatranj-client.exe" -WindowStyle Hidden -PassThru
           Start-Sleep -Seconds 5
           if ($process.HasExited) {

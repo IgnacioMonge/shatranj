@@ -29,6 +29,14 @@ void spectrum_mqtt_broker_keepalive_reset(
     keepalive->idle_ticks = 0u;
     keepalive->misses = 0u;
 }
+static uint8_t keepalive_timeout_calls;
+uint8_t spectrum_mqtt_broker_keepalive_timeout(
+    spectrum_mqtt_broker_keepalive_t *keepalive)
+{
+    (void)keepalive;
+    ++keepalive_timeout_calls;
+    return SPECTRUM_MQTT_KEEPALIVE_NONE;
+}
 const char mqtt_will_topic_prefix[] = "netchesszx/v1/";
 uint16_t mqtt_connect_packet_ovl(void) { return 0u; }
 uint8_t spectrum_mqtt_type(const uint8_t *packet, uint8_t len)
@@ -1356,6 +1364,49 @@ static void test_mqtt_oversized_discard_above_buffer_capacity(void)
                   MQTT_STREAM[0u] == 0xb0u && MQTT_STREAM[3u] == 0x07u,
               "MQTT stream accepts UNSUBACK (0xB0) after garbage");
     }
+}
+
+static void test_mqtt_hangup_and_closed_stream_fail_fast(void)
+{
+    static const int16_t hangup_polls[] = { SPXN_POLLHUP, SPXN_POLLNVAL, SPXN_EROM };
+    char payload[8] = "keep";
+    uint8_t i;
+
+    for (i = 0u; i < 3u; ++i) {
+        mqtt_reset_session_state();
+        mqtt_stream_active = MQTT_STREAM_ACTIVE;
+        close_calls = 0u;
+        set_socket_script(NULL, 0u, &hangup_polls[i], 1u);
+        check(mqtt_read_stream_packet() == -2 &&
+                  close_calls == 1u && mqtt_stream_active == 0u,
+              "MQTT stream hangup/error returns -2 immediately");
+
+        mqtt_reset_session_state();
+        mqtt_stream_active = MQTT_STREAM_ACTIVE;
+        close_calls = 0u;
+        keepalive_timeout_calls = 0u;
+        set_socket_script(NULL, 0u, &hangup_polls[i], 1u);
+        check(spectrum_net_mqtt_read_payload(payload, sizeof(payload)) == -2 &&
+                  close_calls == 1u && mqtt_stream_active == 0u &&
+                  keepalive_timeout_calls == 0u &&
+                  strcmp(payload, "keep") == 0,
+              "MQTT payload read reports -2 immediately on hangup/error");
+    }
+
+    mqtt_reset_session_state();
+    wait_calls = 0u;
+    spectrum_input_pending_event = 0u;
+    check(mqtt_wait_packet_ovl(SPECTRUM_MQTT_CONNACK) == 0u && wait_calls == 0u,
+          "MQTT wait exits immediately without frames when stream is closed");
+
+    mqtt_reset_session_state();
+    mqtt_stream_active = MQTT_STREAM_ACTIVE;
+    wait_calls = 0u;
+    spectrum_input_pending_event = 0x8au;
+    check(mqtt_wait_packet_ovl(SPECTRUM_MQTT_CONNACK) == 0u &&
+              wait_calls == 0u && spectrum_input_pending_event == 0x8au,
+          "MQTT wait cancels immediately on BREAK without consuming event");
+    spectrum_input_pending_event = 0u;
 }
 
 static void test_direct_nul_and_send(void)
@@ -2817,6 +2868,7 @@ int main(void)
     test_preflight_status();
     test_mqtt_room_letter_picks_broker();
     test_mqtt_oversized_discard_above_buffer_capacity();
+    test_mqtt_hangup_and_closed_stream_fail_fast();
     test_direct_drain_and_accept();
     test_direct_match_guest_connects();
     test_direct_wait_timeout_keeps_listener();

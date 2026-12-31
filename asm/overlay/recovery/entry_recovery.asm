@@ -66,8 +66,8 @@ ENDIF
 
 INCLUDE "asm/overlay/recovery/rcv_layout.inc"
 
-IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_mkdir
+IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_fopen
 EXTERN _esx_funlink
 EXTERN _esx_fopen_write_trunc
@@ -77,6 +77,7 @@ EXTERN rcv_stage
 ELSE
 EXTERN _esx_fcreate
 EXTERN _esx_fsync
+EXTERN rcv_path
 ENDIF
 EXTERN _esx_fwrite
 EXTERN _esx_handle
@@ -278,7 +279,19 @@ ELSE
     call _esx_fcreate
     ld a, (_esx_handle)
     or a
+    jr nz, rcv_write_opened
+    ld (rcv_path + 11), a
+    ld hl, rcv_path
+    push hl
+    call _esx_mkdir
+    ld a, '/'
+    ld (rcv_path + 11), a
+    pop hl
+    call _esx_fcreate
+    ld a, (_esx_handle)
+    or a
     jr z, rcv_write_bad
+rcv_write_opened:
     ld hl, RCV_REC
     ld bc, RCV_SIZE
     ld (_esx_buf), hl

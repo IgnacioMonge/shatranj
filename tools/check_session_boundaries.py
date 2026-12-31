@@ -302,9 +302,7 @@ SESSION_PORT_PRIVATE_REFS = {
     "SESSION_APP_RESTORE_DECODE_VALID": frozenset((
         "restore_decode_session",
     )),
-    "SESSION_APP_RESTORE_APPLY": frozenset((
-        "saveload_apply_snapshot", "spectrum_gui_is_board_flipped",
-    )),
+    "SESSION_APP_RESTORE_APPLY": frozenset(("saveload_apply_snapshot",)),
     "SESSION_APP_RESTORE_CACHE": frozenset((
         "restore_b64_pending", "restore_snapshot", "spectrum_restore_build_b64",
     )),

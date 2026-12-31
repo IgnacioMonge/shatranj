@@ -6,6 +6,7 @@ PUBLIC _net_uart_read, _net_uart_ready, _net_uart_ready_fast
 PUBLIC _net_uart_direct_idle_ticks, _net_uart_hard_reset
 PUBLIC _net_uart_set_baud_230400
 PUBLIC _net_uart_tx_failed, _net_uart_tx_budget
+PUBLIC uart_set_baud, uart_baud_115200
 EXTERN _spectrum_uart_background_pump
 
 INCLUDE "asm/vendor/uartzx/src/next_core_try.inc"

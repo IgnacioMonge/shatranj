@@ -51,6 +51,7 @@ file(GLOB SHATRANJ_COMMON_CORE_SOURCES CONFIGURE_DEPENDS
     ../src/common/session/*.c
     ../src/common/space/*.c
     ../src/common/stats/*.c
+    ../src/common/update/*.c
 )
 file(GLOB SHATRANJ_COMMON_SOURCES CONFIGURE_DEPENDS
     ../src/common/chess/*.c
@@ -100,6 +101,8 @@ add_library(shatranj-desktop-game STATIC
     ../src/pc/client/save_game_store.h
     ../src/pc/client/stockfish_release.cpp
     ../src/pc/client/stockfish_release.h
+    ../src/pc/client/app_update_release.cpp
+    ../src/pc/client/app_update_release.h
     ../src/pc/client/preferences.cpp
     ../src/pc/client/preferences.h
 )
@@ -120,6 +123,7 @@ set(SHATRANJ_CLIENT_UI_SOURCES
     ../src/pc/client/game_review_dialog.h
     ../src/pc/client/main_window.cpp
     ../src/pc/client/app_banner.cpp
+    ../src/pc/client/app_updater.cpp
     ../src/pc/client/board_widget.cpp
     ../src/pc/client/engine_installer.cpp
     ../src/pc/client/help_window.cpp
@@ -129,6 +133,7 @@ set(SHATRANJ_CLIENT_UI_SOURCES
     ../src/pc/client/board3d.cpp
     ../src/pc/client/main_window.h
     ../src/pc/client/app_banner.h
+    ../src/pc/client/app_updater.h
     ../src/pc/client/board_widget.h
     ../src/pc/client/engine_installer.h
     ../src/pc/client/help_window.h
@@ -357,6 +362,18 @@ if(BUILD_TESTING)
         pc-stockfish-release
         ../tests/pc/test_stockfish_release.cpp
         shatranj-desktop-game
+    )
+    shatranj_add_desktop_test(
+        shatranj-app-update-release-test
+        pc-app-update-release
+        ../tests/pc/test_app_update_release.cpp
+        shatranj-desktop-game
+    )
+    shatranj_add_desktop_test(
+        shatranj-app-updater-test
+        pc-app-updater
+        ../tests/pc/test_app_updater.cpp
+        shatranj-client-ui
     )
     shatranj_add_desktop_test(
         shatranj-direct-adapter-test

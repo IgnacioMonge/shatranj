@@ -73,11 +73,13 @@ VARIABLES = (
     ("_confirm_action", 1),
     ("_netchesszx_session_peer_ready_state", 1),
     ("_disconnect_message", 2),
+    ("_netchesszx_local_color", 1),
 )
 VARS_SIZE = sum(size for _, size in VARIABLES)
 STATE = 0
 CONFIRM = 25
 PEER = 26
+LOCAL_COLOR = 29
 WORKSPACE_SIZE = 64
 PAYLOAD_SIZE = 8
 META_SIZE = 11
@@ -104,7 +106,6 @@ STUBS = (
     ("_restore_transfer_pending", "", "q"),
     ("_restore_decode_session", "DECODE", "q"),
     ("_saveload_apply_snapshot", "APPLY", "q"),
-    ("_spectrum_gui_is_board_flipped", "", "q"),
     ("_spectrum_restore_build_b64", "BUILD", "q"),
     ("_netchesszx_asm_restore_chunk_step", "CHUNK", "q"),
     ("_netchesszx_session_send_text", "SEND", "q"),
@@ -373,6 +374,7 @@ MUT_TARGETS = (
     CONFIRM,
     CONFIRM,
     PEER,
+    LOCAL_COLOR,
     STATE + 14,
     STATE + 2,
     STATE + 4,
@@ -386,6 +388,7 @@ def image(rng: random.Random, kind: int, event: int) -> bytes:
     data[STATE + 22] = rng.choice((0, 0, 0, 1, 5))
     data[CONFIRM] = rng.choice((0, 0, 9, 9, 3, 8))
     data[PEER] = rng.choice((0, 1, 1, 1, 2))
+    data[LOCAL_COLOR] = rng.choice((0, 1, 2))
     script = []
     if kind == 0 and event == 0x17:
         script.append(rng.choice((0, 1, 2, 2, 2, 2, 3, 4, 0xFF)))
@@ -415,6 +418,10 @@ def cases(rng: random.Random) -> list[tuple[str, bytes]]:
     for n in range(300):
         result.append((f"chunks-{n}", image(rng, 1, 0)))
     rng.shuffle(result)
+    for n in range(20):
+        case = bytearray(image(rng, 0, 0x14))
+        case[CONFIRM] = 4
+        result.append((f"restart-rq-{n}", bytes(case)))
     return result
 
 
@@ -465,7 +472,7 @@ MUTANTS = (
     (r"(ld\s+hl,)-11", r"\g<1>-10", None),
     (r"jr\s+nz,rhe_retry", "jr z,rhe_retry", None),
     (r"call\s+_handle_opponent_disconnected(\s+jr\s+rhe_exit)", r"nop\1", None),
-    (r"(ld\s+hl,0x011e\s+jr\s+)z(,rhe_ra_notice)", r"\g<1>nz\2", None),
+    (r"(ld\s+de,0x011e\s+jr\s+)z(,rhe_result)", r"\g<1>nz\2", None),
     (r"bit\s+5,\(hl\)", "bit 4,(hl)", None),
     (r"(ld\s+\(hl\),)0(\s+rhe_rq_kept:)", r"\g<1>0x10\2", None),
     (r"(_confirm_action\)\s+cp\s+)9(\s+ret\s+z)", r"\g<1>8\2", None),
@@ -475,24 +482,27 @@ MUTANTS = (
     (r"ld\s+hl,0x2009", "ld hl,0x2008", None),
     (r"(add\s+a,a\s+ret\s+)nc", r"\g<1>c", None),
     (r"(ld\s+l,)4", r"\g<1>3", None),
-    (r"jr\s+nz,rhe_rn_clear", "jr z,rhe_rn_clear", None),
-    (r"(_confirm_action\)\s+cp\s+)9(\s+jr\s+z,rhe_rn_clear)", r"\g<1>8\2", None),
-    (r"and\s+0x10", "and 0x20", None),
+    (r"jr\s+nz,rhe_rn_pending", "jr z,rhe_rn_pending", None),
+    (r"(_confirm_action\)\s+sub\s+)9", r"\g<1>8", None),
+    (r"(rhe_rn_pending:\s+ld\s+a,l\s+or\s+a\s+ret\s+)z", r"\g<1>nz", None),
     (r"ld\s+hl,0x0123", "ld hl,0x0122", None),
     (r"bit\s+6,\(hl\)", "bit 7,(hl)", None),
-    (r"(ld\s+hl,)4(\s+add\s+hl,sp\s+ld\s+a,\(hl\))", r"\g<1>5\2", None),
+    (r"(_netchesszx_local_color\)\s+)sub\s+1", r"\1sub 2", None),
+    (r"ld\s+hl,15", "ld hl,14", None),
+    (r"jr\s+nz,rhe_ra_notice", "jr z,rhe_ra_notice", None),
+    (r"jr\s+z,rhe_rs_build", "jr nz,rhe_rs_build", None),
     (
         r"(rhe_ra_notice:\s+call\s+_spectrum_gui_notify_msg\s+)xor\s+a",
         r"\1ld a,1",
         None,
     ),
-    (r"push\s+de(\s+ld\s+hl,_app_workspace)", r"push hl\1", None),
+    (r"push\s+de(\s+ld\s+de,_app_workspace)", r"push hl\1", None),
     (r"(cp\s+)3(\s+jr\s+z,rhe_reply)", r"\g<1>1\2", None),
     (r"(cp\s+2\s+ret\s+)nz", r"\g<1>z", None),
     (r"(or\s+l\s+jr\s+)z(,rhe_unframe_exit)", r"\g<1>nz\2", None),
     (r"ld\s+hl,0x011e(\s+jr\s+rhe_unframe_notice)", r"ld hl,0x001c\1", None),
     (
-        r"ld\s+de,_app_workspace(\s+push\s+de\s+push\s+hl)",
+        r"ld\s+de,_app_workspace(\s+push\s+de\s+push\s+hl\s+push\s+de)",
         r"ld de,_app_workspace+1\1",
         None,
     ),
@@ -501,8 +511,7 @@ MUTANTS = (
     (r"ld\s+hl,0x001c(\s+rhe_unframe_notice:)", r"ld hl,0x011e\1", None),
     (r"(ld\s+hl,)13", r"\g<1>11", None),
     (r"ld\s+\(_disconnect_message\),hl", "nop", "Classic"),
-    (r"(rhe_rs_apply:[^:]*?jr\s+)z(,rhe_lost)", r"\g<1>nz\2", "Classic"),
-    (r"(jp\s+)z(,rhe_lost)", r"\g<1>nz\2", "Classic"),
+    (r"(jr\s+)z(,rhe_lost)", r"\g<1>nz\2", "Classic"),
 )
 
 

@@ -72,6 +72,7 @@ PUBLIC _spectrum_board_view_redraw_square
 PUBLIC _spectrum_board_view_flipped
 PUBLIC _spectrum_next_sprites_hide_all
 PUBLIC piece_sprites_16x16
+PUBLIC upd_boot_state
 EXTERN nextreg_read
 EXTERN _spectrum_gui_about_visible_state
 EXTERN _spectrum_moves_header_shown
@@ -121,6 +122,8 @@ SPECTRUM_OVL_TIME_CONFIG_UI EQU 0
 SPECTRUM_OVL_TIME_CONFIG_STEP EQU 1
 SPECTRUM_OVL_TIME_CONFIG_INIT EQU 2
 SPECTRUM_OVL_TIME_CONFIG_COMMIT EQU 3
+SPECTRUM_OVL_ABOUT EQU 12
+SPECTRUM_OVL_ABOUT_UPDATE_TOGGLE EQU 2
 SPECTRUM_OVL_CONFIG EQU 15
 SPECTRUM_OVL_CONFIG_LOAD EQU 0
 SPECTRUM_OVL_CONFIG_SAVE EQU 1
@@ -148,6 +151,7 @@ black_turn_msg EQU NETCHESSZX_ASSET_BASE + 639
 white_check_msg EQU NETCHESSZX_ASSET_BASE + 653
 black_check_msg EQU NETCHESSZX_ASSET_BASE + 665
 dat_spare_low EQU NETCHESSZX_ASSET_BASE + 677
+upd_boot_state EQU dat_spare_low + 4
 taboption_game_labels EQU NETCHESSZX_ASSET_BASE + 685
 moves_white_msg EQU NETCHESSZX_ASSET_BASE + 720
 moves_black_msg EQU NETCHESSZX_ASSET_BASE + 726

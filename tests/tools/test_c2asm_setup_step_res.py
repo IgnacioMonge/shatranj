@@ -69,6 +69,7 @@ STUBS = (
     ("_spectrum_setup_start", "l", "byte", ""),
     ("_spectrum_setup_review", "l", "byte", ""),
     ("_spectrum_setup_help", "none", "void", ""),
+    ("_spectrum_setup_info", "l", "void", ""),
     ("_spectrum_setup_apply_timezone", "l", "void", ""),
     ("_netchesszx_setup_compute_visible", "hl", "word", ""),
     ("_netchesszx_board_theme_apply", "stack_b", "void", ""),
@@ -435,6 +436,10 @@ MUTANTS = (
     (r"(cp\s+)7(\s+jr\s+nz,sstep_not_help)", r"\g<1>8\2"),
     (r"call\s+_spectrum_setup_help", "nop"),
     (r"(call\s+_spectrum_setup_help\s+jp\s+)sstep_suppress", r"\1sstep_zero"),
+    (r"(cp\s+)8(\s+jr\s+nz,sstep_not_info)", r"\g<1>9\2"),
+    (r"ld\s+l,\(ix-6\)(\s+call\s+_spectrum_setup_info)", r"ld l,(ix-5)\1"),
+    (r"call\s+_spectrum_setup_info", "nop"),
+    (r"(call\s+_spectrum_setup_info\s+jp\s+)sstep_suppress", r"\1sstep_zero"),
     (r"(cp\s+)4(\s+jp\s+z,sstep_save)", r"\g<1>1\2"),
     (r"(cp\s+)5(\s+jr\s+nz,sstep_visible)", r"\g<1>8\2"),
     # The visible mask and context writes for PAINT
@@ -759,8 +764,8 @@ def coverage(records: list[bytes], script: list[bytes]) -> dict[str, int]:
             dctx[5],
             dctx[6],
         )
-        if action in (3, 6, 7):
-            hit({3: "START", 6: "REVIEW", 7: "HELP"}[action])
+        if action in (3, 6, 7, 8):
+            hit({3: "START", 6: "REVIEW", 7: "HELP", 8: "INFO"}[action])
             continue
         if action == 4:
             if not returns[2]:
@@ -844,6 +849,7 @@ EXPECTED = (
     "START",
     "REVIEW",
     "HELP",
+    "INFO",
     "SAVE: commit refused",
     "SAVE: saved",
     "SAVE: save failed",

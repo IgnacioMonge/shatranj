@@ -59,11 +59,7 @@ extern uint8_t mqtt_stream_active;
 #define MQTT_ASM_QUEUE_ID_OFS 106
 #define MQTT_ASM_QUEUE_FLAGS_OFS 108
 #define MQTT_ASM_TOPIC_OFS 111
-#ifdef NETCHESSZX_SPECTRANEXT
-#define MQTT_ASM_CANCEL 0
-#else
 #define MQTT_ASM_CANCEL 1
-#endif
 typedef char mqtt_asm_scratch_check[
     (MQTT_ASM_PACKET_MAX == SPECTRUM_MQTT_PACKET_MAX &&
      SPECTRUM_MQTT_PACKET_MAX <= NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_SIZE &&
@@ -1604,12 +1600,10 @@ static uint8_t mqtt_wait_packet_ovl(uint8_t wanted) __z88dk_fastcall
         int16_t got;
         uint8_t type;
 
-#ifndef NETCHESSZX_SPECTRANEXT
         /* Peek only: the caller's retry notice eats BREAK, then Setup. */
         if (spectrum_input_pending_event == MQTT_KEY_CANCEL) {
             break;
         }
-#endif
         got = mqtt_read_stream_packet();
 
         if (got == SPECTRUM_NET_MQTT_READ_TIMEOUT) {

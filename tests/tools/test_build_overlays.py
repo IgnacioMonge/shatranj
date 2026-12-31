@@ -458,10 +458,10 @@ def test_esxdos_wrappers_keep_only_each_overlays_operations() -> None:
     expected = {
         "BOARD": ("-DSTUDY_NOTES_IO", "-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         "CONFIG": ("-DESX_NO_CREATE", "-DESX_NO_MKDIR"),
-        "SAVELOAD": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+        "SAVELOAD": ("-DESX_NO_CREATE_NEW",),
         "CONTROL": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
-        "JOURNAL": ("-DESX_NO_MKDIR",),
-        "RECOVERY": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
+        "JOURNAL": (),
+        "RECOVERY": ("-DESX_NO_CREATE_NEW",),
         "REVIEW_IO": ("-DESX_NO_CREATE_NEW", "-DESX_NO_MKDIR"),
         "PGN_TEXT": ("-DESX_NO_CREATE", "-DESX_NO_MKDIR"),
     }
@@ -472,7 +472,7 @@ def test_esxdos_wrappers_keep_only_each_overlays_operations() -> None:
             assert spec.asm_defines == expected.get(spec.name, ()), spec.name
         saveload = next(item for item in overlay_specs({**env, "STJ_SAVELOAD": "1"})
                         if item.name == "SAVELOAD")
-        assert saveload.asm_defines == ("-DESX_NO_MKDIR",)
+        assert saveload.asm_defines == ()
         # Native esxDOS pruning must never alter the XFS adapter's own profiles.
         for spec in overlay_specs({**env, "SPXN_XFS_OVERLAY_ASM": "/build/xfs.asm"}):
             assert not any(flag.startswith("-DESX_NO_") for flag in spec.asm_defines)
@@ -1207,6 +1207,7 @@ def main() -> int:
         test_overlay_size_make_refreshes_config_stamp,
         test_final_atlas_pass_preserves_converged_table,
         test_spectranext_overlays_keep_interrupts_off,
+        test_fileui_runtime_dependency_is_explicit,
         test_spxn_pages_pack_first_fit_decreasing,
         test_spxn_paged_image_validates_relinked_entries,
     ]

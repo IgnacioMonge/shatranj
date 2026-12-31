@@ -1,34 +1,34 @@
 {
   "artifacts": {
-    "code_bin": 28734,
+    "code_bin": 28863,
     "dat": 52736,
-    "ovl": 43981,
-    "tap": 36633
+    "ovl": 44128,
+    "tap": 36762
   },
   "code": {
     "bss_trim_saved_bytes": 4,
-    "full_bytes": 28734,
-    "resident_bytes": 28730,
-    "trimmed_bytes": 28730
+    "full_bytes": 28863,
+    "resident_bytes": 28859,
+    "trimmed_bytes": 28859
   },
   "markers": {
     "TAR__register_sp": "0xFF58",
     "__BSS_END_tail": "0x5B42",
-    "__BSS_head": "0xE03A",
+    "__BSS_head": "0xE0BB",
     "__CODE_head": "0x7000",
     "__CODE_tail": "0x7003",
-    "__DATA_END_tail": "0xE03A",
-    "__DATA_head": "0xE003",
+    "__DATA_END_tail": "0xE0BB",
+    "__DATA_head": "0xE084",
     "__bss_compiler_tail": "0x6C9D",
     "__bss_user_head": "0x5B00",
     "__bss_user_tail": "0x5B42",
-    "__data_compiler_tail": "0xE02E",
+    "__data_compiler_tail": "0xE0AF",
     "__register_sp": "0x0000",
     "_overlay_code_slot": "0x2000"
   },
   "memory": {
     "bss_bytes": 194,
-    "bss_end": "0xE03E",
+    "bss_end": "0xE0BF",
     "bss_head": "0x5B00",
     "bss_regions": [
       {
@@ -43,19 +43,19 @@
       },
       {
         "bytes": 4,
-        "head": "0xE03A",
-        "tail": "0xE03E"
+        "head": "0xE0BB",
+        "tail": "0xE0BF"
       }
     ],
-    "ram_end": "0xE03E",
+    "ram_end": "0xE0BF",
     "register_sp": "0x10000",
-    "register_sp_gap_bytes": 8130,
+    "register_sp_gap_bytes": 8001,
     "stack_guard": "0xFE00",
-    "stack_guard_gap_bytes": 7618
+    "stack_guard_gap_bytes": 7489
   },
   "origin": 28672,
   "overlays": {
-    "ABOUT": 1371,
+    "ABOUT": 1374,
     "BOARD": 2123,
     "CONFIG": 1581,
     "CONTROL": 1774,
@@ -65,9 +65,9 @@
     "HINTS": 0,
     "INPUT_EDIT": 1702,
     "LINK": 3930,
-    "MENU_CONFIG": 2657,
+    "MENU_CONFIG": 2664,
     "MENU_LOGIC": 2677,
-    "MQTT_CONNECT": 2683,
+    "MQTT_CONNECT": 2690,
     "MQTT_TX": 564,
     "PGN_SAN": 1226,
     "PGN_TAG": 1251,
@@ -83,8 +83,8 @@
     "STATUS": 0,
     "STUDY": 2547,
     "TIME": 2837,
-    "TIME_CONFIG": 1811,
-    "total": 43981
+    "TIME_CONFIG": 1948,
+    "total": 44128
   },
   "spectranext_pages": {
     "extra_pages": 0,

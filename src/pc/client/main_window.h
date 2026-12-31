@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTcpSocket>
+#include <QUrl>
 
 #include <memory>
 
@@ -32,6 +33,8 @@ public:
     static QIcon appIcon();
     void setWindowIcon(const QIcon &icon);
     void showNormal();
+    void configureLocalUpdateUrl(const QUrl &url);
+    void scheduleStartupUpdateCheck();
 
     // Integration-test seam. The shared UI target provides these methods so
     // the production executable and the MQTT lifecycle test reuse one build.

@@ -412,6 +412,90 @@ static void test_mqtt_session_core_fixes(void)
     mqtt_rx(&f, SESSION_ROUTE_CONTROL, "ACK 2 e2e4");
     check(f.state.pending_control == 0u && f.state.current_ply == 2u,
           "S-12: peer ACK clears preserved move");
+
+    /* Item 1 (MQTT): MOVE 1 during local RESET replies NACK 1 BUSY. */
+    mqtt_ready_guest(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "GAME START");
+    mqtt_tx_ok(&f);
+    f.state.current_ply = 2u;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_RESET;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "RESET", "item1 mqtt sends RESET");
+    mqtt_tx_ok(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "MOVE 1 e2e4");
+    mqtt_expect_send(&f, "NACK 1 BUSY", "item1 mqtt MOVE 1 during RESET replies BUSY");
+    mqtt_tx_ok(&f);
+
+    /* Item 2 (MQTT): MOVE 1 during WAIT_RA replies NACK 1 BUSY. */
+    mqtt_ready_guest(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "GAME START");
+    mqtt_tx_ok(&f);
+    f.state.current_ply = 4u;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_RESTORE;
+    ev.data.local.value = 0u;
+    ev.data.local.phase = SESSION_PHASE_ACTIVE;
+    ev.data.local.payload = (const uint8_t *)restore;
+    ev.data.local.length = SESSION_RESTORE_BYTES;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "RQ", "item2 mqtt sends RQ");
+    mqtt_tx_ok(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "RY");
+    mqtt_tx_ok(&f); /* RS00 */
+    mqtt_tx_ok(&f); /* RS01 */
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "MOVE 1 e2e4");
+    mqtt_expect_send(&f, "NACK 1 BUSY", "item2 mqtt MOVE 1 during WAIT_RA replies BUSY");
+    mqtt_tx_ok(&f);
+
+    /* Item 4 (MQTT): late ACK 1 e2e4 ignored during TAKEBACK 1; bare ACK 1 accepted. */
+    mqtt_ready_guest(&f);
+    mqtt_rx(&f, SESSION_ROUTE_GAME, "GAME START");
+    mqtt_tx_ok(&f);
+    f.state.current_ply = 1u;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SESSION_EV_LOCAL_REQUEST;
+    ev.data.local.request = SESSION_REQUEST_TAKEBACK;
+    ev.data.local.value = 1u;
+    mqtt_run(&f, &ev);
+    mqtt_expect_send(&f, "TAKEBACK 1", "item4 mqtt sends TAKEBACK 1");
+    mqtt_tx_ok(&f);
+    mqtt_rx(&f, SESSION_ROUTE_CONTROL, "ACK 1 e2e4");
+    check(f.state.pending_control == SESSION_REQUEST_TAKEBACK &&
+              f.state.pending_request_id == 0u,
+          "item4 mqtt ignores ACK 1 e2e4 during TAKEBACK");
+    mqtt_rx(&f, SESSION_ROUTE_CONTROL, "ACK 1");
+    check(f.state.pending_request_id != 0u,
+          "item4 mqtt accepts bare ACK 1 for TAKEBACK");
+
+    /* Item 6 (MQTT): host remote BYE clears withdrawn_control so next START works. */
+    {
+        SessionConfig config;
+        memset(&f, 0, sizeof(f));
+        config.transport = SESSION_TRANSPORT_MQTT;
+        config.role = SESSION_ROLE_HOST;
+        config.host_color = SESSION_COLOR_WHITE;
+        config.session_id = 77u;
+        check(session_init(&f.state, &config), "item6 mqtt host init");
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SESSION_EV_LINK_UP;
+        ev.data.link.link_id = 1u;
+        mqtt_run(&f, &ev);
+        mqtt_tx_ok(&f); /* O W 77 */
+        mqtt_tx_ok(&f); /* H W 77 */
+        mqtt_rx(&f, SESSION_ROUTE_META, "J 77");
+        mqtt_tx_ok(&f); /* live H W 77 -> READY */
+        f.state.phase = SESSION_PHASE_ACTIVE;
+        f.state.withdrawn_control = SESSION_REQUEST_RESET;
+        mqtt_rx(&f, SESSION_ROUTE_CONTROL, "BYE");
+        mqtt_tx_ok(&f); /* F B 77 -> mqtt_wait_for_peer */
+        check(f.state.phase == SESSION_PHASE_HANDSHAKE &&
+                  f.state.withdrawn_control == 0u &&
+                  f.state.pending_control == 0u,
+              "item6 mqtt remote BYE clears withdrawn_control");
+    }
 }
 
 int main(void)

@@ -34,7 +34,7 @@ ROUNDS = 12
 
 # (wrapper, targets, returned bytes, context bytes the ASM may leave dirty).
 # HL carries the first argument word too, so one harness serves both ABIs.
-ALL, PAGED, SPXN = range(3)
+ALL, PAGED, SPXN, NOT_NEXT = range(4)
 WRAPPERS = (
     ("netchesszx_session_classify_game_payload", ALL, 1, ()),
     ("netchesszx_session_direct_apply_start_side", ALL, 1, ()),
@@ -56,11 +56,11 @@ WRAPPERS = (
     ("netchesszx_input_edit_begin_overlay", ALL, 0, ()),
     ("netchesszx_input_edit_history_add_overlay", ALL, 0, ()),
     ("netchesszx_input_edit_key_overlay", ALL, 0, ()),
+    ("spectrum_render_help_step", ALL, 2, ()),
     ("netchesszx_session_mqtt_classify", PAGED, 1, ()),
     ("netchesszx_session_mqtt_host_flags", PAGED, 1, ()),
-    ("spectrum_render_help_step", PAGED, 2, ()),
     ("netchesszx_session_format_busy", SPXN, 1, ()),
-    ("spectrum_gui_apply_move", SPXN, 0, ()),
+    ("spectrum_gui_apply_move", NOT_NEXT, 0, ()),
 )
 # C-only static helpers of those wrappers.
 HELPERS = (
@@ -273,7 +273,11 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="c2asm_overlay_calls_") as name:
         tmp = Path(name)
         for label, _, defines, level in targets:
-            chosen = [w[0] for w in WRAPPERS if w[1] <= level]
+            chosen = [
+                w[0]
+                for w in WRAPPERS
+                if (w[1] <= level if w[1] != NOT_NEXT else level != PAGED)
+            ]
             names = [w for w in chosen for _ in range(ROUNDS)]
             rows = []
             for wrapper in names:

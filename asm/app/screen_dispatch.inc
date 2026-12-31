@@ -41,7 +41,7 @@ setup_dispatch_time:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
     ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_STEP * 256)
-    jp _spectrum_overlay_exec_cached
+    jr setup_time_exec
 setup_dispatch_menu_nav:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
@@ -50,18 +50,40 @@ setup_dispatch_menu_nav:
 
 _netchesszx_setup_time_ui:
     ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_UI * 256)
-    jp _spectrum_overlay_exec_cached
+    jr setup_time_exec
 
 ; fastcall init flags in L.
 _netchesszx_setup_time_init:
     ld a, l
     ld (NETCHESSZX_OVERLAY_CONTEXT), a
     ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_INIT * 256)
+setup_time_exec:
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+    ld a, (upd_boot_state)
+    and 2
+ELSE
+    xor a
+ENDIF
+ELSE
+    xor a
+ENDIF
+    ld (NETCHESSZX_OVERLAY_CONTEXT + 7), a
     jp _spectrum_overlay_exec_cached
 
 _netchesszx_setup_time_commit:
     ld hl, SPECTRUM_OVL_TIME_CONFIG + (SPECTRUM_OVL_TIME_CONFIG_COMMIT * 256)
     jp _spectrum_overlay_exec_cached
+
+IFDEF NETCHESSZX_UPDATE_ENABLED
+IF NETCHESSZX_UPDATE_ENABLED
+PUBLIC _update_toggle_open
+_update_toggle_open:
+    ld hl, SPECTRUM_OVL_ABOUT + (SPECTRUM_OVL_ABOUT_UPDATE_TOGGLE * 256)
+    call _spectrum_overlay_exec_cached
+    jp _spectrum_input_flush_until_release
+ENDIF
+ENDIF
 
 _netchesszx_config_load_overlay:
     ld hl, SPECTRUM_OVL_CONFIG + (SPECTRUM_OVL_CONFIG_LOAD * 256)

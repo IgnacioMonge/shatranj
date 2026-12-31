@@ -62,6 +62,7 @@ CTX_CLEAR_FROM  EQU CTX + 3
 CTX_ACTION      EQU CTX + 4
 CTX_NOTICE      EQU CTX + 5
 CTX_FLAGS       EQU CTX + 6
+CTX_UPD_AVAIL   EQU CTX + 7
 
 KEY_LEFT        EQU 0x83
 KEY_RIGHT       EQU 0x84
@@ -78,6 +79,7 @@ ACTION_SAVE     EQU 4
 ACTION_TIMEZONE EQU 5
 ACTION_REVIEW   EQU 6
 ACTION_HELP     EQU 7
+ACTION_INFO     EQU 8
 NOTICE_SELECT   EQU 1
 NOTICE_BAD_ROOM EQU 4               ; BAD_IP is 3
 NOTICE_BAD_PORT EQU 5
@@ -600,23 +602,42 @@ tc_define_time:
     ld (CTX_FLAGS), a
     jp _time_config_ui_ovl_entry
 
-; Screen order is HELP (0), SAVE/EDIT (1), START/LOAD (2).
+; Screen order is UPDATE (3, when CTX_UPD_AVAIL != 0), HELP (0), SAVE/EDIT (1), START/LOAD (2).
 tc_action_key:
     ld a, (tc_key)
     call tc_is_select
     jr z, tc_action_select
     sub KEY_LEFT
-    cp 2
-    jp nc, tc_ret1
-    add a, a
+    jr z, tc_action_left
     dec a
-    ld hl, _setup_action_focus
-    add a, (hl)
+    jp nz, tc_ret1
+    ld a, (_setup_action_focus)
+    inc a
+    and 3
     cp 3
-    jp nc, tc_ret1
+    jp z, tc_ret1
     jr tc_action_set_focus
+tc_action_left:
+    ld a, (_setup_action_focus)
+    cp 3
+    jp z, tc_ret1
+    or a
+    jr z, tc_action_left_upd
+    dec a
+    jr tc_action_set_focus
+tc_action_left_upd:
+    ld a, (CTX_UPD_AVAIL)
+    or a
+    jp z, tc_ret1
+    ld a, 3
+tc_action_set_focus:
+    ld (_setup_action_focus), a
+    ld a, FLAG_ACTION_UI
+    jp tc_or_flags
 tc_action_select:
     ld a, (_setup_action_focus)
+    cp 3
+    jr z, tc_action_upd
     or a
     jr z, tc_action_help
     dec a
@@ -626,6 +647,14 @@ tc_action_select:
     jr z, tc_action_edit
     ld a, ACTION_SAVE
     jr tc_action_network
+tc_action_upd:
+    ld a, (CTX_UPD_AVAIL)
+    or a
+    jp z, tc_ret1
+    ld a, 2
+    ld (CTX_NOTICE), a
+    ld a, ACTION_INFO
+    jr tc_action_set
 tc_action_help:
     ld a, ACTION_HELP
     jr tc_action_set
@@ -685,10 +714,6 @@ tc_action_ready:
 tc_action_set:
     ld (CTX_ACTION), a
     ld a, FLAG_SUPPRESS
-    jp tc_or_flags
-tc_action_set_focus:
-    ld (_setup_action_focus), a
-    ld a, FLAG_ACTION_UI
     jp tc_or_flags
 
 ; Z for ENTER and SPACE.
@@ -961,19 +986,37 @@ tc_ui_time_draw:
     jp _spectrum_info_line
 
 tc_ui_action:
-    ld hl, NETCHESSZX_SETUP_ACTION_HELP_ATTR
-    ld d, NETCHESSZX_ATTR_SETUP_ACTION_HELP
+    ld hl, NETCHESSZX_SETUP_ACTION_UPDATE_ATTR
     ld e, 0xff
     ld a, (_setup_cursor)
     cp ROW_ACTION
-    jr nz, tc_ui_action_attr_start
+    jr nz, tc_ui_action_attr_upd
     ld a, (_setup_action_focus)
     ld e, a
-tc_ui_action_attr_start:
+tc_ui_action_attr_upd:
+    ld a, (CTX_UPD_AVAIL)
+    or a
+    ld a, NETCHESSZX_ATTR_TEXT
+    jr z, tc_ui_action_upd_paint
+    ld a, e
+    cp 3
+    ld a, NETCHESSZX_ATTR_SETUP_ACTION_FOCUS
+    jr z, tc_ui_action_upd_paint
+    ld a, (0x5c78)
+    and 0x30
+    cp 0x30
+    ld a, NETCHESSZX_ATTR_SETUP_ACTION_UPDATE
+    jr nz, tc_ui_action_upd_paint
+    xor a
+tc_ui_action_upd_paint:
+    ld b, 4
+    call tc_ui_attr_span
+    ld d, NETCHESSZX_ATTR_SETUP_ACTION_HELP
     ld c, 0
-    ; One attribute cell separates each of the three action spans.
-    ASSERT NETCHESSZX_SETUP_ACTION_HELP_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_SAVE_ATTR
-    ASSERT NETCHESSZX_SETUP_ACTION_SAVE_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH + 1 = NETCHESSZX_SETUP_ACTION_START_ATTR
+    ; Fixed right-aligned action spans: cols 18..21 UPDATE/blank, 22..30 actions.
+    ASSERT NETCHESSZX_SETUP_ACTION_UPDATE_ATTR + 4 = NETCHESSZX_SETUP_ACTION_HELP_ATTR
+    ASSERT NETCHESSZX_SETUP_ACTION_HELP_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH = NETCHESSZX_SETUP_ACTION_SAVE_ATTR
+    ASSERT NETCHESSZX_SETUP_ACTION_SAVE_ATTR + NETCHESSZX_SETUP_ACTION_WIDTH = NETCHESSZX_SETUP_ACTION_START_ATTR
     ASSERT NETCHESSZX_ATTR_SETUP_ACTION_HELP - 1 = NETCHESSZX_ATTR_SETUP_ACTION_SAVE
     ASSERT NETCHESSZX_ATTR_SETUP_ACTION_SAVE - 1 = NETCHESSZX_ATTR_SETUP_ACTION_START
 tc_ui_action_attr_loop:
@@ -985,12 +1028,13 @@ tc_ui_action_attr_loop:
 tc_ui_action_attr_paint:
     ld b, NETCHESSZX_SETUP_ACTION_WIDTH
     call tc_ui_attr_span
-    inc hl
     dec d
     inc c
     ld a, c
     cp 3
     jr nz, tc_ui_action_attr_loop
+    ld (hl), NETCHESSZX_ATTR_TEXT       ; col 31 trailing attr
+tc_ui_action_labels:
     ld hl, tc_ui_start_text
     ld a, (_setup_defined_mask + 1)
     bit REVIEW_CHOSEN, a
@@ -1009,8 +1053,39 @@ tc_ui_action_draw:
     ld de, tc_ui_action_label
     ld bc, 4
     ldir
+    ld a, (CTX_UPD_AVAIL)
+    or a
+    ld hl, tc_ui_upd_blank
+    jr z, tc_ui_action_print
+    ld hl, tc_ui_upd_text
+tc_ui_action_print:
+    ld de, tc_ui_action_upd_slot
+    ld bc, 6
+    ldir
     ld hl, tc_ui_action_line
-    jp _spectrum_info_line
+    call _spectrum_info_line
+    ld a, (_setup_defined_mask + 1)
+    bit REVIEW_CHOSEN, a
+    ret nz
+    ; Center 5-char START (19 px) by -2 px inside its fixed 3-byte span (28..30).
+    ld hl, 0x517e
+tc_ui_shift_start_go:
+    ld b, 6
+tc_ui_shift_start_row:
+    ld c, 2
+tc_ui_shift_start_bit:
+    sla (hl)
+    dec hl
+    rl (hl)
+    dec hl
+    rl (hl)
+    inc hl
+    inc hl
+    dec c
+    jr nz, tc_ui_shift_start_bit
+    inc h
+    djnz tc_ui_shift_start_row
+    ret
 
 tc_ui_option_span:
     ld a, e
@@ -1046,12 +1121,16 @@ tc_ui_start_text:
     DEFM "START"
 tc_ui_load_text:
     DEFM "LOAD "
+tc_ui_upd_text:
+    DEFM "UPDATE"
+tc_ui_upd_blank:
+    DEFM "      "
 tc_ui_action_line:
     DEFB NETCHESSZX_SETUP_SCREEN_ROW_ACTION
-tc_ui_action_spaces:
-    DEFM "      HELP    "
+tc_ui_action_upd_slot:
+    DEFM "        HELP  "
 tc_ui_action_label:
-    DEFM "        "
+    DEFM "      "
 tc_ui_start_label:
     DEFB "START", 0
 ; Built and drawn inside one UI call. SpectraNext's TC_FW_VERSION shares the

@@ -495,6 +495,18 @@ def families() -> list[tuple[str, dict]]:
                 over=over,
             )
         )
+    for resign, control, role in ((0, 0, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0)):
+        out.append(
+            case(
+                f"page close over r{resign} p{control} h{role}",
+                about=(1, 1),
+                confirm=0,
+                over=1,
+                resign=resign,
+                control=control,
+                role=role,
+            )
+        )
     for first in (2, 0x80, 0x82):
         out.append(case(f"page off {first}", about=(first, 1)))
     # After the game: S statistics rule, BREAK on a restart prompt.
@@ -852,8 +864,8 @@ MUTANTS = (
     ("resign notice id", r"ld\s+hl,0x023d", r"ld\thl,0x023e", BOTH),
     (
         "gate control inverted",
-        r"(call\s+_session_fact_control_pending\s+jr\s+)z(,pkey_over_idle)",
-        r"\1nz\2",
+        r"(call\s+_session_fact_control_pending\s+jp\s+)nz(,_notify_wait_opponent_ack)",
+        r"\1z\2",
         BOTH,
     ),
     ("KEY_RIGHT not moved", r"(sub\s+0x81\s+cp\s+)4", r"\g<1>3", BOTH),
@@ -865,7 +877,12 @@ MUTANTS = (
         r"\1",
         BOTH,
     ),
-    ("restart wait inverted", r"(ld\s+hl,0x0232\s+jr\s+)z", r"\1nz", BOTH),
+    (
+        "page over wait inverted",
+        r"(pkey_page_wait:\s+call\s+_session_fact_game_over\s+call\s+)nz(,pkey_over_action)",
+        r"\1z\2",
+        BOTH,
+    ),
     ("overwrite kind", r"(pkey_cfm:\s+cp\s+)13", r"\g<1>14", BOTH),
     ("overwrite YES", r"(cp\s+)0x79(\s+jp\s+nz,pkey_one)", r"\g<1>0x0d\2", BOTH),
     ("overwrite save", r"call\s+_fileui_save_selected", "call _spectrum_recovery_retire", BOTH),

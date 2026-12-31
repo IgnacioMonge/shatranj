@@ -29,6 +29,13 @@ LANGS = ("en", "es", "fr", "de", "zh-CN", "ja")
 # Landing gallery: screenshot, then one caption per LANGS entry. "wide" images
 # take a full row; the others share one.
 SHOTS = (
+    ("shatranj-1.6.2-update.png", (
+        "Automatic updates in 1.6.2: Next Setup showing V1.6.2 AVAILABLE beside Classic 128K downloading with progress bar and ETA",
+        "Actualizaciones automáticas en 1.6.2: Setup de Next con V1.6.2 AVAILABLE junto a Classic 128K descargando con barra de progreso y ETA",
+        "Mises à jour automatiques en 1.6.2 : Setup Next affichant V1.6.2 AVAILABLE à côté de Classic 128K téléchargeant avec barre et ETA",
+        "Automatische Updates in 1.6.2: Next-Setup mit V1.6.2 AVAILABLE neben Classic 128K beim Download mit Fortschrittsbalken und ETA",
+        "1.6.2 自动更新：左侧 Next Setup 显示 V1.6.2 AVAILABLE，右侧 Classic 128K 带进度条与 ETA 下载",
+        "1.6.2 自動アップデート：V1.6.2 AVAILABLE を表示する Next の Setup と、プログレスバー・ETA 付きでダウンロード中の Classic 128K")),
     ("shatranj-1.6-cpu-setup.png", (
         "Setup for GAME → CPU: CORE CX1.0, LEVEL 0–9 and THINK on by default",
         "Setup para GAME → CPU: CORE CX1.0, LEVEL 0–9 y THINK activado por defecto",

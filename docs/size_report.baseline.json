@@ -1,9 +1,9 @@
 {
   "artifacts": {
-    "code_bin": 30105,
-    "dat": 33382,
-    "ovl": 45724,
-    "tap": 25044
+    "code_bin": 30167,
+    "dat": 43520,
+    "ovl": 46337,
+    "tap": 327701
   },
   "classic_cache": {
     "atlas_count": 27,
@@ -14,35 +14,35 @@
     "unassigned_slots": 1
   },
   "code": {
-    "bss_trim_saved_bytes": 214,
-    "full_bytes": 30105,
-    "resident_bytes": 29891,
-    "trimmed_bytes": 29891
+    "bss_trim_saved_bytes": 215,
+    "full_bytes": 30167,
+    "resident_bytes": 29952,
+    "trimmed_bytes": 29952
   },
   "markers": {
     "TAR__register_sp": "0xFF58",
-    "__BSS_END_tail": "0xE599",
-    "__BSS_head": "0xE4C3",
+    "__BSS_END_tail": "0xE5D7",
+    "__BSS_head": "0xE500",
     "__CODE_head": "0x7000",
     "__CODE_tail": "0x7003",
-    "__DATA_END_tail": "0xE4C3",
-    "__DATA_head": "0xE48C",
-    "__bss_compiler_tail": "0xE559",
-    "__bss_user_head": "0xE559",
-    "__bss_user_tail": "0xE599",
-    "__data_compiler_tail": "0xE4B9",
+    "__DATA_END_tail": "0xE500",
+    "__DATA_head": "0xE4C9",
+    "__bss_compiler_tail": "0xE596",
+    "__bss_user_head": "0xE596",
+    "__bss_user_tail": "0xE5D7",
+    "__data_compiler_tail": "0xE4F6",
     "__register_sp": "0xFDFC",
     "_overlay_code_slot": "0x6800"
   },
   "memory": {
-    "bss_bytes": 702,
+    "bss_bytes": 703,
     "bss_end": "0xFFE5",
-    "bss_head": "0xE4C3",
+    "bss_head": "0xE500",
     "bss_regions": [
       {
-        "bytes": 214,
-        "head": "0xE4C3",
-        "tail": "0xE599"
+        "bytes": 215,
+        "head": "0xE500",
+        "tail": "0xE5D7"
       },
       {
         "bytes": 488,
@@ -52,42 +52,42 @@
     ],
     "ram_end": "0xFFE5",
     "register_sp": "0xFDFC",
-    "register_sp_gap_bytes": 6243,
+    "register_sp_gap_bytes": 6181,
     "stack_guard": "0xFE00",
-    "stack_guard_gap_bytes": 6247
+    "stack_guard_gap_bytes": 6185
   },
   "origin": 28672,
   "overlays": {
-    "ABOUT": 1601,
+    "ABOUT": 1591,
     "BOARD": 1653,
     "CONFIG": 1499,
     "CONTROL": 1501,
     "DIRECT": 1853,
     "FILEUI": 1910,
-    "GUI_LOG": 1903,
+    "GUI_LOG": 2042,
     "HINTS": 0,
     "INPUT_EDIT": 1581,
-    "JOURNAL": 1895,
-    "MENU_CONFIG": 1943,
-    "MENU_LOGIC": 1854,
+    "JOURNAL": 1966,
+    "MENU_CONFIG": 1950,
+    "MENU_LOGIC": 2045,
     "MQTT_CONNECT": 2003,
     "MQTT_TX": 1882,
     "PGN_SAN": 1226,
     "PGN_TAG": 1235,
     "PGN_TEXT": 1998,
-    "RECOVERY": 1774,
+    "RECOVERY": 1812,
     "RESTORE": 1774,
     "REVIEW": 1269,
     "REVIEW_FILES": 1728,
     "REVIEW_IO": 1782,
     "REVIEW_PGN": 1287,
     "RULES": 1842,
-    "SAVELOAD": 1883,
+    "SAVELOAD": 1923,
     "SETUP": 1513,
     "STATUS": 0,
     "STUDY": 1508,
-    "TIME_CONFIG": 1699,
-    "total": 45724
+    "TIME_CONFIG": 1836,
+    "total": 46337
   },
   "version": 1
 }

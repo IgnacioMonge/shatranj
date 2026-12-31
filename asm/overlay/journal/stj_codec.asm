@@ -76,9 +76,7 @@ EXTERN _esx_fread
 EXTERN _esx_fwrite
 EXTERN _esx_fclose
 EXTERN _esx_funlink
-IFDEF NETCHESSZX_SPECTRANEXT
 EXTERN _esx_mkdir
-ENDIF
 EXTERN _esx_handle
 EXTERN _esx_buf
 EXTERN _esx_count
@@ -209,6 +207,12 @@ stj_open_fd:
     ld (stj_fd), a
     or a
     ret
+stj_create_path:
+    ld hl, stj_path
+    call _esx_fcreate_new
+    ld a, (_esx_handle)
+    or a
+    ret
 stj_create_tmp_fd:
     call _esx_fcreate
     ld a, (_esx_handle)
@@ -285,11 +289,33 @@ ELSE
     inc a
     call stj_build_path
     jp nz, stj_fail_name
+    call stj_create_path
+    jr nz, stj_save_opened
+    call stj_open_fd_path
+    jr z, stj_save_mkdir
+    ld bc, 1
+    call stj_io_read_any
+    push af
+    call stj_close_file
+    pop af
+    jp c, stj_fail_open
+    ld hl, (_esx_result)
+    ld a, h
+    or l
+    jp nz, stj_fail_open
     ld hl, stj_path
-    call _esx_fcreate_new
-    ld a, (_esx_handle)
-    or a
+    call _esx_funlink
+    jr stj_save_retry
+stj_save_mkdir:
+    ld (stj_path + stj_dir_len - 1), a
+    ld hl, stj_path
+    call _esx_mkdir
+    ld a, '/'
+    ld (stj_path + stj_dir_len - 1), a
+stj_save_retry:
+    call stj_create_path
     jp z, stj_fail_open
+stj_save_opened:
     ld (stj_fd), a
     call stj_drain
     ld hl, 0
@@ -1358,8 +1384,8 @@ stj_rh_crc:
     ret
 
 ; HL = expected body byte count. Reads exactly that many bytes into the CRC,
-; validates every MOVE promotion and UNDO_ONE, carries the other bit-15 words
-; (STJ2 notes, reserved controls) without reading them, then requires EOF. A short file, trailing byte,
+; validates every MOVE promotion and UNDO_ONE, permits other controls only
+; in STJ2 (notes and reserved words), then requires EOF. A short file, trailing byte,
 ; invalid record or CRC mismatch fails with Z clear. Reads only; stj_fd must be
 ; positioned at the body start.
 stj_body_check:
@@ -1416,18 +1442,18 @@ stj_bc_normal:
     jr nc, stj_bc_bad_record
     jr stj_bc_record_next
 stj_bc_control:
-    cp 0x80                    ; 0x80xx must be exactly UNDO_ONE
+    xor 0x80                   ; 0x80xx must be exactly UNDO_ONE
     jr nz, stj_bc_ctrl_other
-    ld a, e
-    or a
+    or e
     jr nz, stj_bc_bad_record
     jr stj_bc_record_next
 stj_bc_ctrl_other:
-    cp 0x81
-    jr nz, stj_bc_record_next   ; note text/reserved: carried
     ld a, (stj_info_n)
     or a
-    jr z, stj_bc_record_next    ; STJ1: carry without note state
+    jr z, stj_bc_bad_record     ; STJ1 only knows UNDO_ONE
+    ld a, d
+    cp 0x81
+    jr nz, stj_bc_record_next   ; STJ2 note text/reserved: carried
     ld a, e
     cp 33                       ; NETCHESSZX_JOURNAL_NOTE_MAX + 1
     jr nc, stj_bc_bad_record

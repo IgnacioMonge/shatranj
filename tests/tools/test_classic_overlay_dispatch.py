@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from asm_harness import required_tool, symbol_address
+from pack_single_tap import DAT_BASE, OVL_BASE
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -216,6 +217,7 @@ SECTION code_user
     ld (0xF800), a
     jp 0
 load_rst8:
+    ld (load_seek_de), de
     ex (sp), hl
     ld e, (hl)
     inc hl
@@ -225,6 +227,8 @@ load_rst8:
     add hl, de
     inc (hl)
     ld a, e
+    cp 0x9f
+    jr z, load_rst8_seek
     cp 0x9d
     jr nz, load_rst8_ok
     ld hl, load_fail_reads
@@ -235,6 +239,16 @@ load_rst8:
     ld bc, 0
     scf
     ret
+load_rst8_seek:                    ; overlays start at OVL_BASE in the TAP
+    ld hl, {ovl_segment}
+    or a
+    sbc hl, bc
+    jp nz, load_fail
+    ld hl, (load_seek_de)
+    ld de, {ovl_offset} + 100
+    or a
+    sbc hl, de
+    jp nz, load_fail
 load_rst8_ok:
     ld a, 0x42
     or a
@@ -245,6 +259,7 @@ load_fail:
     ld a, 255
     ld (0xF800), a
     jp 0
+load_seek_de: defw 0
 load_fail_reads: defb 0
 load_calls: defs 6                 ; 0x9a open .. 0x9f seek
 """
@@ -298,7 +313,13 @@ clear_{fails}:
     (work / "overlay_atlas_table.asm").write_text(
         "ovl_atlas_count EQU 2\novl_atlas_table:\n    DW 0, 100, 300\n")
     (work / "load.asm").write_text(
-        LOAD_HARNESS.format(cases="".join(cases)) + loader)
+        LOAD_HARNESS.format(
+            cases="".join(cases),
+            ovl_segment=OVL_BASE >> 16,
+            ovl_offset=OVL_BASE & 0xFFFF,
+        )
+        + loader
+    )
     for command in (
         [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000", "-I.", f"-I={ROOT}",
          "-O=.", "-o=load.bin", "load.asm"],
@@ -1378,6 +1399,35 @@ SECTION code_user
     or a
     jp nz, ix_fail
     call ix_check_regs
+    ld hl, (ix_seek_bc)
+    ld a, h
+    or l
+    jp nz, ix_fail
+    ld hl, (ix_seek_de)
+    ld de, 0x7379
+    or a
+    sbc hl, de
+    jp nz, ix_fail
+
+    ; 4. ovl_dat_read with offset >= 0x9000 (0xA800 + 0x7000 = 0x11800) must
+    ;    propagate the carry into BC=0x0001, DE=0x1800 without wrapping.
+    ld ix, 0xFDF8
+    ld hl, 0xA800
+    ld de, 0x9000
+    ld bc, 0x0200
+    call ovl_dat_read
+    jp c, ix_fail
+    call ix_check_regs
+    ld hl, (ix_seek_bc)
+    ld de, 0x0001
+    or a
+    sbc hl, de
+    jp nz, ix_fail
+    ld hl, (ix_seek_de)
+    ld de, 0x1800
+    or a
+    sbc hl, de
+    jp nz, ix_fail
 
     xor a
     ld (0xF800), a
@@ -1405,12 +1455,18 @@ ix_fail:
 
 ix_rst8_stub:
     ex (sp), hl
-    ld e, (hl)
+    ld a, (hl)
     inc hl
     ex (sp), hl
     ld ix, 0x2345
     ld iy, 0
-    ld a, e
+    cp 0x9f
+    jr nz, ix_rst8_not_seek
+    ld (ix_seek_bc), bc
+    ld (ix_seek_de), de
+    or a
+    ret
+ix_rst8_not_seek:
     cp 0x9b
     jr nz, ix_rst8_not_close
     ld hl, close_calls
@@ -1433,12 +1489,15 @@ ovl_handle:    defb 0
 ovl_file_open: defb 0
 close_calls:   defb 0
 close_carry:   defb 0
+ix_seek_bc:    defw 0
+ix_seek_de:    defw 0
 asset_filename:
-    defm "SHATRANJ.DAT"
+    defm "SHATRANJ.TAP"
     defb 0
 """
     (work / "ix_preserve.asm").write_text(
-        harness + open_ro + dat_read + reader + close_fn)
+        f"classic_dat_base EQU {DAT_BASE}\n" + harness
+        + open_ro + dat_read + reader + close_fn)
     for command in (
         [required_tool("z88dk-z80asm"), "-b", "-m", "-r0x8000",
          "-DNETCHESSZX_SDCC_IY", "-O=.", "-o=ix_preserve.bin", "ix_preserve.asm"],

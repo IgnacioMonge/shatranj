@@ -1109,7 +1109,7 @@ MUTANTS = (
         r"(call\s+_spectrum_streq\s+ld\s+a,l\s+or\s+a\s+)jr\s+nz,session_mv_busy",
         r"\1nop",
     ),
-    ("SYNC one byte early", r"(ldir\s+)inc\s+de\s+(inc\s+de)", r"\1\2"),
+    ("SYNC one byte early", r"(jr\s+nz,session_mv_ply\s+)inc\s+de", r"\1nop"),
     (
         "EXIT as UNHANDLED",
         r"(ld\s+a,1\s+jr\s+nz,session_mv_free\s+)inc\s+a",

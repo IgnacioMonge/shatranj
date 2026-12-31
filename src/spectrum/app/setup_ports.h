@@ -16,6 +16,7 @@ uint8_t spectrum_setup_start(uint8_t key) NETCHESSZX_FASTCALL;
    keeps running and routes keys to the browser while it is visible). */
 uint8_t spectrum_setup_review(uint8_t key) NETCHESSZX_FASTCALL;
 void spectrum_setup_help(void);
+void spectrum_setup_info(uint8_t mode) NETCHESSZX_FASTCALL;
 uint8_t spectrum_setup_save_config(void);
 void spectrum_setup_preview_piece_set(uint8_t set) NETCHESSZX_FASTCALL;
 void spectrum_setup_next_piece_set(void);

@@ -240,7 +240,7 @@ pkey_help_step:
     inc l
     dec l
     call z,_spectrum_gui_restore_side_panels
-    jp pkey_suppress
+    jr pkey_suppress
 pkey_wait_ack:
     call _notify_wait_opponent_ack
     jr pkey_one_b
@@ -251,15 +251,7 @@ pkey_board_over:
     cp 0x8a
     jr z,pkey_setup
     call _spectrum_gui_hide_menu
-    call _session_fact_resign_pending
-    ld hl,0x023d
-    jr nz,pkey_notify_suppress
-    call _session_fact_control_pending
-    jr z,pkey_over_idle
-    call _notify_wait_opponent_ack
-    jr pkey_suppress
-pkey_over_idle:
-    call _session_game_over_idle
+    call pkey_over_action
     jr pkey_suppress
 pkey_nav:
     ld l,c
@@ -305,13 +297,12 @@ ENDIF
     ld hl,0x010a
     jr z,pkey_notify
     inc l
-    jr pkey_notify
-pkey_page_wait:
-    call _session_fact_game_over
-    ld hl,0x0232
-    jr z,pkey_one
 pkey_notify:
     call _spectrum_gui_notify_msg
+    jr pkey_one
+pkey_page_wait:
+    call _session_fact_game_over
+    call nz,pkey_over_action
 pkey_one:
     ld l,1
     ret
@@ -409,5 +400,12 @@ pkey_note_yes:
 pkey_note_go:
     call _note_store
     jp pkey_suppress
+pkey_over_action:
+    call _session_fact_resign_pending
+    ld hl,0x023d
+    jp nz,_spectrum_gui_notify_msg
+    call _session_fact_control_pending
+    jp nz,_notify_wait_opponent_ack
+    jp _session_game_over_idle
 #endasm
 }

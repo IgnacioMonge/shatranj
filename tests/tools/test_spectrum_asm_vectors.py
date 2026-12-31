@@ -4184,6 +4184,9 @@ def run_journal_vectors() -> None:
             ("legacy60", JOURNAL_LOADED),
             ("bad_crc", bad_crc),
             ("bad_control", bad_control),
+            ("stj1_note", journal_stj(JOURNAL_LOADED, b"\x00\x81")),
+            ("stj1_reserved", journal_stj(JOURNAL_LOADED, b"\x00\x82")),
+            ("stj1_text", journal_stj(JOURNAL_LOADED, b"\x41\xc2")),
             ("bad_promotion", bad_promotion),
             ("wrapped_count", wrapped_count),
             ("short_body", loaded_stj[:-2]),
@@ -5581,7 +5584,8 @@ INCLUDE "asm/overlay/about/entry_about.asm"
 """
     stubs_source = """
 SECTION code_user
-PUBLIC ovl_close_overlay_file, ovl_read_chunked
+PUBLIC ovl_close_overlay_file, ovl_read_chunked, asset_filename
+asset_filename EQU 0
 ovl_close_overlay_file:
     ret
 ovl_read_chunked:
@@ -5651,6 +5655,9 @@ rst8_handler:
     call check_handle
     ld c, a
     ld a, b
+    cp 0x9a
+    call z, check_name
+    ld a, b
     cp 0x9b
     jr z, rst8_close
     call io_step
@@ -5679,8 +5686,21 @@ check_handle:
     inc (hl)
     ret
 
+; Open must use the resident name, which the boot takes from the attached TAP.
+check_name:
+    push ix
+    pop hl
+    ld de, asset_filename
+    or a
+    sbc hl, de
+    ret z
+    ld hl, bad_handles
+    inc (hl)
+    ret
+
 ; Defined here, EXTERN in entry_about.asm: older z80asm needs them PUBLIC.
-PUBLIC ovl_read_chunked, ovl_close_overlay_file
+PUBLIC ovl_read_chunked, ovl_close_overlay_file, asset_filename
+asset_filename: DEFM "SHATRANJ.TAP", 0
 
 ; IX=destination, BC=bytes from the packed About payload.
 ovl_read_chunked:
@@ -5868,14 +5888,15 @@ def run_journal_stj2_vectors() -> None:
         assert s["TMP"] == journal_body(loaded + ["b2b3"]), s["TMP"].hex()
         check_journal_stj(s["STJ"], loaded + ["b2b3"], True, "stj2_load_apply")
 
-        # STJ1 LOAD stages nothing; a note-shaped word is carried, not refused.
-        loaded1 = journal_stj(JOURNAL_LOADED, journal_body(loaded))
+        # A valid STJ1 with UNDO_ONE stages no INFO.
+        body1 = journal_body(["e2e4", "c7c5", None])
+        loaded1 = journal_stj(JOURNAL_LOADED, body1)
         s = run_journal_scenario(
-            tmp, "stj1_load_notes", [("load", "saved")], files={"LOAD": loaded1}
+            tmp, "stj1_load_undo", [("load", "saved")], files={"LOAD": loaded1}
         )
         assert s["steps"][0][:2] == (1, 0), s["steps"]
         assert s["info_load"] == bytes(33), s["info_load"].hex()
-        assert s["NEW"] == journal_body(loaded), s["NEW"].hex()
+        assert s["NEW"] == body1, s["NEW"].hex()
 
         # The move list replay skips notes.
         shown = ["e2e4", journal_note("a"), "e7e8q", journal_note(""), "g8f6", None]
@@ -5898,6 +5919,7 @@ def run_journal_stj2_vectors() -> None:
             ("stj2_size76", journal_stj(JOURNAL_LOADED, body, info=b""), 4),
             ("stj2_bad_info_crc", bytes(bad_info), 4),
             ("stj2_version1", loaded_stj2[:4] + b"\x01" + loaded_stj2[5:], 4),
+            ("stj1_load_notes", journal_stj(JOURNAL_LOADED, body), 4),
             ("stj1_size108", journal_stj(JOURNAL_LOADED, body, info=JOURNAL_INFO,
                                          version=1), 4),
             ("stj2_truncated_info", loaded_stj2[:100], 4),

@@ -745,7 +745,7 @@ static const DirectParityObservation move_remote_duplicate_expected[] = {
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_REMOTE_MOVE, 4u, 1u, "e2e4" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "ACK 1 e2e4" },
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
@@ -779,6 +779,9 @@ static const DirectParityObservation move_ply_sync_expected[] = {
 };
 
 static const uint8_t local_takeback_ack[] = "ACK 1";
+static const uint8_t takeback_first_move[] = "e2e4";
+static const uint8_t takeback_tagged_ack[] = "ACK 1 TK";
+static const uint8_t takeback_uci_ack[] = "ACK 1 e2e4";
 static const uint8_t local_takeback_stale_ack[] = "ACK 2";
 static const uint8_t local_takeback_stale_nack[] = "NACK 2 BUSY";
 
@@ -790,24 +793,34 @@ static const DirectParityStep takeback_local_ack_steps[] = {
       DIRECT_PARITY_REQUEST_START, 0u },
     { start_host_ack, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(start_host_ack) - 1u), 0u, 0u, 0u },
-    { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
-      (uint8_t)(sizeof(local_move) - 1u), 0u,
+    { takeback_first_move, DIRECT_PARITY_IN_LOCAL, 1u,
+      (uint8_t)(sizeof(takeback_first_move) - 1u), 0u,
       DIRECT_PARITY_REQUEST_MOVE, 0u },
-    { local_move_ack, DIRECT_PARITY_IN_RX, 1u,
-      (uint8_t)(sizeof(local_move_ack) - 1u), 0u, 0u, 0u },
+    { local_takeback_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_takeback_ack) - 1u), 0u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_LOCAL, 1u, 0u, 1u,
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u },
     { local_takeback_stale_nack, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(local_takeback_stale_nack) - 1u), 0u, 0u, 0u },
     { local_takeback_stale_ack, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(local_takeback_stale_ack) - 1u), 0u, 0u, 0u },
-    { local_takeback_ack, DIRECT_PARITY_IN_RX, 1u,
-      (uint8_t)(sizeof(local_takeback_ack) - 1u), 0u, 0u, 0u },
+    { takeback_uci_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(takeback_uci_ack) - 1u), 0u, 0u, 0u },
+    { takeback_tagged_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(takeback_tagged_ack) - 1u), 0u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_DOMAIN, 1u, 0u, 1u,
       DIRECT_PARITY_RESULT_ACCEPTED, 0u },
     { local_move, DIRECT_PARITY_IN_LOCAL, 1u,
       (uint8_t)(sizeof(local_move) - 1u), 0u,
       DIRECT_PARITY_REQUEST_MOVE, 0u },
+    /* A delayed duplicate undo ACK must leave d2d4 pending across BUSY. */
+    { takeback_tagged_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(takeback_tagged_ack) - 1u), 0u, 0u, 0u },
+    { local_move_busy_nack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_busy_nack) - 1u), 0u, 0u, 0u },
+    { 0, DIRECT_PARITY_IN_TIMEOUT, 1u, 0u, 126u, 0u, 0u },
+    { local_move_ack, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(local_move_ack) - 1u), 0u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
 };
 
@@ -821,11 +834,11 @@ static const DirectParityObservation takeback_local_ack_expected[] = {
       "GAME START WHITE=HOST" },
     { DIRECT_PARITY_OBS_STARTED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
-      "MOVE 1 d2d4" },
+      "MOVE 1 e2e4" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
-      DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "d2d4" },
+      DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "e2e4" },
     { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE,
-      DIRECT_PARITY_REQUEST_MOVE, 2u, DIRECT_PARITY_RESULT_ACCEPTED, "d4" },
+      DIRECT_PARITY_REQUEST_MOVE, 0u, DIRECT_PARITY_RESULT_ACCEPTED, "" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 10u, 0u, "TAKEBACK 1" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 1u, "" },
@@ -834,6 +847,12 @@ static const DirectParityObservation takeback_local_ack_expected[] = {
       DIRECT_PARITY_RESULT_ACCEPTED, "" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
       "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 11u, 0u,
+      "MOVE 1 d2d4" },
+    { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_GAME_LOCAL_MOVE, 4u, 1u, "d2d4" },
+    { DIRECT_PARITY_OBS_CONTROL_RESULT, DIRECT_PARITY_LINK_NONE,
+      DIRECT_PARITY_REQUEST_MOVE, 2u, DIRECT_PARITY_RESULT_ACCEPTED, "d4" },
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
@@ -924,8 +943,8 @@ static const DirectParityObservation takeback_remote_accept_expected[] = {
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 1u, "" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 1 TK" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 1 TK" },
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
@@ -973,7 +992,7 @@ static const DirectParityObservation takeback_reject_retry_expected[] = {
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 1u, "" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 1 TK" },
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
@@ -1023,7 +1042,7 @@ static const DirectParityObservation takeback_remote_slow_answer_expected[] = {
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 1u, "" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 1" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 1 TK" },
     { DIRECT_PARITY_OBS_ENDED, DIRECT_PARITY_LINK_NONE, 0u, 0u, 0u, "" }
 };
 
@@ -1139,9 +1158,9 @@ static const DirectParityObservation takeback_latch_next_move_expected[] = {
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 2u, "" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 2" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 2 TK" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 6u, 0u, "NACK 1" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 2" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 2 TK" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_REMOTE_MOVE, 4u, 2u, "e7e5" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 2" },
@@ -1149,7 +1168,7 @@ static const DirectParityObservation takeback_latch_next_move_expected[] = {
       DIRECT_PARITY_REQUEST_TAKEBACK, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_GAME, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_GAME_TAKEBACK, 0u, 2u, "" },
-    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 5u, 0u, "ACK 2" },
+    { DIRECT_PARITY_OBS_SEND, 1u, 0u, 8u, 0u, "ACK 2 TK" },
     { DIRECT_PARITY_OBS_DECISION, DIRECT_PARITY_LINK_NONE,
       DIRECT_PARITY_REQUEST_RESET, 0u, 0u, "" },
     { DIRECT_PARITY_OBS_SEND, 1u, 0u, 9u, 0u, "ACK RESET" },

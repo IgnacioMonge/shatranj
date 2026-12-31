@@ -62,6 +62,13 @@ MQTT_HOST ?= broker.hivemq.com
 MQTT_PORT ?= 1883
 MQTT_CODE ?= NC0000
 TIME_HOST ?= time.google.com
+UPDATE_HOST ?=
+UPDATE_PORT ?= 80
+UPDATE_PATH ?= /updates
+RELEASE_UPDATE_HOST ?= ignaciomonge.gitlab.io
+RELEASE_UPDATE_PORT ?= 80
+RELEASE_UPDATE_PATH ?= /shatranjzx/updates
+RELEASE_UPDATE_REPO ?= https://gitlab.com/IgnacioMonge/shatranjzx.git
 ZX_NAME := SHATRANJ
 APP_VERSION := $(strip $(shell cat VERSION))
 ZX_ORG := 28672
@@ -89,12 +96,12 @@ SPECTRUM_SRC := src/spectrum/board/board.c \
                 src/spectrum/session/event.c \
                 src/common/protocol/mqtt_session_protocol.c \
                 src/spectrum/session/mqtt_wire.c \
+                src/spectrum/study/study.c \
                 src/spectrum/session/ping.c \
                 src/common/protocol/direct_session_protocol.c \
                 src/spectrum/session/mqtt.c \
                 src/spectrum/session/direct.c \
                 src/spectrum/transport/mqtt_publish.c \
-                src/spectrum/study/study.c \
                 src/common/protocol/game_protocol.c \
                 src/spectrum/config/session.c \
                 src/common/protocol/game_protocol_extra.c \
@@ -130,6 +137,10 @@ PGN_RESOLVE_TEST_SRC := src/common/chess/pgn_san.c src/common/chess/pgn_resolve.
                         src/common/chess/position.c tests/common/test_pgn_resolve.c
 GAME_STATS_TEST := $(BUILD_DIR)/netchesszx_game_stats_test.exe
 GAME_STATS_TEST_SRC := src/common/chess/game_stats.c src/common/stats/turn_stats.c tests/common/test_game_stats.c
+SHA256_TEST := $(BUILD_DIR)/netchesszx_sha256_test.exe
+SHA256_TEST_SRC := src/common/update/sha256.c tests/common/test_sha256.c
+UPDATE_MANIFEST_TEST := $(BUILD_DIR)/netchesszx_update_manifest_test.exe
+UPDATE_MANIFEST_TEST_SRC := src/common/update/update_manifest.c tests/common/test_update_manifest.c
 SAVEGAME_WIRE_TEST := $(BUILD_DIR)/netchesszx_savegame_wire_test.exe
 SAVEGAME_WIRE_TEST_SRC := src/common/savegame/savegame_wire.c \
                           src/common/chess/rules_compact.c \
@@ -370,6 +381,8 @@ SPECTRANEXT_LINK_TEST_SRC := tests/spectrum/test_spectranext_link.c
 ZX_TAP := $(RELEASE_DIR)/$(ZX_NAME).tap
 ZX_OVL := $(RELEASE_DIR)/$(ZX_NAME).OVL
 ZX_DAT := $(RELEASE_DIR)/$(ZX_NAME).DAT
+ZX_NET :=
+ZX_RELEASE_TAP := $(ZX_TAP)
 BUILD_DAT := $(BUILD_DIR)/$(ZX_NAME).DAT
 OVL_DEFS := $(BUILD_DIR)/overlay_defs.asm
 OVL_ATLAS_TABLE := $(BUILD_DIR)/overlay_atlas_table.asm
@@ -480,11 +493,23 @@ CLASSIC_BOOT := 1
 CLASSIC_BOOT_ASM := asm/spectrum/classic_boot.asm
 CLASSIC_BOOT_REFS_ASM := asm/spectrum/classic_boot_refs.asm
 CLASSIC_BOOT_FLAG := -DNETCHESSZX_CLASSIC_BOOT
+ZX_TAP := $(BUILD_DIR)/$(ZX_NAME).tap
+ZX_OVL := $(BUILD_DIR)/$(ZX_NAME).OVL
+ZX_DAT := $(BUILD_DIR)/$(ZX_NAME)_CLASSIC.DAT
+ZX_NET := $(BUILD_DIR)/$(ZX_NAME).NET
+ZX_RELEASE_TAP := $(RELEASE_DIR)/$(ZX_NAME).tap
 ifeq ($(filter $(CLASSIC_BOOT_REFS_ASM),$(RESIDENT_EXTRA_ASM)),)
 override RESIDENT_EXTRA_ASM += $(CLASSIC_BOOT_REFS_ASM)
 endif
 endif
-COMPUTER_SRC := tools/build_cx5.py $(wildcard asm/chess/cx5/*)
+CX_ENGINE_DIR := asm/vendor/cx-engine
+CX_TOOLS := $(CX_ENGINE_DIR)/tools
+CX_NNUE := $(CX_ENGINE_DIR)/src/accel/next_nnue
+COMPUTER_SRC := tools/build_cx5.py $(CX_TOOLS)/build_engine.py \
+	$(wildcard $(CX_ENGINE_DIR)/src/*.inc $(CX_ENGINE_DIR)/src/*/*.inc \
+	           $(CX_ENGINE_DIR)/src/*/*/*.inc $(CX_ENGINE_DIR)/targets/shatranj/*)
+# Bind the generated engine instead of scanning the submodule's lab and local builds.
+ATLAS_BINDING_EXCLUDES += --binding-exclude $(CX_ENGINE_DIR)
 COMPUTER_ASM := asm/spectrum/computer_bridge.asm
 ifneq ($(filter 1 spectranext next,$(CLASSIC_BOOT) $(NET_BACKEND) $(UART_BACKEND)),)
 ifeq ($(filter asm/spectrum/computer_bridge.asm,$(RESIDENT_EXTRA_ASM)),)
@@ -496,11 +521,11 @@ ifneq ($(filter 1 spectranext,$(CLASSIC_BOOT) $(NET_BACKEND)),)
 COMPUTER_BIN := $(BUILD_DIR)/computer.bin
 COMPUTER_INC := $(BUILD_DIR)/cx5_$(if $(filter spectranext,$(NET_BACKEND)),spxn,classic).inc
 RESIDENT_INCLUDE_DEPS += $(COMPUTER_INC) asm/spectrum/computer_level.inc
-ATLAS_BINDING_PATHS += tools/build_cx5.py asm/chess/cx5
-ATLAS_BINDING_DEPS += $(COMPUTER_SRC)
+ATLAS_BINDING_PATHS += tools/build_cx5.py $(COMPUTER_BIN)
+ATLAS_BINDING_DEPS += $(COMPUTER_BIN)
 endif
 RESIDENT_INCLUDE_DEPS += $(AUDIO_ASM) asm/spectrum/setup_state.inc asm/spectrum/timer_roll.asm asm/spectrum/taboption.asm asm/spectrum/timer_roll_layout.inc
-RESIDENT_INCLUDE_DEPS += asm/app/overlay_layout.inc asm/esxdos/classic_bank_layout.inc asm/app/turn_stats_layout.inc
+RESIDENT_INCLUDE_DEPS += asm/app/overlay_layout.inc asm/esxdos/classic_bank_layout.inc asm/esxdos/classic_div_layout.inc asm/app/turn_stats_layout.inc
 RESIDENT_INCLUDE_DEPS += asm/app/board3d_caps.inc asm/app/setup_rows.inc asm/app/setup_rows_layout.inc \
                          asm/spectrum/board3d_ula.inc asm/spectrum/board3d_ula_spxn.inc asm/ula3d/board3d_ula_contract.inc
 JOURNAL_ASM := asm/spectrum/journal.asm
@@ -521,6 +546,32 @@ override RESIDENT_EXTRA_ASM += $(JOURNAL_ASM)
 endif
 else
 override RESIDENT_EXTRA_ASM := $(filter-out $(JOURNAL_ASM),$(RESIDENT_EXTRA_ASM))
+endif
+UPDATE_BRIDGE_ASM := asm/spectrum/update_bridge.asm
+UPDATE_SRC := tools/build_updater.py \
+              src/spectrum/update/update_classic.c \
+              src/spectrum/update/update_next_fetch.c \
+              src/spectrum/update/update_next_check.c \
+              src/spectrum/update/update_next_verify.c \
+              src/common/update/update_manifest.c \
+              src/spectrum/update/update_ui.inc \
+              src/spectrum/update/update_swap.inc \
+              src/spectrum/update/update_shared.h \
+              asm/update/entry_classic.asm \
+              asm/update/entry_next_fetch.asm \
+              asm/update/entry_next_check.asm \
+              asm/update/entry_next_verify.asm \
+              asm/update/esx_cwd_io.asm \
+              asm/update/sha256_z80.asm \
+              asm/update/sha256_next_fast.asm \
+              asm/update/update_manifest_z80.asm \
+              asm/update/upd_http_z80.asm
+UPDATE_ENABLED_ASM_FLAG :=
+ifneq ($(filter 1 next,$(CLASSIC_BOOT) $(UART_BACKEND)),)
+ifeq ($(filter $(UPDATE_BRIDGE_ASM),$(RESIDENT_EXTRA_ASM)),)
+override RESIDENT_EXTRA_ASM += $(UPDATE_BRIDGE_ASM)
+endif
+UPDATE_ENABLED_ASM_FLAG := -DNETCHESSZX_UPDATE_ENABLED=$(if $(strip $(UPDATE_HOST)),1,0)
 endif
 RESIDENT_INCLUDE_DEPS ?=
 UX_ASM_INCLUDES := asm/app/board_hints_contract.inc asm/app/board_hints_show.inc \
@@ -642,7 +693,8 @@ NEXT_COMPUTER_BIN := $(NEXT_NEX_BUILD_DIR)/cx5_next.bin
 NEXT_COMPUTER_INC := $(NEXT_NEX_BUILD_DIR)/cx5_next.inc
 NEXT_KPK_BIN := $(NEXT_NEX_BUILD_DIR)/kpk.bin
 NEXT_NN32_BIN := $(NEXT_NEX_BUILD_DIR)/nn32.bin
-OPENING_BOOK_TSV := tools/opening_book.tsv
+OPENING_BOOK_TSV := $(CX_ENGINE_DIR)/src/book/opening_book.tsv
+OPENING_BOOK_DEPS := $(OPENING_BOOK_TSV) $(CX_TOOLS)/pack_opening_book.py $(CX_TOOLS)/build_engine.py
 OPENING_BOOK_INC := asm/spectrum/computer_book.inc
 NEXT_OPENING_BOOK_BIN := $(NEXT_NEX_BUILD_DIR)/opening_book.bin
 NEXT_THINK_ASM := asm/next/think_page.asm
@@ -690,7 +742,7 @@ NEXT_ABOUT_PIXELS_OFFSET := 49152
 ZX_NEX := $(NEXT_NEX_RELEASE_DIR)/$(ZX_NAME).nex
 
 ZX_CLIB := sdcc_iy
-ZX_ASMFLAGS := -DNETCHESSZX_SDCC_IY $(JOURNAL_FLAG) $(RECOVERY_FLAG) $(JOURNAL_HOOK_FLAG) $(STJ_SAVELOAD_FLAG) $(CLASSIC_BOOT_FLAG)
+ZX_ASMFLAGS := -DNETCHESSZX_SDCC_IY $(JOURNAL_FLAG) $(RECOVERY_FLAG) $(JOURNAL_HOOK_FLAG) $(STJ_SAVELOAD_FLAG) $(CLASSIC_BOOT_FLAG) $(UPDATE_ENABLED_ASM_FLAG)
 ifeq ($(NET_BACKEND),spectranext)
 # No overlay calls the adapter's esx_freplace (saves use spxf_replace_atomic),
 # so every overlay copy of xfs_compat.asm leaves it out.
@@ -846,7 +898,8 @@ OVERLAY_SRC := $(wildcard asm/overlay/*/*.asm asm/overlay/*/*.inc) \
 NEXT_NEX_CONFIG_STAMP := $(NEXT_NEX_BUILD_DIR)/nex_config.json
 NEXT_NEX_INPUTS := Makefile $(SPECTRUM_SRC) $(SPECTRUM_HEADERS) $(OVERLAY_SRC) \
                    $(SCREEN_INCLUDE_DEPS) $(UI_LAYOUT_INPUTS) \
-                   $(SHRINK_ASM) $(EDIT_FIELD_ASM) $(SAN_ASM) $(EDITOR_STATE_ASM) $(JOURNAL_ASM) \
+                   $(SHRINK_ASM) $(FRAME_CLOCK_ASM) $(EDIT_FIELD_ASM) $(SAN_ASM) $(EDITOR_STATE_ASM) $(JOURNAL_ASM) \
+                   $(UPDATE_SRC) \
                    $(RESIDENT_INCLUDE_DEPS) \
                    asm/spectrum/screen.asm asm/spectrum/text.asm \
                    $(NEXT_OVERLAY_LOADER_ASM) $(NEXT_RESIDENT_ASM) $(COMPUTER_ASM) \
@@ -928,6 +981,12 @@ test: pgn-test
 
 $(GAME_STATS_TEST): $(GAME_STATS_TEST_SRC) src/common/chess/game_stats.h src/common/stats/turn_stats.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(GAME_STATS_TEST_SRC) -o $@
+
+$(SHA256_TEST): $(SHA256_TEST_SRC) src/common/update/sha256.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(SHA256_TEST_SRC) -o $@
+
+$(UPDATE_MANIFEST_TEST): $(UPDATE_MANIFEST_TEST_SRC) src/common/update/update_manifest.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(UPDATE_MANIFEST_TEST_SRC) -o $@
 
 .PHONY: game-stats-test
 game-stats-test: $(GAME_STATS_TEST)
@@ -1516,8 +1575,8 @@ host-test-bins:
 
 # Independent scripts `make test` runs concurrently; its other Python lines stay serial.
 HOST_PY_TESTS := $(addprefix tests/tools/test_,$(addsuffix .py,run_parallel check_layering \
-                 check_transport_contract tap_image classic_boot classic_boot_3d classic_piece_cache classic_div_cache setup_view ula_piece_selector \
-                 graphics_layout build_overlays bool_copt next_flip_sprite_slots next_graphics_bank \
+                 check_transport_contract tap_image pack_single_tap classic_boot classic_boot_3d classic_piece_cache classic_div_cache setup_view ula_piece_selector \
+                 graphics_layout build_overlays build_update_feed publish_update_feed sha256_z80 c2asm_update_manifest updater_z80 bool_copt next_flip_sprite_slots next_graphics_bank \
                  next_overlay_pages next_board_theme_rgb333 spectrum_asm_vectors saveload_overwrite \
                  next_zx0_bounds log_render_tail board_draw_loops resident_entry_tails gui_log_index \
                  board_reset_kernel ping_kernel restore_kernels \
@@ -1526,11 +1585,11 @@ HOST_PY_TESTS := $(addprefix tests/tools/test_,$(addsuffix .py,run_parallel chec
                  timer_roll_start frame_clock_im2 frame_time_catchup audio_cues clock_shift_z80 \
                  session_deadline_z80 editor_append_hot direct_queue_pop \
                  classic_overlay_dispatch spectranext_paging spxn_view3d uartzx ula_3d_kernel ula_3d_floor ula_3d_sheet \
-                 xfs_overlay_adapters))
+                 xfs_overlay_adapters e2e_mqtt_broker next_3d_assets))
 
-test: tests/tools/run_parallel.py
+test: tests/tools/run_parallel.py $(TRAMAZX)
 test: overlay-header-check tests/tools/test_check_layering.py tests/tools/test_check_transport_contract.py tools/check_transport_contract.py tests/tools/test_classic_boot.py tests/tools/test_frame_clock_im2.py tests/tools/test_frame_time_catchup.py tests/tools/test_session_deadline_z80.py tests/tools/test_editor_append_hot.py tests/tools/test_direct_queue_pop.py tests/tools/test_recovery.py tests/tools/test_recovery_capture.py tests/tools/test_recovery_spectranext.py tests/tools/test_roller_source.py tests/tools/test_build_spectranext_pages.py tests/tools/xfs_model.py $(TIME_60_TEST) $(GUI_TIMER_60_TEST) $(SESSION_TRANSITIONS_TEST) $(SESSION_MQTT_PARITY_NEXT_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST) $(TIME_RUNTIME_TEST) $(TIME_RUNTIME_60_TEST)
-test: host-test-bins $(UART_PLATFORM_NEXT_TEST) $(MQTT_STREAM_NEXT_TEST) $(RULES_TEST) $(MOVE_COORDS_TEST) $(SAVEGAME_WIRE_TEST) $(RECOVERY_CAPTURE_TEST) $(JOURNAL_TEST) $(BOARD_TEST) $(RULES_COMPACT_PERFT_TEST) $(MQTT_TEST) $(MQTT_STREAM_TEST) $(GAME_PROTOCOL_TEST) $(MQTT_SESSION_PROTOCOL_TEST) $(DIRECT_SESSION_PROTOCOL_TEST) $(SESSION_CORE_TEST) $(SESSION_MQTT_PARITY_TEST) $(SESSION_MQTT_PARITY_60_TEST) $(SESSION_DIRECT_CORE_TEST) $(SESSION_DIRECT_PARITY_TEST) $(SESSION_DIRECT_PARITY_NEXT_TEST) $(SESSION_DIRECT_PARITY_NEXT_60_TEST) $(SESSION_SPECTRUM_PAIR_TEST) $(ESP_AT_TEST) $(ESP_AT_NEXT_TEST) $(UART_PLATFORM_TEST) $(DIRECT_IPD_TEST) $(SESSION_CONFIG_TEST) $(APP_CONFIG_FORMAT_TEST) $(CONFIG_OVERLAY_TEST) $(SESSION_PING_TEST) $(SESSION_PING_NEXT_TEST) $(SESSION_POLL_TEST) $(SESSION_POLL_60_TEST) $(SESSION_DIRECT_TEST) $(SESSION_EVENT_TEST) $(SESSION_MQTT_TEST) $(SESSION_OUTGOING_TEST) $(STATUS_OVERLAY_TEST) $(GUI_LOG_TEST) $(TIME_TEST) $(GUI_TIMER_TEST) $(FILEUI_POLICY_TEST) $(FILEUI_KEYS_TEST) tests/tools/test_gen_assets_about.py tests/tools/test_next_flip_sprite_slots.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tests/tools/test_next_board_theme_rgb333.py tests/tools/test_tap_image.py tests/tools/test_build_overlays.py tests/tools/test_spectrum_asm_vectors.py tests/tools/test_journal_hook.py tests/tools/test_journal_link.py tests/tools/test_stj_read.py tests/tools/test_setup_flow.py tests/tools/test_setup_port.py tests/spectrum/rules_asm_vector.asm asm/overlay/rules/rules_stub.asm tests/spectrum/proto_copy_token_vector.asm tests/spectrum/timer_tick_vector.asm tests/spectrum/mqtt_connect_vector.asm tests/spectrum/setup_visible_vector.asm tests/spectrum/edit_field_vector.asm tests/spectrum/edit_buf_vector.asm tests/spectrum/gui_log_notify_vector.asm tests/spectrum/gui_log_chat_vector.asm tests/spectrum/san_vector.asm tests/spectrum/streq_vector.asm
+test: host-test-bins $(SHA256_TEST) $(UPDATE_MANIFEST_TEST) $(UART_PLATFORM_NEXT_TEST) $(MQTT_STREAM_NEXT_TEST) $(RULES_TEST) $(MOVE_COORDS_TEST) $(SAVEGAME_WIRE_TEST) $(RECOVERY_CAPTURE_TEST) $(JOURNAL_TEST) $(BOARD_TEST) $(RULES_COMPACT_PERFT_TEST) $(MQTT_TEST) $(MQTT_STREAM_TEST) $(GAME_PROTOCOL_TEST) $(MQTT_SESSION_PROTOCOL_TEST) $(DIRECT_SESSION_PROTOCOL_TEST) $(SESSION_CORE_TEST) $(SESSION_MQTT_PARITY_TEST) $(SESSION_MQTT_PARITY_60_TEST) $(SESSION_DIRECT_CORE_TEST) $(SESSION_DIRECT_PARITY_TEST) $(SESSION_DIRECT_PARITY_NEXT_TEST) $(SESSION_DIRECT_PARITY_NEXT_60_TEST) $(SESSION_SPECTRUM_PAIR_TEST) $(ESP_AT_TEST) $(ESP_AT_NEXT_TEST) $(UART_PLATFORM_TEST) $(DIRECT_IPD_TEST) $(SESSION_CONFIG_TEST) $(APP_CONFIG_FORMAT_TEST) $(CONFIG_OVERLAY_TEST) $(SESSION_PING_TEST) $(SESSION_PING_NEXT_TEST) $(SESSION_POLL_TEST) $(SESSION_POLL_60_TEST) $(SESSION_DIRECT_TEST) $(SESSION_EVENT_TEST) $(SESSION_MQTT_TEST) $(SESSION_OUTGOING_TEST) $(STATUS_OVERLAY_TEST) $(GUI_LOG_TEST) $(TIME_TEST) $(GUI_TIMER_TEST) $(FILEUI_POLICY_TEST) $(FILEUI_KEYS_TEST) tests/tools/test_gen_assets_about.py tests/tools/test_next_flip_sprite_slots.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tests/tools/test_next_board_theme_rgb333.py tests/tools/test_tap_image.py tests/tools/test_pack_single_tap.py tests/tools/test_build_overlays.py tests/tools/test_spectrum_asm_vectors.py tests/tools/test_journal_hook.py tests/tools/test_journal_link.py tests/tools/test_stj_read.py tests/tools/test_setup_flow.py tests/tools/test_setup_port.py tests/spectrum/rules_asm_vector.asm asm/overlay/rules/rules_stub.asm tests/spectrum/proto_copy_token_vector.asm tests/spectrum/timer_tick_vector.asm tests/spectrum/mqtt_connect_vector.asm tests/spectrum/setup_visible_vector.asm tests/spectrum/edit_field_vector.asm tests/spectrum/edit_buf_vector.asm tests/spectrum/gui_log_notify_vector.asm tests/spectrum/gui_log_chat_vector.asm tests/spectrum/san_vector.asm tests/spectrum/streq_vector.asm
 	"$(PYTHON)" -m unittest discover -s tests/tools -p "test_gen_assets_about.py"
 	"$(PYTHON)" -m unittest discover -s tests/tools -p "test_gen_help_pack.py"
 	"$(PYTHON)" -m unittest tests.tools.test_direct_burst_probe
@@ -1539,6 +1598,8 @@ test: host-test-bins $(UART_PLATFORM_NEXT_TEST) $(MQTT_STREAM_NEXT_TEST) $(RULES
 	$(RUN_TESTS) $(HOST_PY_TESTS)
 	"$(PYTHON)" -c "import runpy; [f() for p in ('tests/tools/test_setup_flow.py','tests/tools/test_setup_port.py') for n,f in sorted(runpy.run_path(p).items()) if n.startswith('test_')]"
 	./$(RULES_TEST)
+	./$(SHA256_TEST)
+	./$(UPDATE_MANIFEST_TEST)
 	./$(MOVE_COORDS_TEST)
 	./$(SAVEGAME_WIRE_TEST)
 	./$(RECOVERY_CAPTURE_TEST)
@@ -1611,9 +1672,13 @@ resident-objects:
 	@$(MAKE) --no-print-directory -j$(HOST_JOBS) HOST_BINS_PARALLEL=1 $(RESIDENT_OBJS)
 
 tap: resident-objects
+ifeq ($(CLASSIC_BOOT),1)
+tap: $(ZX_RELEASE_TAP)
+else
 tap: $(ZX_TAP)
 tap: $(ZX_OVL)
 tap: $(ZX_DAT)
+endif
 
 tap-divmmc:
 	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=divmmc tap
@@ -1707,11 +1772,11 @@ $(NEXT_3D_KERNEL): $(NEXT_3D_ASSETS) asm/next/board3d_bank.asm asm/next/board3d_
 $(NEXT_COMPUTER_BIN) $(NEXT_COMPUTER_INC) &: $(COMPUTER_SRC) tools/gen_overlay_defs.py FORCE
 	"$(PYTHON)" tools/build_cx5.py $(NEXT_COMPUTER_BIN) --target next --include $(NEXT_COMPUTER_INC) $(CX5_FLAGS)
 
-$(NEXT_KPK_BIN): tools/gen_kpk.py | $(NEXT_NEX_BUILD_DIR)
-	"$(PYTHON)" tools/gen_kpk.py $@
+$(NEXT_KPK_BIN): $(CX_TOOLS)/gen_kpk.py | $(NEXT_NEX_BUILD_DIR)
+	"$(PYTHON)" $(CX_TOOLS)/gen_kpk.py $@
 
-$(NEXT_NN32_BIN): tools/gen_nn32.py asm/chess/cx5/nn32.asm asm/chess/cx5/q_g3_ob4_kb2.bin | $(NEXT_NEX_BUILD_DIR)
-	"$(PYTHON)" tools/gen_nn32.py $@ --assembler "$(Z80ASM)" --stack-ok 0x6eff
+$(NEXT_NN32_BIN): $(CX_TOOLS)/gen_nn32.py $(CX_TOOLS)/build_engine.py $(CX_NNUE)/nn128_kernel.asm $(CX_NNUE)/nn128_cold.asm $(CX_NNUE)/cx2_3xH128_qsplit.nqv3 | $(NEXT_NEX_BUILD_DIR)
+	"$(PYTHON)" $(CX_TOOLS)/gen_nn32.py $@ --assembler "$(Z80ASM)" --stack-ok 0x6eff
 
 $(ZX_NEX): $(NEXT_3D_ASSETS) $(NEXT_3D_KERNEL) $(NEXT_COMPUTER_BIN) $(NEXT_COMPUTER_INC) $(NEXT_KPK_BIN) $(NEXT_NN32_BIN) $(NEXT_THINK_ASM) $(THINK_RING) $(THINK_CORE) $(NEXT_BADGE) $(NEXT_LOGO)
 
@@ -1725,6 +1790,10 @@ $(NEXT_NEX_CONFIG_STAMP): FORCE tools/write_build_config.py Makefile
 		--value "MQTT_HOST=$(MQTT_HOST)" \
 		--value "MQTT_PORT=$(MQTT_PORT)" \
 		--value "MQTT_CODE=$(MQTT_CODE)" \
+		--value "UPDATE_HOST=$(UPDATE_HOST)" \
+		--value "UPDATE_PORT=$(UPDATE_PORT)" \
+		--value "UPDATE_PATH=$(UPDATE_PATH)" \
+		--value "APP_VERSION=$(APP_VERSION)" \
 		--value "ZX_EXTRA_CFLAGS=$(ZX_EXTRA_CFLAGS)" \
 		--value "MAX_ALLOCS_PER_NODE=$(MAX_ALLOCS_PER_NODE)" \
 		--value "ZCC=$(ZCC)" \
@@ -1736,8 +1805,12 @@ $(NEXT_NEX_CONFIG_STAMP): FORCE tools/write_build_config.py Makefile
 		--value "NEXT_EXTENSION_FREE_MIN=$(NEXT_EXTENSION_FREE_MIN)" \
 		--value "NEXT_MIN_SP_GAP=$(NEXT_MIN_SP_GAP)"
 
-$(ZX_NEX): $(NEXT_NEX_CONFIG_STAMP) $(NEXT_NEX_INPUTS) $(OPENING_BOOK_TSV) $(OPENING_BOOK_INC) tools/pack_opening_book.py tools/gen_next_nex.py tools/gen_next_graphics_defs.py tools/next_bundle_codec.py tests/tools/test_next_bundle_codec.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tools/check_overlay_entry_abi.py docs/overlay_capabilities.json tests/tools/test_next_paging.py tests/tools/test_next_board_theme_rgb333.py tools/make_about_nxi.py $(ASM_DATA_TOOL) $(NEXT_GRAPHICS_BANK_ASM) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES) $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PAL_BIN) $(NEXT_ABOUT_NXI_SRC)
-	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=next OVERLAY_LOADER_ASM=$(NEXT_OVERLAY_LOADER_ASM) RESIDENT_EXTRA_ASM='$(NEXT_RESIDENT_ASM)' RESIDENT_INCLUDE_DEPS='$(RESIDENT_INCLUDE_DEPS) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES)' SCREEN_ASM=asm/next/screen.asm ZX_ORG=$(NEXT_ZX_ORG) OVERLAY_BLOCK_SIZE=8192 OVERLAY_SIZE_LIMIT=4096 ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT -Ca-DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT_RESIDENT' ATLAS_SEED_PROFILE=next ATLAS_EXTRA='RECOVERY $(STUDY_OVERLAYS)' JOURNAL_HOOK=1 STJ_SAVELOAD=1 BUILD_DIR=$(NEXT_NEX_BUILD_DIR) RELEASE_DIR=$(NEXT_NEX_STAGE_DIR) LOWMEM_LAYOUT=next tap
+NEXT_UPDATE_FETCH_BIN := $(NEXT_NEX_BUILD_DIR)/next_upd_fetch.bin
+NEXT_UPDATE_CHECK_BIN := $(NEXT_NEX_BUILD_DIR)/next_upd_check.bin
+NEXT_UPDATE_VERIFY_BIN := $(NEXT_NEX_BUILD_DIR)/next_upd_verify.bin
+
+$(ZX_NEX): $(NEXT_NEX_CONFIG_STAMP) $(NEXT_NEX_INPUTS) $(OPENING_BOOK_DEPS) $(OPENING_BOOK_INC) tools/gen_next_nex.py tools/gen_next_graphics_defs.py tools/next_bundle_codec.py tests/tools/test_next_bundle_codec.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tools/check_overlay_entry_abi.py docs/overlay_capabilities.json tests/tools/test_next_paging.py tests/tools/test_next_board_theme_rgb333.py tools/make_about_nxi.py $(ASM_DATA_TOOL) $(NEXT_GRAPHICS_BANK_ASM) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES) $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PAL_BIN) $(NEXT_ABOUT_NXI_SRC)
+	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=next APP_VERSION='$(APP_VERSION)' UPDATE_HOST='$(UPDATE_HOST)' UPDATE_PORT='$(UPDATE_PORT)' UPDATE_PATH='$(UPDATE_PATH)' OVERLAY_LOADER_ASM=$(NEXT_OVERLAY_LOADER_ASM) RESIDENT_EXTRA_ASM='$(NEXT_RESIDENT_ASM)' RESIDENT_INCLUDE_DEPS='$(RESIDENT_INCLUDE_DEPS) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES)' SCREEN_ASM=asm/next/screen.asm ZX_ORG=$(NEXT_ZX_ORG) OVERLAY_BLOCK_SIZE=8192 OVERLAY_SIZE_LIMIT=4096 ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT -Ca-DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT_RESIDENT' ATLAS_SEED_PROFILE=next ATLAS_EXTRA='RECOVERY $(STUDY_OVERLAYS)' JOURNAL_HOOK=1 STJ_SAVELOAD=1 BUILD_DIR=$(NEXT_NEX_BUILD_DIR) RELEASE_DIR=$(NEXT_NEX_STAGE_DIR) LOWMEM_LAYOUT=next tap
 	"$(PYTHON)" tools/make_about_nxi.py $(NEXT_ABOUT_NXI_SRC) $(NEXT_UI_ASSET_ASM) $(NEXT_ABOUT_NXI)
 	$(RUN_TESTS) "tests/tools/test_next_bundle_codec.py --zx0 '$(NEXT_ZX0)'" \
 		tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py \
@@ -1754,10 +1827,11 @@ $(ZX_NEX): $(NEXT_NEX_CONFIG_STAMP) $(NEXT_NEX_INPUTS) $(OPENING_BOOK_TSV) $(OPE
 	fi; \
 	graphics_free=$$(( $(NEXT_GRAPHICS_BANK_LIMIT) - graphics_size )); \
 	printf "[OK] Next extension bank: $$graphics_size/$(NEXT_GRAPHICS_BANK_LIMIT) bytes ($$graphics_free free)\n"
-	"$(PYTHON)" tools/pack_opening_book.py $(OPENING_BOOK_TSV) $(NEXT_OPENING_BOOK_BIN)
+	"$(PYTHON)" $(CX_TOOLS)/pack_opening_book.py $(OPENING_BOOK_TSV) $(NEXT_OPENING_BOOK_BIN)
 	"$(PYTHON)" tools/gen_next_graphics_defs.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map $(NEXT_THINK_SYMBOLS) > $(NEXT_THINK_DEFS)
 	$(ZX_Z80ASM) -b -m -I=$(NEXT_NEX_BUILD_DIR) -O=$(NEXT_NEX_BUILD_DIR) -o=$(NEXT_THINK_BIN) $(NEXT_THINK_ASM)
-	"$(PYTHON)" tools/gen_next_nex.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --boot-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_next_boot.bin --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --overlay-offset $(NEXT_OVERLAY_OFFSET) --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --out $(ZX_NEX) --org $(NEXT_ZX_ORG) --bundle-bank-base $(NEXT_BUNDLE_BANK_BASE) --raw-bank-base $(NEXT_RAW_BANK_BASE) --max-bundle-banks $(NEXT_MAX_BUNDLE_BANKS) --zx0 "$(NEXT_ZX0)" --dat-offset $(NEXT_BUNDLE_DAT_OFFSET) --sprite-patterns $(NEXT_SPRITE_BIN) --sprite-offset $(NEXT_SPRITE_OFFSET) --sprite-pal $(NEXT_SPRITE_PAL_BIN) --sprite-pal-offset $(NEXT_SPRITE_PAL_OFFSET) --about-nxi $(NEXT_ABOUT_NXI) --about-pal-offset $(NEXT_ABOUT_PAL_OFFSET) --about-pixels-offset $(NEXT_ABOUT_PIXELS_OFFSET) --graphics-bank $(NEXT_GRAPHICS_BANK_BIN) --graphics-bank-offset $(NEXT_GRAPHICS_BANK_OFFSET) --graphics-bank-org $(NEXT_GRAPHICS_BANK_ORG) --board3d-assets $(NEXT_3D_ASSETS) --board3d-kernel $(NEXT_3D_KERNEL) --computer-image $(NEXT_COMPUTER_BIN) --computer-think $(NEXT_THINK_BIN) --computer-kpk $(NEXT_KPK_BIN) --computer-nn32 $(NEXT_NN32_BIN) --badge $(NEXT_BADGE) --logo $(NEXT_LOGO)
+	"$(PYTHON)" tools/build_updater.py --target next --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --build-dir $(NEXT_NEX_BUILD_DIR) --out-fetch $(NEXT_UPDATE_FETCH_BIN) --out-check $(NEXT_UPDATE_CHECK_BIN) --out-verify $(NEXT_UPDATE_VERIFY_BIN) --version "$(APP_VERSION)" --update-host "$(UPDATE_HOST)" --update-port "$(UPDATE_PORT)" --update-path "$(UPDATE_PATH)" --zcc "$(ZCC)" --z80asm "$(Z80ASM)" --max-allocs-per-node "$(MAX_ALLOCS_PER_NODE)"
+	"$(PYTHON)" tools/gen_next_nex.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --boot-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_next_boot.bin --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --overlay-offset $(NEXT_OVERLAY_OFFSET) --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --out $(ZX_NEX) --org $(NEXT_ZX_ORG) --bundle-bank-base $(NEXT_BUNDLE_BANK_BASE) --raw-bank-base $(NEXT_RAW_BANK_BASE) --max-bundle-banks $(NEXT_MAX_BUNDLE_BANKS) --zx0 "$(NEXT_ZX0)" --dat-offset $(NEXT_BUNDLE_DAT_OFFSET) --sprite-patterns $(NEXT_SPRITE_BIN) --sprite-offset $(NEXT_SPRITE_OFFSET) --sprite-pal $(NEXT_SPRITE_PAL_BIN) --sprite-pal-offset $(NEXT_SPRITE_PAL_OFFSET) --about-nxi $(NEXT_ABOUT_NXI) --about-pal-offset $(NEXT_ABOUT_PAL_OFFSET) --about-pixels-offset $(NEXT_ABOUT_PIXELS_OFFSET) --graphics-bank $(NEXT_GRAPHICS_BANK_BIN) --graphics-bank-offset $(NEXT_GRAPHICS_BANK_OFFSET) --graphics-bank-org $(NEXT_GRAPHICS_BANK_ORG) --board3d-assets $(NEXT_3D_ASSETS) --board3d-kernel $(NEXT_3D_KERNEL) --computer-image $(NEXT_COMPUTER_BIN) --computer-think $(NEXT_THINK_BIN) --computer-kpk $(NEXT_KPK_BIN) --computer-nn32 $(NEXT_NN32_BIN) --badge $(NEXT_BADGE) --logo $(NEXT_LOGO) --update-fetch-bin $(NEXT_UPDATE_FETCH_BIN) --update-check-bin $(NEXT_UPDATE_CHECK_BIN) --update-verify-bin $(NEXT_UPDATE_VERIFY_BIN)
 
 NEXT_SIZE_BASELINE := docs/size_report.next.baseline.json
 NEXT_SIZE_ARGS := --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).tap --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --overlay-sizes $(NEXT_NEX_BUILD_DIR)/overlay_sizes.json --output $(NEXT_SIZE_REPORT) --org $(NEXT_ZX_ORG) --min-sp-gap $(NEXT_MIN_SP_GAP)
@@ -1801,14 +1875,14 @@ abi-check: abi-next-check tap tools/gen_abi_manifest.py tools/gen_overlay_defs.p
 	"$(PYTHON)" tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --target classic --output $(ABI_MANIFEST) --baseline $(ABI_BASELINE) --fail-on-missing-baseline $(ABI_CHECK_FLAGS)
 
 size-report: tap tools/gen_size_report.py | $(BUILD_DIR)
-	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_RELEASE_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT)
 
 size-baseline: tap tools/gen_size_report.py | $(BUILD_DIR)
-	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --write-baseline $(SIZE_BASELINE)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_RELEASE_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --write-baseline $(SIZE_BASELINE)
 
 size-check: tap tools/gen_size_report.py tools/check_cpu_lent_ram.py | $(BUILD_DIR)
 	"$(PYTHON)" tools/check_cpu_lent_ram.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --org $(ZX_ORG) --target classic --overlay-dir $(BUILD_DIR)/ovl
-	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --baseline $(SIZE_BASELINE) --fail-on-missing-baseline $(SIZE_CHECK_FLAGS)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_RELEASE_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --baseline $(SIZE_BASELINE) --fail-on-missing-baseline $(SIZE_CHECK_FLAGS)
 
 # One overlay against an existing Classic/Next/SpectraNext map. Does not
 # relink TAP or pack the atlas. OVERLAY is the atlas name (SETUP, GUI_LOG, ...).
@@ -1823,7 +1897,7 @@ overlay-size: $(BUILD_CONFIG_STAMP) $(UI_LAYOUT_ASM) $(SPXN_XFS_OVERLAY_ASM)
 release-check:
 	@$(MAKE) MAX_ALLOCS_PER_NODE=50000 full-check
 
-.PHONY: release-check preflight linked-check firmware-check uartzx-check uartzx-updates
+.PHONY: release-check preflight linked-check firmware-check uartzx-check uartzx-updates cx-engine-check cx-engine-update
 
 # Fails in a second what would otherwise stop full-check minutes into the gate.
 uartzx-check:
@@ -1833,6 +1907,18 @@ uartzx-updates: uartzx-check
 	git -C asm/vendor/uartzx fetch origin main
 	git -C asm/vendor/uartzx log --oneline HEAD..FETCH_HEAD
 
+cx-engine-check:
+	@test -f $(CX_TOOLS)/build_engine.py -a -f $(CX_ENGINE_DIR)/targets/shatranj/layout.asm || { echo "[ERR] Initialize cx-engine: git submodule update --init --recursive" >&2; exit 1; }
+
+cx-engine-update:
+	@test -e $(CX_ENGINE_DIR)/.git || git submodule update --init -- $(CX_ENGINE_DIR)
+	@git -C $(CX_ENGINE_DIR) diff-index --quiet HEAD -- || { echo "[ERR] Local cx-engine changes. Preserve them before updating." >&2; exit 1; }
+	git -C $(CX_ENGINE_DIR) fetch origin main
+	git -C $(CX_ENGINE_DIR) merge-base --is-ancestor HEAD FETCH_HEAD
+	git -C $(CX_ENGINE_DIR) merge --ff-only FETCH_HEAD
+	git diff --submodule=short HEAD -- $(CX_ENGINE_DIR)
+
+tap nex preflight test: cx-engine-check
 tap nex preflight: uartzx-check
 
 preflight:
@@ -1851,7 +1937,7 @@ full-check: preflight module-guards test c2asm-test rules-oracle firmware-check
 linked-check: tap nex
 	$(RUN_TESTS) "tests/tools/test_opening_book.py" \
 		"tests/tools/test_nn32_kernel.py" \
-		"tests/tools/test_classic_unpack.py $(BUILD_DIR) $(ZX_TAP)" \
+		"tests/tools/test_classic_unpack.py $(BUILD_DIR) $(ZX_RELEASE_TAP)" \
 		"tests/tools/test_computer_play.py $(BUILD_DIR) $(RELEASE_DIR) --targets classic next" \
 		"tests/tools/test_move_display_z80.py $(BUILD_DIR) $(NEXT_NEX_BUILD_DIR)" \
 		"tests/tools/test_end_game_over_z80.py $(BUILD_DIR)" \
@@ -1946,6 +2032,29 @@ ifeq ($(HOST_UNAME),Darwin)
 endif
 
 
+UPDATE_FEED_DIR ?= $(BUILD_DIR)/update-feed
+UPDATE_PUBLISH_FLAGS ?=
+.PHONY: release-spectrum update-feed update-feed-dry-run update-feed-publish update-feed-verify
+# Build release Classic + Next binaries with the GitLab updater endpoint embedded
+# and stage build/update-feed without altering default dev/CI UPDATE_HOST= baselines.
+release-spectrum:
+	$(MAKE) MAX_ALLOCS_PER_NODE=50000 UPDATE_HOST='$(RELEASE_UPDATE_HOST)' UPDATE_PORT='$(RELEASE_UPDATE_PORT)' UPDATE_PATH='$(RELEASE_UPDATE_PATH)' tap size-check nex nex-size-report abi-check linked-check
+	"$(PYTHON)" tools/build_update_feed.py --version $(APP_VERSION) --out-dir "$(UPDATE_FEED_DIR)" --classic-dir "$(RELEASE_DIR)" --next-nex "$(ZX_NEX)" --expect-host "$(RELEASE_UPDATE_HOST)" --expect-path "$(RELEASE_UPDATE_PATH)"
+
+# Stage the update feed from the already-built release binaries without forcing a
+# rebuild (which would drop UPDATE_HOST when invoked with default make arguments).
+update-feed: tools/build_update_feed.py
+	"$(PYTHON)" tools/build_update_feed.py --version $(APP_VERSION) --out-dir "$(UPDATE_FEED_DIR)" --classic-dir "$(RELEASE_DIR)" --next-nex "$(ZX_NEX)" $(if $(strip $(UPDATE_HOST)),--expect-host "$(UPDATE_HOST)" --expect-path "$(UPDATE_PATH)")
+
+update-feed-dry-run: tools/publish_update_feed.py
+	"$(PYTHON)" tools/publish_update_feed.py --feed-dir "$(UPDATE_FEED_DIR)" --version $(APP_VERSION) --repo-url "$(RELEASE_UPDATE_REPO)" --host "$(RELEASE_UPDATE_HOST)" --port "$(RELEASE_UPDATE_PORT)" --url-path "$(RELEASE_UPDATE_PATH)" --expect-host "$(RELEASE_UPDATE_HOST)" --expect-path "$(RELEASE_UPDATE_PATH)" $(UPDATE_PUBLISH_FLAGS)
+
+update-feed-publish: tools/publish_update_feed.py
+	"$(PYTHON)" tools/publish_update_feed.py --push --feed-dir "$(UPDATE_FEED_DIR)" --version $(APP_VERSION) --repo-url "$(RELEASE_UPDATE_REPO)" --host "$(RELEASE_UPDATE_HOST)" --port "$(RELEASE_UPDATE_PORT)" --url-path "$(RELEASE_UPDATE_PATH)" --expect-host "$(RELEASE_UPDATE_HOST)" --expect-path "$(RELEASE_UPDATE_PATH)" $(UPDATE_PUBLISH_FLAGS)
+
+update-feed-verify: tools/publish_update_feed.py
+	"$(PYTHON)" tools/publish_update_feed.py --verify-only --feed-dir "$(UPDATE_FEED_DIR)" --version $(APP_VERSION) --host "$(RELEASE_UPDATE_HOST)" --port "$(RELEASE_UPDATE_PORT)" --url-path "$(RELEASE_UPDATE_PATH)" $(UPDATE_PUBLISH_FLAGS)
+
 $(RELEASE_DIR):
 	mkdir -p $(RELEASE_DIR)
 
@@ -1974,9 +2083,12 @@ ULA3D_DEPS := tools/gen_ula_3d_kernel.py tools/ula_3d_assets.py tools/ula_3d_she
 ifneq ($(COMPUTER_BIN),)
 CLASSIC_RELAC_BIN := $(BUILD_DIR)/cx5_classic_relac.bin
 $(COMPUTER_BIN): $(COMPUTER_SRC) tools/gen_overlay_defs.py FORCE | $(BUILD_DIR)
-	"$(PYTHON)" tools/build_cx5.py $@ --target $(if $(filter spectranext,$(NET_BACKEND)),spectranext,classic) --include $(COMPUTER_INC) $(if $(filter spectranext,$(NET_BACKEND)),,--relac $(CLASSIC_RELAC_BIN)) $(CX5_FLAGS)
+	"$(PYTHON)" tools/build_cx5.py $@ --target $(if $(filter spectranext,$(NET_BACKEND)),spectranext,classic) --include $(COMPUTER_INC) $(if $(filter spectranext,$(NET_BACKEND)),,--relac $(CLASSIC_RELAC_BIN) --net $(ZX_NET)) $(CX5_FLAGS)
 $(COMPUTER_INC): $(COMPUTER_BIN) ;
 $(CLASSIC_RELAC_BIN): $(COMPUTER_BIN) ;
+ifneq ($(ZX_NET),)
+$(ZX_NET): $(COMPUTER_BIN) ;
+endif
 endif
 ifeq ($(CLASSIC_BOOT),1)
 # The boot capsule and the banked kernel must agree on the resident key.
@@ -1990,25 +2102,37 @@ $(ZX_TAP): tools/gen_ula_3d_kernel.py asm/esxdos/classic_dat.inc asm/spectrum/cl
 MENU_COLD_BIN := $(BUILD_DIR)/ovl/MENU_CONFIG/$(ZX_NAME)_MENU_CONFIG_mc_cold.bin
 $(MENU_COLD_BIN): $(ZX_OVL) ;
 OPENING_BOOK_BIN := $(BUILD_DIR)/opening_book.bin
-$(OPENING_BOOK_BIN): $(OPENING_BOOK_TSV) tools/pack_opening_book.py | $(BUILD_DIR)
-	"$(PYTHON)" tools/pack_opening_book.py $(OPENING_BOOK_TSV) $@
+$(OPENING_BOOK_BIN): $(OPENING_BOOK_DEPS) | $(BUILD_DIR)
+	"$(PYTHON)" $(CX_TOOLS)/pack_opening_book.py $(OPENING_BOOK_TSV) $@
 CLASSIC_THINK_ASM := asm/spectrum/think_classic_page.asm
 CLASSIC_THINK_DEFS := $(BUILD_DIR)/classic_think_defs.asm
 CLASSIC_THINK_BIN := $(BUILD_DIR)/think_classic_page.bin
 CLASSIC_BOOK_ASM := asm/spectrum/book_classic_page.asm
 CLASSIC_BOOK_BIN := $(BUILD_DIR)/book_classic_page.bin
+CLASSIC_NET_ASM := asm/spectrum/net_classic_page.asm
+CLASSIC_NET_BIN := $(BUILD_DIR)/net_classic_page.bin
+CLASSIC_NET_CFG_ASM := asm/spectrum/net_cfg_classic_page.asm
+CLASSIC_NET_CFG_BIN := $(BUILD_DIR)/net_cfg_classic_page.bin
 CLASSIC_THINK_SYMBOLS := frame_clock_isr ponder_state ponder_undo ponder_move _side_to_move _castle_rights _ep_square _netchesszx_cpu_level _spectrum_gui_side_panels_visible_state _spectrum_net_runtime_wait_frame_plain
-$(ZX_DAT): $(BUILD_DAT) $(ZX_TAP) $(ZX_OVL) $(MENU_COLD_BIN) $(ULA3D_DEPS) $(HELP_PACK_BIN) $(COMPUTER_BIN) $(CLASSIC_RELAC_BIN) $(CLASSIC_THINK_ASM) $(THINK_RING) $(THINK_CORE) $(CLASSIC_BOOK_ASM) $(OPENING_BOOK_INC) $(OPENING_BOOK_BIN) $(COMPUTER_INC) | $(RELEASE_DIR)
-	"$(PYTHON)" tools/gen_ula_3d_kernel.py --org 0x2000 --map $(BUILD_DIR)/$(ZX_NAME).map --assembler "$(Z80ASM)" --output $(ULA3D_IMAGE) --dat-in $(BUILD_DAT) --dat-out $(ZX_DAT) --help-pack $(HELP_PACK_BIN) --menu-cold $(MENU_COLD_BIN) --zx0 "$(ZX0)"
+CLASSIC_UPDATER_BIN := $(BUILD_DIR)/classic_updater.bin
+$(ZX_DAT): $(BUILD_DAT) $(ZX_TAP) $(ZX_OVL) $(MENU_COLD_BIN) $(ULA3D_DEPS) $(HELP_PACK_BIN) $(COMPUTER_BIN) $(CLASSIC_RELAC_BIN) $(CLASSIC_THINK_ASM) $(THINK_RING) $(THINK_CORE) $(CLASSIC_BOOK_ASM) $(CLASSIC_NET_ASM) $(CLASSIC_NET_CFG_ASM) $(OPENING_BOOK_INC) $(OPENING_BOOK_BIN) $(COMPUTER_INC) $(UPDATE_SRC) | $(BUILD_DIR)
+	"$(PYTHON)" tools/gen_ula_3d_kernel.py --org 0x2000 --map $(BUILD_DIR)/$(ZX_NAME).map --assembler "$(Z80ASM)" --output $(ULA3D_IMAGE) --dat-in $(BUILD_DAT) --dat-out $(ZX_DAT) --help-pack $(HELP_PACK_BIN) --menu-cold $(MENU_COLD_BIN) --ovl $(ZX_OVL) --zx0 "$(ZX0)"
 	cat $(COMPUTER_BIN) >> $@
 	"$(PYTHON)" tools/gen_next_graphics_defs.py $(BUILD_DIR)/$(ZX_NAME).map $(CLASSIC_THINK_SYMBOLS) > $(CLASSIC_THINK_DEFS)
 	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(CLASSIC_THINK_BIN) $(CLASSIC_THINK_ASM)
 	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(CLASSIC_BOOK_BIN) $(CLASSIC_BOOK_ASM)
-	cat $(CLASSIC_THINK_BIN) $(OPENING_BOOK_BIN) $(CLASSIC_BOOK_BIN) $(CLASSIC_RELAC_BIN) >> $@
+	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(CLASSIC_NET_BIN) $(CLASSIC_NET_ASM)
+	cat $(CLASSIC_THINK_BIN) $(OPENING_BOOK_BIN) $(CLASSIC_BOOK_BIN) $(CLASSIC_NET_BIN) $(CLASSIC_RELAC_BIN) >> $@
+	"$(PYTHON)" tools/build_updater.py --target classic --map $(BUILD_DIR)/$(ZX_NAME).map --build-dir $(BUILD_DIR) --out-classic $(CLASSIC_UPDATER_BIN) --version "$(APP_VERSION)" --update-host "$(UPDATE_HOST)" --update-port "$(UPDATE_PORT)" --update-path "$(UPDATE_PATH)" --append-dat $@ --zcc "$(ZCC)" --z80asm "$(Z80ASM)" --max-allocs-per-node "$(MAX_ALLOCS_PER_NODE)"
+	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(CLASSIC_NET_CFG_BIN) $(CLASSIC_NET_CFG_ASM)
+	cat $(CLASSIC_NET_CFG_BIN) >> $@
+$(ZX_RELEASE_TAP): $(ZX_TAP) $(ZX_DAT) $(ZX_OVL) $(ZX_NET) tools/pack_single_tap.py | $(RELEASE_DIR)
+	"$(PYTHON)" tools/pack_single_tap.py --tap $(ZX_TAP) --dat $(ZX_DAT) --ovl $(ZX_OVL) --net $(ZX_NET) --out $@
+	rm -f $(RELEASE_DIR)/$(ZX_NAME).OVL $(RELEASE_DIR)/$(ZX_NAME).DAT $(RELEASE_DIR)/$(ZX_NAME).NET
 else ifeq ($(NET_BACKEND),spectranext)
 OPENING_BOOK_BIN := $(BUILD_DIR)/opening_book.bin
-$(OPENING_BOOK_BIN): $(OPENING_BOOK_TSV) tools/pack_opening_book.py | $(BUILD_DIR)
-	"$(PYTHON)" tools/pack_opening_book.py $(OPENING_BOOK_TSV) $@
+$(OPENING_BOOK_BIN): $(OPENING_BOOK_DEPS) | $(BUILD_DIR)
+	"$(PYTHON)" $(CX_TOOLS)/pack_opening_book.py $(OPENING_BOOK_TSV) $@
 SPXN_THINK_ASM := asm/spectrum/think_spxn_page.asm
 SPXN_THINK_DEFS := $(BUILD_DIR)/spxn_think_defs.asm
 SPXN_THINK_BIN := $(BUILD_DIR)/think_spxn_page.bin
@@ -2030,6 +2154,10 @@ $(BUILD_CONFIG_STAMP): FORCE tools/write_build_config.py Makefile | $(BUILD_DIR)
 		--value "MQTT_PORT=$(MQTT_PORT)" \
 		--value "MQTT_CODE=$(MQTT_CODE)" \
 		--value "TIME_HOST=$(TIME_HOST)" \
+		--value "UPDATE_HOST=$(UPDATE_HOST)" \
+		--value "UPDATE_PORT=$(UPDATE_PORT)" \
+		--value "UPDATE_PATH=$(UPDATE_PATH)" \
+		--value "APP_VERSION=$(APP_VERSION)" \
 		--value "UART_BACKEND=$(UART_BACKEND)" \
 		--value "NET_BACKEND=$(NET_BACKEND)" \
 		--value "FS_BACKEND=$(FS_BACKEND)" \
@@ -2138,7 +2266,7 @@ $(ZX_TAP): $(BUILD_CONFIG_STAMP) $(RESIDENT_OBJS) $(SPXN_RESIDENT_OBJS) $(UART_A
 	fi
 	@$(MAKE) sdcc-iy-contract-check
 	"$(PYTHON)" tools/check_lowmem_layout.py --map $(BUILD_DIR)/$(ZX_NAME).map --target $(LOWMEM_LAYOUT)
-	cp -f $(BUILD_DIR)/$(ZX_NAME).tap $(ZX_TAP)
+	@if [ "$(CLASSIC_BOOT)" != "1" ]; then cp -f $(BUILD_DIR)/$(ZX_NAME).tap $(ZX_TAP); fi
 	@if [ "$(NET_BACKEND)" = "spectranext" ]; then \
 		"$(PYTHON)" tools/check_tap_image.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --org $(ZX_ORG) --load-org $(SPXN_LOW_ORG) --low-code-bin $(BUILD_DIR)/$(ZX_NAME)_SPXN_LOW.bin; \
 	else \
@@ -2177,7 +2305,7 @@ else
 	rm -rf $(BUILD_DIR) dist
 	rm -rf build-next build-nex release/next release/nex release/Next $(BUILD_DIR)/next $(BUILD_DIR)/nex
 	find src -name '*.c.asm' -delete
-	rm -f $(RELEASE_DIR)/$(ZX_NAME).tap $(RELEASE_DIR)/$(ZX_NAME).OVL $(RELEASE_DIR)/$(ZX_NAME).DAT
+	rm -f $(RELEASE_DIR)/$(ZX_NAME).tap $(RELEASE_DIR)/$(ZX_NAME).OVL $(RELEASE_DIR)/$(ZX_NAME).DAT $(RELEASE_DIR)/$(ZX_NAME).NET
 	rm -f $(RELEASE_DIR)/NCHESSZX.tap $(RELEASE_DIR)/NCHESSZX.OVL $(RELEASE_DIR)/NCHESSZX.DAT
 	rm -f $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.tap $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.OVL $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.DAT
 	rm -f $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.tap $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.OVL $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.DAT

@@ -48,8 +48,9 @@ gui_flash_loop:
 #endasm
 }
 
-#ifdef NETCHESSZX_SPECTRANEXT
-/* GUI_LOG's C apply-move flashes through gui_flash_bc; (row, col) arrive
+#if defined(NETCHESSZX_SPECTRANEXT) || \
+    (defined(NETCHESSZX_CLASSIC_BOOT) && !defined(NETCHESSZX_HOST_TEST))
+/* GUI_LOG's apply-move flashes through gui_flash_bc; (row, col) arrive
    as one packed stack word: row low, col high. */
 void spectrum_gui_flash_square(uint8_t row, uint8_t col) __naked
 {
@@ -159,7 +160,8 @@ void spectrum_gui_prepare_move(const char *move) NETCHESSZX_FASTCALL
     }
 }
 
-#ifndef NETCHESSZX_SPECTRANEXT
+#if !defined(NETCHESSZX_SPECTRANEXT) && \
+    (!defined(NETCHESSZX_CLASSIC_BOOT) || defined(NETCHESSZX_HOST_TEST))
 void spectrum_gui_apply_move(const char *move) NETCHESSZX_FASTCALL
 {
     uint16_t coords;

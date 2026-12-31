@@ -168,8 +168,17 @@ fs_open:
     ld hl, fs_open_calls
     inc (hl)
     ld a, (fs_fail_open_call)
+    bit 7, a
+    jr z, fs_open_exact
+    and 0x7f
+    dec a
+    cp (hl)
+    jr c, fs_open_injected
+    jr fs_open_go
+fs_open_exact:
     cp (hl)
     jr z, fs_open_injected
+fs_open_go:
     call fs_path
     jr c, fs_open_bad_path
     ld (fs_idx), a
@@ -762,9 +771,16 @@ def check_write(tmp: Path) -> None:
         ), (label, s)
         assert s["write_calls"] == 0, (label, s)
 
+    # Missing /SYS/CONFIG: first F_OPEN create fails, F_MKDIR creates it, retry succeeds.
+    s = run_case(tmp, "create_mkdir_recovers", operation="write", snapshot=new,
+                 files={"slot0": r10}, fail_open_call=3)
+    assert (s["hl"], s["status"], s["slot0"], s["slot1"]) == (
+        1, 0, r10, record(11, new)
+    ), s
+
     # Every interrupted replacement keeps the previous valid slot selectable.
     for label, failure in (
-        ("create_open", {"fail_open_call": 3}),
+        ("create_open", {"fail_open_call": 0x83}),
         ("partial_write", {"fail_write_call": 1, "fail_write_bytes": 20}),
         ("sync", {"fail_sync": 1}),
         ("close", {"fail_close_call": 2}),

@@ -8,7 +8,8 @@
 #define SPECTRUM_OVL_GUI_LOG_ANIMATE_PRIVATE 4u
 #define SPECTRUM_OVL_GUI_LOG_MORPH_PRIVATE 5u
 #define SPECTRUM_OVL_GUI_LOG_RESTORE_PANELS_PRIVATE 6u
-#ifdef NETCHESSZX_SPECTRANEXT
+#if defined(NETCHESSZX_SPECTRANEXT) || \
+    (defined(NETCHESSZX_CLASSIC_BOOT) && !defined(NETCHESSZX_HOST_TEST))
 #define SPECTRUM_OVL_GUI_LOG_APPLY_MOVE_PRIVATE 7u
 #endif
 
@@ -30,6 +31,11 @@
 #define OVERLAY_CALLS_SPXN 1
 #else
 #define OVERLAY_CALLS_SPXN 0
+#endif
+#if defined(NETCHESSZX_SPECTRANEXT) || defined(NETCHESSZX_CLASSIC_BOOT)
+#define OVERLAY_CALLS_APPLY_MOVE 1
+#else
+#define OVERLAY_CALLS_APPLY_MOVE 0
 #endif
 typedef char overlay_calls_asm_contract[
     SPECTRUM_OVL_CTX_PTR_LO == 0 && SPECTRUM_OVL_CTX_GUI_MSG_ID == 0 &&
@@ -72,6 +78,7 @@ static void overlay_calls_asm(void) __naked
     PUBLIC _spectrum_gui_moves_header
     PUBLIC _spectrum_gui_status_phase
     PUBLIC _spectrum_render_help
+    PUBLIC _spectrum_render_help_step
     PUBLIC _spectrum_gui_add_move
     PUBLIC _spectrum_gui_prepare_move_row
     PUBLIC _spectrum_gui_mark_last_move
@@ -133,6 +140,16 @@ _spectrum_render_help:
     ld hl,0x0307
     jr ovc_exec
 
+; L = key, H = help state. Returns the result in L and the new state in H.
+_spectrum_render_help_step:
+    ld a,h
+    ld (_spectrum_overlay_context+4),a
+    ld h,4
+    call ovc_status
+    ld a,(_spectrum_overlay_context+4)
+    ld h,a
+    ret
+
 _spectrum_gui_restore_side_panels:
     ld h,6
     call ovc_gui_log
@@ -148,7 +165,7 @@ ovc_status:
     ld l,7
     jr ovc_exec
 
-IF OVERLAY_CALLS_SPXN
+IF OVERLAY_CALLS_APPLY_MOVE
     PUBLIC _spectrum_gui_apply_move
 _spectrum_gui_apply_move:
     ld de,0x0702
@@ -232,7 +249,6 @@ static void overlay_calls_paged_asm(void) __naked
 #asm
     PUBLIC _netchesszx_session_mqtt_classify
     PUBLIC _netchesszx_session_mqtt_host_flags
-    PUBLIC _spectrum_render_help_step
 _netchesszx_session_mqtt_classify:
     call overlay_ctx_args2              ; payload, retained, is_host
     ld hl,0x0403
@@ -252,16 +268,6 @@ _netchesszx_session_mqtt_host_flags:
     ld a,(_spectrum_overlay_context+4)
     ld (hl),a
     ld l,e
-    ret
-
-; L = key, H = help state. Returns the result in L and the new state in H.
-_spectrum_render_help_step:
-    ld a,h
-    ld (_spectrum_overlay_context+4),a
-    ld h,4
-    call ovc_status
-    ld a,(_spectrum_overlay_context+4)
-    ld h,a
     ret
 #endasm
 }
@@ -369,7 +375,8 @@ void spectrum_gui_restore_side_panels(void)
     spectrum_gui_moves_header();
 }
 
-#ifdef NETCHESSZX_SPECTRANEXT
+#if defined(NETCHESSZX_SPECTRANEXT) || \
+    (defined(NETCHESSZX_CLASSIC_BOOT) && !defined(NETCHESSZX_HOST_TEST))
 void spectrum_gui_apply_move(const char *move) NETCHESSZX_FASTCALL
 {
     uint16_t move_addr = (uint16_t)move;
@@ -395,8 +402,7 @@ uint8_t spectrum_gui_status_phase(uint8_t phase) __z88dk_fastcall
                                         SPECTRUM_OVL_STATUS_PHASE);
 }
 
-#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST) && \
-    (defined(NETCHESSZX_NEXT) || defined(NETCHESSZX_SPECTRANEXT))
+#if defined(NETCHESSZX_SDCC_IY) && !defined(NETCHESSZX_HOST_TEST)
 uint16_t spectrum_render_help_step(uint16_t key_state) __z88dk_fastcall
 {
     uint8_t kept;

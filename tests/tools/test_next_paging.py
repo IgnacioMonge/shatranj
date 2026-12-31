@@ -5,6 +5,7 @@ import contextlib
 import io
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -254,7 +255,7 @@ def check_stack_floor(work):
     kpk_banks = {i for i in range(112) if kpk_data[18 + i]}
     assert {46, 47} <= kpk_banks and all(b < 48 for b in kpk_banks), kpk_banks
     assert kpk_data[-2 * nex.BANK_SIZE :] == kpk.ljust(2 * nex.BANK_SIZE, b"\0")
-    # Verify NN32 runtime occupies banks 48-52 (>= 48, so ram_req becomes 1).
+    # Verify legacy 8-bank NN32 runtime occupies banks 48-55 (>= 48, so ram_req becomes 1).
     nn32 = bytes((i & 255) for i in range(nex.COMPUTER_NN32_BANKS * nex.BANK_SIZE))
     (work / "nn32.bin").write_bytes(nn32)
     args_nn32 = [*args_kpk, "--computer-nn32", str(work / "nn32.bin")]
@@ -265,6 +266,36 @@ def check_stack_floor(work):
     nn32_banks = {i for i in range(112) if nn32_data[18 + i]}
     assert set(range(48, 48 + nex.COMPUTER_NN32_BANKS)) <= nn32_banks, nn32_banks
     assert nn32_data[-nex.COMPUTER_NN32_BANKS * nex.BANK_SIZE :] == nn32
+    # Verify CX2.0 NP32 62-page (31-bank) container skips TT banks 64..95 and lands in 48..63 + 96..110.
+    cx2_pages = [*range(96, 128), *range(192, 222)]
+    np32 = bytearray(struct.pack("<4sH", b"NP32", len(cx2_pages)))
+    expected_cx2_banks = bytearray()
+    for p in cx2_pages:
+        pg = bytes(((p + i) & 255) for i in range(nex.PAGE_SIZE))
+        np32.append(p)
+        np32.extend(pg)
+        expected_cx2_banks.extend(pg)
+    (work / "nn32_cx2.bin").write_bytes(bytes(np32))
+    args_cx2 = [*args_kpk, "--computer-nn32", str(work / "nn32_cx2.bin")]
+    with contextlib.redirect_stdout(io.StringIO()):
+        nex.main(args_cx2)
+    cx2_data = (work / "output.nex").read_bytes()
+    assert cx2_data[8] == 1, cx2_data[8]
+    cx2_banks = {i for i in range(112) if cx2_data[18 + i]}
+    want_cx2 = set(range(48, 64)) | set(range(96, 111))
+    assert want_cx2 <= cx2_banks and not (cx2_banks & nex.TT_BANKS) and 111 not in cx2_banks, cx2_banks
+    assert len(cx2_data) == nex.NEX_HEADER_SIZE + cx2_data[9] * nex.BANK_SIZE
+    assert cx2_data[-len(want_cx2) * nex.BANK_SIZE :] == bytes(expected_cx2_banks)
+    # Reject NP32 containers colliding with TT (page 128), updater/3D (page 72), or out-of-range (>=224).
+    for bad_page, msg in ((128, "TT"), (72, "overlap"), (224, "range")):
+        bad_np32 = struct.pack("<4sH", b"NP32", 1) + bytes([bad_page]) + bytes(nex.PAGE_SIZE)
+        (work / "bad_np32.bin").write_bytes(bad_np32)
+        try:
+            nex.main([*args_kpk, "--computer-nn32", str(work / "bad_np32.bin")])
+        except SystemExit as exc:
+            assert msg in str(exc), (bad_page, exc)
+        else:
+            raise AssertionError(f"accepted illegal NP32 page {bad_page}")
     for filename, oversized, message in (
         ("kernel.bin", bytes(0x1901), "snapshots"),
         ("art.bin", art + b"!", "four 16K"),

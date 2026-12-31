@@ -1,0 +1,39 @@
+; Shatranj placement switches and defaults not overridden by the build profile.
+IFDEF RELAC_BANK13
+    DEFINE RELAC_FETCH
+ENDIF
+IFDEF RELAC_SPXN
+    DEFINE RELAC_FETCH
+ENDIF
+IFDEF FAST_SEARCH
+IF P_FP14
+    DEFINE QCAP_IN_P14
+ENDIF
+ENDIF
+IFNDEF XBASE
+XBASE EQU 0x9000
+ENDIF
+IFNDEF XBASE_END
+XBASE_END   EQU XBASE + 0x1700
+ENDIF
+IFNDEF MARK
+MARK        EQU 0xa800           ; evasion marks
+ENDIF
+IFNDEF RMARK
+RMARK       EQU 0xa700           ; repetition marks
+ENDIF
+IFNDEF XRAM
+XRAM        EQU 0xa900           ; search frames (768 B)
+ENDIF
+IFNDEF TT
+TT          EQU XRAM + 0x300
+ENDIF
+IFNDEF EV_W
+EV_W        EQU 0x6640
+ENDIF
+IFNDEF EV_B1
+EV_B1       EQU 0x5dc0
+ENDIF
+IFNDEF EV_B2
+EV_B2       EQU 0x6500
+ENDIF

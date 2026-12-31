@@ -73,6 +73,13 @@ def run_gui_log_index_vector() -> None:
                          "move_ptr", "render_skip_clear", "_netchesszx_local_color", "_setup_restart_requested"]
             if target == "spectranext":
                 functions += ["_gui_log_apply_move_ovl"]
+            elif target == "classic":
+                functions += [
+                    "_netchesszx_asm_move_parse_coords",
+                    "_spectrum_gui_redraw_square",
+                    "_spectrum_gui_flash_square",
+                ]
+                variables += ["_spectrum_gui_about_visible_state"]
             for name in functions:
                 lines += [f"PUBLIC {name}", f"{name}: ld hl,1", " ret"]
             for name in variables:
@@ -115,6 +122,8 @@ def run_gui_log_index_vector() -> None:
                 assert int.from_bytes(
                     ram[addresses[3] + 1:addresses[3] + 3], "little"
                 ) == symbol_address(symbols, "_gui_log_apply_move_ovl")
+            elif target == "classic":
+                assert ram[addresses[3]] == 0x3a  # ld a, (_spectrum_gui_about_visible_state)
             else:
                 assert ram[addresses[3]:addresses[3] + 4] == b"\x21\x01\x00\xc9"
     print("GUI_LOG index, scroll, entries, stack and IY: all targets passed")

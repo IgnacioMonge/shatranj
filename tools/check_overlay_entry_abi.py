@@ -152,6 +152,7 @@ ASM_ENTRIES = {
     "asm/overlay/control/entry_control.asm::_control_recovery_resume_ovl_entry",
     "asm/overlay/about/entry_about.asm::_about_render_ovl_entry",
     "asm/overlay/about/entry_about.asm::_game_stats_render_ovl_entry",
+    "asm/overlay/about/entry_about.asm::_about_update_toggle_ovl_entry",
     "asm/overlay/menu_logic/entry_menu_logic.asm::_chlog_render_ovl_entry",
     "asm/overlay/menu_logic/entry_menu_logic.asm::_help_render_ovl_entry",
     "asm/overlay/board/entry_board.asm::_board_snapshot_save_ovl_entry",
@@ -206,6 +207,7 @@ ENTRY_TABLES = {
     "asm/overlay/about/entry_about.asm": [
         ("SPECTRUM_OVL_ABOUT_RENDER", "_about_render_ovl_entry"),
         ("SPECTRUM_OVL_ABOUT_STATS", "_game_stats_render_ovl_entry"),
+        ("SPECTRUM_OVL_ABOUT_UPDATE_TOGGLE", "_about_update_toggle_ovl_entry"),
     ],
     "asm/overlay/board/entry_board.asm": [
         ("SPECTRUM_OVL_BOARD_APPLY", "_board_apply_ovl_entry"),

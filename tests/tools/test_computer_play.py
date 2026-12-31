@@ -15,7 +15,6 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "build" / "pychess")]
 import chess
 import z80
 from build_cx5 import (
-    CLASSIC,
     CLASSIC_SIZE,
     CLASSIC_THINK_AT,
     CLASSIC_WORK_END,
@@ -24,20 +23,19 @@ from build_cx5 import (
     SPECTRANEXT,
     THINK_AT,
     assemble,
+    classic,
     map_symbols,
     next_think,
     spectranext_think,
     target_image,
 )
 from chess_z80 import Z80Engine, default_nn32, guard_writes, snapshot, FRAME, BUDGET
-from gen_nn32 import NN32_RO_PAGES
 from gen_next_nex import (
     COMPUTER_BANK,
     COMPUTER_KPK_BANK,
-    COMPUTER_NN32_BANK,
-    COMPUTER_NN32_BANKS,
+    NEX_BANK_ORDER,
+    TT_BANKS,
 )
-NEX_BANK_ORDER = (5, 2, 0, 1, 3, 4, *range(6, 112))
 from gen_overlay_atlas import (
     COMPUTER_IDLE,
     COMPUTER_PAGES,
@@ -47,6 +45,7 @@ from gen_overlay_atlas import (
     PAGE_SIZE,
 )
 from gen_overlay_defs import parse_map
+from pack_single_tap import DAT_BASE, NET_BASE, NET_COUNT, NET_SIZE, NET_STRIDE
 from test_c2asm_computer_play_res import wood
 
 CANCEL, UP, DOWN, RIGHT, MENU = 0x8A, 0x81, 0x82, 0x84, 0x90
@@ -91,6 +90,62 @@ DOUBLED = (  # the most advanced pawn counts for either side
 )
 NO_SCORE = 0x4000  # cx_clock: neither level nor a mate
 TIMED_FRAMES = (96, 144, 216, 324, 484)  # LEVEL 5..9 at 50 Hz
+CLASSIC_FRAMES = (*TIMED_FRAMES[:4], 510)
+CLASSIC_PHASE_FRAMES = (
+    (75, 113, 169, 254, 400),   # slot 0: 8..16 +Q (400/511)
+    (96, 144, 216, 323, 510),   # slot 1: 8..16 noQ (510/511)
+    (141, 211, 317, 476, 750),  # slot 2: 17..24 +Q (750/511)
+    (138, 207, 311, 466, 735),  # slot 3: 17..24 noQ (735/511)
+    (120, 180, 271, 406, 640),  # slot 4: 25..28 (640/511)
+    (92, 138, 207, 311, 490),   # slot 5: 29..32 (490/511)
+    (61, 92, 137, 206, 325),    # slot 6: <8 pieces (325/511, no net)
+)
+# Per-slot CX1.2 search constants patched by Bank 13 net_cfg_apply (row 7 = computer.bin defaults).
+# Columns (16): P_STREAK, P_DROP, P_LMRRATE, P_LMP1, P_LMPRATE, P_RAZOR, FUT1, FUT2, FUT3,
+#               P_NNC_HI, (256 - P_NNC_LO), P_STAT1, P_STAT2, P_LMRFROM, (P_LMP2 - 1), P_ASP.
+CLASSIC_PHASE_PARAMS = (
+    (4, 9, 126, 17, 162, 20, 37, 32,  9, 46, 192, 6, 18,  8, 16, 5),  # slot 0 (8..16 +Q)
+    (4, 9, 129, 14, 156, 14, 35, 30,  9, 53, 187, 5, 17,  8, 16, 5),  # slot 1 (8..16 noQ)
+    (4, 9, 119, 18, 157, 18, 42, 31,  9, 56, 189, 6, 18,  8, 16, 5),  # slot 2 (17..24 +Q)
+    (4, 9, 121, 15, 159, 17, 38, 32,  9, 48, 207, 5, 17,  8, 16, 5),  # slot 3 (17..24 noQ)
+    (4, 9, 123, 17, 160, 15, 36, 29, 10, 53, 194, 6, 13, 11, 14, 6),  # slot 4 (25..28)
+    (4, 9, 127, 18, 155, 16, 31, 25, 10, 66, 199, 6, 13, 11, 14, 6),  # slot 5 (29..32)
+    (4, 9, 126, 16, 159, 17, 38, 32,  8, 55, 199, 7, 19,  8, 18, 5),  # slot 6 (<8 pieces)
+    (5, 11, 126, 16, 159, 17, 38, 32, 9, 55, 199, 6, 18,  9, 17, 6),  # row 7: defaults
+)
+# (address, column_index, transform) for all 20 patched sites (4 in Bank 14, 16 in MAIN).
+CLASSIC_PARAM_SITES = (
+    (0xA3BC, 0, lambda v: v),            # P_STREAK (MAIN)
+    (0xA38F, 1, lambda v: v),            # P_DROP (MAIN)
+    (0x296E, 2, lambda v: v),            # P_LMRRATE (Bank 14)
+    (0x979B, 2, lambda v: v),            # P_LMRRATE (MAIN)
+    (0x94CF, 3, lambda v: v),            # P_LMP1 copy #1 (MAIN)
+    (0x97A3, 3, lambda v: v),            # P_LMP1 copy #2 (MAIN)
+    (0x9664, 4, lambda v: v),            # P_LMPRATE (MAIN)
+    (0x9419, 5, lambda v: v),            # P_RAZOR (MAIN)
+    (0x9883, 6, lambda v: v),            # FUT1 (MAIN)
+    (0x9884, 7, lambda v: v),            # FUT2 (MAIN)
+    (0x9885, 8, lambda v: v),            # FUT3 (MAIN)
+    (0xA49D, 9, lambda v: v),            # P_NNC_HI (MAIN)
+    (0xA4BE, 10, lambda v: v),           # 256 - P_NNC_LO (MAIN)
+    (0x9558, 11, lambda v: v),           # P_STAT1 (MAIN)
+    (0x955D, 12, lambda v: v),           # P_STAT2 (MAIN)
+    (0x2967, 13, lambda v: v),           # P_LMRFROM (Bank 14)
+    (0x9793, 13, lambda v: (v - 1) & 255),  # P_LMRFROM - 1 (MAIN)
+    (0x966E, 14, lambda v: v),           # P_LMP2 - 1 (MAIN)
+    (0x3060, 15, lambda v: (-v) & 255),  # -P_ASP (Bank 14)
+    (0x3067, 15, lambda v: (2 * v) & 255),  # 2 * P_ASP (Bank 14)
+)
+
+
+def patch_classic_params(image: bytes, row: int) -> bytes:
+    """Return a Classic engine image with CLASSIC_PHASE_PARAMS[row] applied to all 20 sites."""
+    buf = bytearray(image)
+    vals = CLASSIC_PHASE_PARAMS[row]
+    for addr, col, fn in CLASSIC_PARAM_SITES:
+        off = (addr - 0x2000) if addr < 0x4000 else (8192 + addr - 0x9000)
+        buf[off] = fn(vals[col])
+    return bytes(buf)
 
 
 def typed(text):
@@ -165,7 +220,7 @@ def check_clock(engine, sym):
     # Stops in sixteenths of LEVEL below the cap: P_STB once the move has held
     # for P_STREAK iterations without dropping over P_DROP, P_UNC otherwise.
     held, fall = sym["P_STREAK"] - 1, sym["P_DROP"]
-    for budget in (*TIMED_FRAMES, 115, 580):
+    for budget in (*TIMED_FRAMES, CLASSIC_FRAMES[4], 115, 580):
         stable = budget * sym["P_STB"] // 16
         soft = budget * 2 - stable
         late = budget * 2 - budget * sym["P_UNC"] // 16
@@ -342,23 +397,45 @@ def check_engine(engine, reference, *, skip_kpk_parity=False, skip_eval_parity=F
     print(f"[OK] reference replies, mate, stalemate, FRAMES wrap, max {longest} T")
 
 
+def classic_dat_bytes(release):
+    tap = (release / "SHATRANJ.tap").read_bytes()
+    (block_len,) = struct.unpack_from("<H", tap, DAT_BASE - 3)
+    assert tap[DAT_BASE - 1] == 0xFF and block_len >= 2
+    return tap[DAT_BASE : DAT_BASE + block_len - 2]
+
+
+def classic_net_bytes(release):
+    tap = (release / "SHATRANJ.tap").read_bytes()
+    out = bytearray()
+    for i in range(NET_COUNT):
+        at = NET_BASE + i * NET_STRIDE
+        (block_len,) = struct.unpack_from("<H", tap, at - 3)
+        assert tap[at - 1] == 0xFF and block_len == NET_SIZE + 2, (i, hex(at), block_len)
+        out.extend(tap[at : at + NET_SIZE])
+    return bytes(out)
+
+
 class Classic:
-    """divMMC banks 12..14 behind port 0xe3."""
+    """divMMC banks 5..10 and 12..14 behind port 0xe3, and the esxDOS calls that load the net."""
 
     folder, overlay_base, sp, swapped = "", 0x6800, 0xFDF0, (0x9000, 0xB600)
+    tap = None  # single SHATRANJ.tap, or None when the card lacks it
+    net = None  # concatenated 6x32 KiB Classic nets for Z80Engine/assertions, or None
+    net_copy = 11 * FRAME  # its 32 KiB reach the banks before the first answer, even one from the book
+    net_error = None  # the call that fails: 0x9d F_READ or 0x9f F_SEEK, and which one
 
     def __init__(self, cpu, sym, release):
         self.cpu, self.mem, self.sym = cpu, cpu.memory, sym
-        self.dat = (release / "SHATRANJ.DAT").read_bytes()
+        self.dat = classic_dat_bytes(release)
         think = parse_map(ROOT_BUILD / "think_classic_page.map")
         sym.update((name, think[name]) for name in (
             "driver", "driver_wait", "to_game", "think_regs", "slice", "computer_level_store",
             "computer_ring", "COMPUTER_RING_LEN"))
         self.think_head = (ROOT_BUILD / "think_classic_page.bin").read_bytes()[:16]
         self.book_valid = parse_map(ROOT_BUILD / "book_classic_page.map")["book_valid"]
-        self.banks = {bank: bytearray(8192) for bank in (12, 13, 14)}
-        for bank, data in self.banks.items():  # cached overlays, as after a 48K boot
-            data[0x1DE0:0x1DE2] = bytes((0x80 | bank, ord("Z")))
+        self.banks = {bank: bytearray(8192) for bank in (5, 6, 7, 8, 9, 10, 12, 13, 14)}
+        for bank in (12, 13, 14):  # cached overlays, as after a 48K boot
+            self.banks[bank][0x1DE0:0x1DE2] = bytes((0x80 | bank, ord("Z")))
         self.bank = 0
         self.automap = False
         self.select_rom()
@@ -368,7 +445,42 @@ class Classic:
         self.mem[0xFDFD] = 0xC3
         struct.pack_into("<H", self.mem, 0xFDFE, sym["frame_clock_isr"])
         self.mode = bytes.fromhex("3efe ed47 ed5e")
-        self.traps = {}
+        # RST 8 skips the call number after it; the handler stands for esxDOS.
+        cpu.set_memory_block(0x08, bytes.fromhex("e3 23 e3"))
+        self.traps = {0x0B: self.esxdos}
+        self.offset = None  # of SHATRANJ.TAP, while open
+        self.calls = []
+
+    def esxdos(self):
+        cpu, mem = self.cpu, self.mem
+        (after,) = struct.unpack_from("<H", mem, cpu.sp - 2)
+        call = mem[after - 1]
+        self.calls.append(call)
+        assert not self.bank, "esxDOS called with CONMEM set"
+        failed = self.net_error == (call, self.calls.count(call))
+        if call == 0x9A:
+            assert bytes(mem[cpu.ix : cpu.ix + 13]) == b"SHATRANJ.TAP\0" and cpu.a == ord("*") and cpu.b == 1
+            assert self.offset is None, "SHATRANJ.TAP opened twice"
+            failed = failed or self.tap is None
+            if not failed:
+                self.offset, cpu.a = 0, 7
+        else:
+            assert self.offset is not None and cpu.a == 7, (hex(call), cpu.a)
+            if call == 0x9B:
+                self.offset = None
+            elif call == 0x9F:
+                assert cpu.l == 0, "F_SEEK from the start"
+                if not failed:
+                    self.offset = cpu.bc << 16 | cpu.de
+            else:
+                assert call == 0x9D, hex(call)
+                assert 0xEB00 <= cpu.ix and cpu.ix + cpu.bc <= 0xFB00, "only the engine's table is free"
+                data = b"" if failed else self.tap[self.offset : self.offset + cpu.bc]
+                mem[cpu.ix : cpu.ix + len(data)] = data
+                self.offset += len(data)
+                cpu.bc = len(data)
+        cpu.hl = cpu.de = cpu.ix = cpu.iy = 0xDEAD  # esxDOS keeps none of them
+        cpu.f = cpu.f & 254 | failed
 
     def engine_mapped(self):
         return self.bank == 14
@@ -380,7 +492,9 @@ class Classic:
         self.mem[0x66] = 0xC9 if self.bank or self.automap else 0xF5  # RET or PUSH AF
 
     def out(self, port, value):
-        assert port & 255 == 0xE3 and value in (0, 0x8C, 0x8D, 0x8E), (port, value)
+        assert port & 255 == 0xE3 and value in (
+            0, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8C, 0x8D, 0x8E
+        ), (port, value)
         if self.bank:
             self.banks[self.bank][:] = self.mem[0x2000:0x4000]
         self.bank = value & 63
@@ -524,8 +638,8 @@ class Spectranext:
 
 
 class Next:
-    """MMU registers 0x50..0x57, the CPU speed, NEX banks 44..52
-    (engine + KPK bitbase + NN32) and the pages of CX+1.0's table."""
+    """MMU registers 0x50..0x57, the CPU speed, NEX banks 44..63 & 96..110
+    (engine + KPK bitbase + CX2.0 3xH128 NNUE) and the pages of CX2.0's table."""
 
     folder, overlay_base, swapped = "nex", 0x6000, (0x6000, 0xC000)
     refresh = 0  # bit 2 of register 5: 60 Hz
@@ -536,16 +650,17 @@ class Next:
         nex = (release / "Next/SHATRANJ.nex").read_bytes()
         assert nex[:4] == b"Next" and nex[8] == 1 and nex[18 + COMPUTER_BANK] == 1
         assert nex[18 + COMPUTER_KPK_BANK] == 1 and nex[18 + COMPUTER_KPK_BANK + 1] == 1
-        assert all(
-            nex[18 + b] == 1 for b in range(COMPUTER_NN32_BANK, COMPUTER_NN32_BANK + COMPUTER_NN32_BANKS)
-        )
+        nn_pages, nn_meta, (self.p104_spots, self.p105_spots) = default_nn32()
+        nn_banks = sorted({p // 2 for p in nn_pages})
+        assert all(nex[18 + b] == 1 for b in nn_banks) and not (set(nn_banks) & TT_BANKS)
+        assert all(nex[18 + b] == 0 for b in TT_BANKS)
         (self.sp,) = struct.unpack_from("<H", nex, 12)
         self.image = nex_bank_slice(nex, COMPUTER_BANK, 2)
         self.kpk = nex_bank_slice(nex, COMPUTER_KPK_BANK, 2)[: 3 * 8192]
-        self.nn32 = nex_bank_slice(nex, COMPUTER_NN32_BANK, COMPUTER_NN32_BANKS)
-        nn32_blob, self.p104_spots = default_nn32()
-        assert self.nn32[8 * 8192 : 9 * 8192] == nn32_blob[8 * 8192 : 9 * 8192]
-        page_ids = [0, 1, 4, 5, 14, *range(24, 33), 0x77, *range(88, 112), 0xFF]
+        self.nn_pages = nex_nn32_pages(nex, nn_pages)
+        assert self.nn_pages == nn_pages
+        self.nn_ro_pages = set(nn_meta["ro_pages"])
+        page_ids = [0, 1, 4, 5, 14, *range(24, 33), 0x26, *range(88, 95), *sorted(self.nn_pages), 0xFF]
         if self.ram_2mb:
             page_ids.extend(range(128, 192))
         self.pages = {page: bytearray([page & 255]) * 8192 for page in page_ids}
@@ -555,11 +670,11 @@ class Next:
             self.pages[88 + i][:] = self.image[8192 * i :][:8192]
         for i in range(3):
             self.pages[92 + i][:] = self.kpk[8192 * i :][:8192]
-        for i in range(16):
-            self.pages[96 + i][:] = self.nn32[8192 * i :][:8192]
+        for p, blob in self.nn_pages.items():
+            self.pages[p][:] = blob
         self.registers = {
             0x05: self.refresh, 0x07: 0, 0x50: 0xFF, 0x51: 32,
-            0x53: 0x77, 0x54: 4, 0x55: 5, 0x56: 0, 0x57: 1,
+            0x53: 0x26, 0x54: 4, 0x55: 5, 0x56: 0, 0x57: 1,
         }
         self.resting = dict(self.registers)
         self.select = 0
@@ -569,7 +684,7 @@ class Next:
         self.mode = bytes.fromhex("3e3f ed47 ed56")
         # Screen stubs return at once: ex (sp),hl / pop hl / ret.
         cpu.set_memory_block(sym["next_ext_call"], b"\xe3\xe1\xc9")
-        # The emulated Z80 lacks NEXTREG/Z80N: trap them cleanly across banks 88..91 and 104.
+        # The emulated Z80 lacks NEXTREG/Z80N: trap them cleanly across banks 88..91, P14, P104, and P105.
         think = parse_map(ROOT_BUILD / "nex/think_page.map")
         sym.update((name, think[name]) for name in (
             "driver", "slice", "computer_level_store", "computer_ring", "COMPUTER_RING_LEN"))
@@ -588,11 +703,18 @@ class Next:
             and code[i + 1] in (0x91, 0x92)
             and code[i + 2] in self.registers
         }
-        self.nextregs = self.p90_nextregs | set(self.p104_spots)
+        p14 = self.image[:8192]
+        self.p14_ed33_spots = {
+            addr
+            for lo, hi in ((0x212D, 0x232F), (0x2B1E, 0x2B7F), (0x3140, 0x3211))
+            for addr in range(lo, hi - 1)
+            if p14[addr - 0x2000] == 0xED and p14[addr - 0x2000 + 1] == 0x33
+        }
+        self.nextregs = self.p90_nextregs | self.p14_ed33_spots | set(self.p104_spots) | set(self.p105_spots)
         self.traps = {}
 
     def engine_mapped(self):
-        return self.registers[0x54] in (90, 104)
+        return self.registers[0x54] in (90, 104, 105)
 
     def think_mapped(self):
         return self.engine_mapped()
@@ -612,9 +734,9 @@ class Next:
                 assert bytes(self.mem[base : base + 8192]) == self.kpk[(old - 92) * 8192 : (old - 91) * 8192], (
                     f"KPK page {old} modified"
                 )
-            elif old in NN32_RO_PAGES:
-                assert bytes(self.mem[base : base + 8192]) == self.nn32[(old - 96) * 8192 : (old - 95) * 8192], (
-                    f"NN32 page {old} modified"
+            elif old in self.nn_ro_pages:
+                assert bytes(self.mem[base : base + 8192]) == self.nn_pages[old], (
+                    f"NNUE RO page {old} modified"
                 )
             elif old in self.pages:
                 self.pages[old][:] = self.mem[base : base + 8192]
@@ -627,8 +749,14 @@ class Next:
 
     def nextreg(self):
         pc = self.cpu.pc
-        if self.registers[0x54] == 104 and pc in self.p104_spots:
-            op = self.p104_spots[pc]
+        if pc in self.p14_ed33_spots and self.registers[0x51] == 14:
+            self.cpu.bc = (self.cpu.bc + self.cpu.a) & 0xFFFF
+            self.cpu.pc = (pc + 2) & 0xFFFF
+            return True
+        mmu4 = self.registers[0x54]
+        spots = self.p104_spots if mmu4 == 104 else (self.p105_spots if mmu4 == 105 else None)
+        if spots is not None and pc in spots:
+            op = spots[pc]
             if op == 0x30:
                 self.cpu.de = ((self.cpu.de >> 8) * (self.cpu.de & 255)) & 0xFFFF
                 self.cpu.pc = (pc + 2) & 0xFFFF
@@ -648,7 +776,7 @@ class Next:
             else:
                 raise AssertionError(hex(op))
             return True
-        if pc in self.p90_nextregs and (self.registers[0x54] == 90 or pc < 0x8000 or pc >= 0xA000):
+        if pc in self.p90_nextregs and (mmu4 == 90 or pc < 0x8000 or pc >= 0xA000):
             if self.mem[pc] == 0xED and self.mem[pc + 1] in (0x91, 0x92) and self.mem[pc + 2] in self.registers:
                 immediate = self.mem[pc + 1] == 0x91
                 self.write(self.mem[pc + 2], self.mem[pc + 3] if immediate else self.cpu.a)
@@ -663,9 +791,9 @@ class Next:
             assert bytes(self.pages[92 + i]) == self.kpk[8192 * i : 8192 * (i + 1)], (
                 f"KPK page {92 + i} modified"
             )
-        for p in NN32_RO_PAGES:
-            assert bytes(self.pages[p]) == self.nn32[(p - 96) * 8192 : (p - 95) * 8192], (
-                f"NN32 page {p} modified"
+        for p in self.nn_ro_pages:
+            assert bytes(self.pages[p]) == self.nn_pages[p], (
+                f"NNUE RO page {p} modified"
             )
 
     def disable_book(self):
@@ -678,6 +806,18 @@ def nex_bank_slice(nex, start_bank, count):
     assert order[pos : pos + count] == list(range(start_bank, start_bank + count)), order
     start = 512 + pos * 16384
     return nex[start : start + count * 16384]
+
+
+def nex_nn32_pages(nex, ref_pages):
+    order = [b for b in NEX_BANK_ORDER if nex[18 + b]]
+    bank_pos = {b: i for i, b in enumerate(order)}
+    out = {}
+    for p in sorted(ref_pages):
+        b = p // 2
+        assert b in bank_pos, f"NEX missing NNUE bank {b} for page {p}"
+        off = 512 + bank_pos[b] * 16384 + (p & 1) * 8192
+        out[p] = nex[off : off + 8192]
+    return out
 
 
 def play(target, release, black, ending=False, interrupt=False, think=None, script=None,
@@ -708,9 +848,14 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
     setup_keys = [(0, SPACE), (5, SPACE), (10, RIGHT), (10, SPACE)]
     if level is None:
         level = 0 if ending else 4 if think or script else 5
-    budget = 484 if level < 5 else TIMED_FRAMES[level - 5]
+    budget = 484 if level < 5 else (CLASSIC_FRAMES if target is Classic else TIMED_FRAMES)[level - 5]
     if target is Next and Next.refresh:
         budget += budget // 5
+    max_budget = (
+        max(budget, *(row[level - 5] for row in CLASSIC_PHASE_FRAMES))
+        if target is Classic and level >= 5
+        else budget
+    )
     setup_keys[1:1] = [(13, SPACE)] * ((level - 5) % 10)
     if not think:
         setup_keys[1:1] = [(1, SPACE)]  # THINK is ON by default; turn it OFF, LEVEL keeps it
@@ -759,7 +904,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         expected = {NOTE_CONFIRM, NOTE_SAVED, NO_TAKEBACK, DRAW_REJECTED, DRAW_OFFERED, RESTART_OFFER}
     total = len(keys)
     board = chess.Board(vectors.MATE_IN_ONE if ending else vectors.START)
-    searches, moves, events, notices, traps = [], [], [], [], {}
+    searches, budgets, moves, events, notices, traps = [], [], [], [], [], {}
     started = saved = search_return = None
     break_held = interrupt
     traces, spinner = set(), set()
@@ -824,6 +969,8 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
     if target is Classic:
         trap(0x66, "esxdos_nmi")
         trap(0x1FFA, "esxdos_unmap")
+        for address in range(0x3D00, 0x3E00):  # a fetch here maps the divMMC even under CONMEM
+            trap(address, "divmmc_entry")
         if nmi == "wait":  # a finished search, until the interrupt takes it back
             trap(sym["driver_wait"], "driver_wait")
         elif nmi == "switch":  # THINK's registers saved, its stack not yet left
@@ -831,9 +978,8 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         elif nmi == "idle":
             trap(sym["_spectrum_net_runtime_wait_frame_plain"], "idle")
         elif nmi == "relac":
-            _, cx_text = assemble(CLASSIC)
-            cx_sym = map_symbols(cx_text)
-            engine_bin = (release / "SHATRANJ.DAT").read_bytes()[12288 : 12288 + CLASSIC_SIZE]
+            cx_sym = map_symbols(classic()[1])
+            engine_bin = classic_dat_bytes(release)[12288 : 12288 + CLASSIC_SIZE]
             ldir_at = engine_bin.index(b"\xed\xb0", 8192 + cx_sym["ev_fetch_relac"] - 0x9000)
             trap(0x9000 + ldir_at - 8192, "relac_ldir")
 
@@ -942,6 +1088,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                 paging.select_rom()
                 resume = True
                 continue
+            assert name != "divmmc_entry", f"code at 0x{cpu.pc:04x} in bank {paging.bank} opens the NMI menu"
             if name == "esxdos_nmi":
                 assert pressed is not None and menu_delay is None, "unsolicited NMI menu"
                 if paging.bank or paging.automap:
@@ -1059,7 +1206,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                 limit = (
                     (100 if target is Next else 200)
                     if level < 5
-                    else 20 + budget * 2
+                    else 20 + max_budget * 2
                 )
                 assert cpu.l == 3 and searches[-1] <= FRAME * limit, searches
                 if target is Next:
@@ -1072,7 +1219,17 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                     else paging.banks[14]
                 )
                 frames = struct.unpack_from("<H", raw_engine, 6)[0]
-                wanted = budget
+                if target is Classic and level >= 5:
+                    net_ph = mem[sym["computer_net_phase"]]
+                    nom = (
+                        CLASSIC_PHASE_FRAMES[net_ph][level - 5]
+                        if net_ph < 7
+                        else CLASSIC_FRAMES[level - 5]
+                    )
+                else:
+                    nom = budget
+                budgets.append(nom)
+                wanted = nom
                 if think and len(searches) == 2 and not restart and not load_cpu:
                     if stops[0] == 4:
                         wanted = 0x3FFF
@@ -1203,7 +1360,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                 # The first turn waits for the answer at LEVEL 4 (or past LEVEL
                 # frames at timed LEVEL >= 5 to verify unlimited ponder); the
                 # second plays another move while the engine is still searching.
-                timed_wait = budget * 2 + 10
+                timed_wait = (budgets[-1] if budgets else max_budget) * 2 + 10
                 # After a book move no PV[1] predicts the player, so a two-ply
                 # search guesses. Its own PV[1] must not answer the reply search:
                 # that one would end at once (state 4) without a node.
@@ -1442,7 +1599,8 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         assert (events.index("connection_preflight_run")
                 < events.index("spectrum_net_sync_time")
                 < events.index("spectrum_setup_open"))
-    if level == 5 and not interrupt and not book_think and any(s >= 2 * FRAME for s in searches):
+    instant = 2 * FRAME + (Classic.net_copy if target is Classic and Classic.net else 0)
+    if level == 5 and not interrupt and not book_think and any(s >= instant for s in searches):
         assert len(traces) > 1, "CX5 did not update its analysis"
     if think:
         assert len(spinner) > 1, "THINK indicator did not rotate"
@@ -1467,7 +1625,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         return
     if book_think:
         assert len(searches) == 3, searches
-        assert searches[0] < 2 * FRAME and searches[2] < 2 * FRAME, searches
+        assert searches[0] < instant and searches[2] < 2 * FRAME, searches
         assert searches[1] < 20 * FRAME, searches  # book hit + cancel of active THINK slice
         assert stops == [3, 3, 3], stops
         # Book hits populate and shift cx_ring cleanly; RESET clears old history.
@@ -1488,15 +1646,15 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                 slack = 5 if target is Next else 20
                 assert stops == [3, 3, 3], stops
                 assert (
-                    (budget * 3 // 16 - 2) * FRAME
+                    (budgets[1] * 3 // 16 - 2) * FRAME
                     <= searches[1]
-                    <= (budget * 7 // 4 + slack) * FRAME
-                ), (searches, budget)
+                    <= (budgets[1] * 7 // 4 + slack) * FRAME
+                ), (searches, budgets)
                 assert (
-                    (budget * 7 // 16 - 2) * FRAME
+                    (budgets[2] * 7 // 16 - 2) * FRAME
                     <= searches[2]
-                    <= (budget * 2 + slack) * FRAME
-                ), (searches, budget)
+                    <= (budgets[2] * 2 + slack) * FRAME
+                ), (searches, budgets)
             else:
                 assert stops == [4, 3, 3], stops  # answered in time, cut short, turned off
                 # The guessed move had its answer ready; the other one waited for it.
@@ -1855,7 +2013,7 @@ def engine_image(target, release):
         assert data[:0x2A00] == assets.ljust(0x2A00, b"\0")
         assert len(data) == 0x7E00 + COMPUTER_PAGES * PAGE_SIZE
         return data[0x2A00:0x7E00]
-    return (release / "SHATRANJ.DAT").read_bytes()[12288 : 12288 + CLASSIC_SIZE]
+    return classic_dat_bytes(release)[12288 : 12288 + CLASSIC_SIZE]
 
 
 def check_bridge(name, engine):
@@ -1880,8 +2038,8 @@ def check_bridge(name, engine):
 
 def check_early_hit(target, engine, cx, bridge):
     """Interrupt the first THINK slice on either side of cx_arm, then hit across FRAMES wrap."""
-    classic = target is Classic
-    if classic:
+    in_classic = target is Classic
+    if in_classic:
         page = (ROOT_BUILD / "think_classic_page.bin").read_bytes()
     else:
         build = ROOT_BUILD / target.folder
@@ -1890,7 +2048,7 @@ def check_early_hit(target, engine, cx, bridge):
     position = snapshot(chess.Board(vectors.AFTER_E4))
     # LD A,vectors / LD I,A / IM 2 / EI / CALL reply / CALL slice
     code = (
-        bytes((0x3E, 0xFE if classic else bridge["think_vectors"]))
+        bytes((0x3E, 0xFE if in_classic else bridge["think_vectors"]))
         + bytes.fromhex("ed47 ed5e fb cd")
         + struct.pack("<HBH", bridge["reply"], 0xCD, bridge["slice"])
     )
@@ -1902,46 +2060,54 @@ def check_early_hit(target, engine, cx, bridge):
         assert cpu.pc == pc, (case, hex(cpu.pc), hex(pc))
         cpu.clear_breakpoint(pc)
 
-    for refresh in (0,) if classic else (0, 4):
-        for level, frames in enumerate(TIMED_FRAMES, 5):
-            budget = frames + (frames // 5 if refresh else 0)
-            for stop in ("driver", "cpu_start", "cs_map", "cx_arm", "cpu_prepare"):
-                case = (target.__name__, 60 if refresh else 50, level, stop)
-                cpu = z80.Z80Machine()
-                mem = cpu.memory
-                if classic:
-                    cpu.set_memory_block(bridge["think_isr"], page)
-                    cpu.set_memory_block(0xFE00, b"\xfd" * 257)
-                    mem[0xFDFD] = 0xC3  # resume fills in the IM2 jump target
-                else:
-                    cpu.set_memory_block(head, resident)
-                    cpu.set_input_callback(lambda port: refresh if port == 0x253B else 255)
-                for address, data in engine.spans:
-                    cpu.set_memory_block(address, data)
-                cpu.set_memory_block(bridge["NETCHESSZX_CHESS_BOARD"], position[:64])
-                cpu.set_memory_block(bridge["_side_to_move"], position[64:])
-                mem[bridge["_netchesszx_cpu_level"]] = level - 5
-                mem[cx["cpu_keys"]] = 255
-                struct.pack_into("<H", mem, 0x5C78, 65532)
-                cpu.set_memory_block(0x4000, code)
-                cpu.pc, cpu.sp = 0x4000, 0xFDF0
-                until(bridge["driver"] if stop == "driver" else cx[stop])
-                assert mem[cx["cpu_max"]] == cx["P_DEEP"], case
-                accepted = cpu.on_handle_active_int()
-                assert accepted, case
-                until(0x4000 + len(code))
-                (hit,) = struct.unpack_from("<H", mem, 0x5C78)
-                assert hit == 65533 and mem[bridge["ponder_state"]] == 3, case
-                # Enter after a book miss with the predicted snapshot in DE and on the stack.
-                cpu.pc, cpu.de = bridge["search_no_book"], 0x4100
-                cpu.set_memory_block(cpu.de, position)
-                cpu.sp -= 4
-                struct.pack_into("<HH", mem, cpu.sp, cpu.de, 0x4000)
-                for pc in (bridge["search_hit_finish"], cx["cpu_prepare"]):
-                    until(pc)
-                    (deadline,) = struct.unpack_from("<H", mem, cx["cpu_until"])
-                    limit = (deadline - hit) & 65535
-                    assert limit == budget + budget // 2 + budget // 4, (case, hex(pc), limit, budget)
+    tables = (
+        (("cold", CLASSIC_FRAMES), *((f"phase{i}", t) for i, t in enumerate(CLASSIC_PHASE_FRAMES)))
+        if in_classic
+        else (("std", TIMED_FRAMES),)
+    )
+    for refresh in (0,) if in_classic else (0, 4):
+        for tag, frame_set in tables:
+            for level, frames in enumerate(frame_set, 5):
+                budget = frames + (frames // 5 if refresh else 0)
+                for stop in ("driver", "cpu_start", "cs_map", "cx_arm", "cpu_prepare"):
+                    case = (target.__name__, tag, 60 if refresh else 50, level, stop)
+                    cpu = z80.Z80Machine()
+                    mem = cpu.memory
+                    if in_classic:
+                        cpu.set_memory_block(bridge["think_isr"], page)
+                        if tag != "cold":
+                            struct.pack_into("<5H", mem, bridge["classic_level_frames"], *frame_set)
+                        cpu.set_memory_block(0xFE00, b"\xfd" * 257)
+                        mem[0xFDFD] = 0xC3  # resume fills in the IM2 jump target
+                    else:
+                        cpu.set_memory_block(head, resident)
+                        cpu.set_input_callback(lambda port: refresh if port == 0x253B else 255)
+                    for address, data in engine.spans:
+                        cpu.set_memory_block(address, data)
+                    cpu.set_memory_block(bridge["NETCHESSZX_CHESS_BOARD"], position[:64])
+                    cpu.set_memory_block(bridge["_side_to_move"], position[64:])
+                    mem[bridge["_netchesszx_cpu_level"]] = level - 5
+                    mem[cx["cpu_keys"]] = 255
+                    struct.pack_into("<H", mem, 0x5C78, 65532)
+                    cpu.set_memory_block(0x4000, code)
+                    cpu.pc, cpu.sp = 0x4000, 0xFDF0
+                    until(bridge["driver"] if stop == "driver" else cx[stop])
+                    assert mem[cx["cpu_max"]] == cx["P_DEEP"], case
+                    accepted = cpu.on_handle_active_int()
+                    assert accepted, case
+                    until(0x4000 + len(code))
+                    (hit,) = struct.unpack_from("<H", mem, 0x5C78)
+                    assert hit == 65533 and mem[bridge["ponder_state"]] == 3, case
+                    # Enter after a book miss with the predicted snapshot in DE and on the stack.
+                    cpu.pc, cpu.de = bridge["search_no_book"], 0x4100
+                    cpu.set_memory_block(cpu.de, position)
+                    cpu.sp -= 4
+                    struct.pack_into("<HH", mem, cpu.sp, cpu.de, 0x4000)
+                    for pc in (bridge["search_hit_finish"], cx["cpu_prepare"]):
+                        until(pc)
+                        (deadline,) = struct.unpack_from("<H", mem, cx["cpu_until"])
+                        limit = (deadline - hit) & 65535
+                        assert limit == budget + budget // 2 + budget // 4, (case, hex(pc), limit, budget)
 
 
 def main():
@@ -2195,7 +2361,7 @@ def check_next_nn32_defer(release, bridge, kpk, nn32):
 def run(scratch):
     global ROOT_BUILD
     targets = {t.__name__.lower(): t for t in (Classic, Spectranext, Next)}
-    addresses = {"classic": CLASSIC, "spectranext": SPECTRANEXT, "next": NEXT}
+    addresses = {"spectranext": SPECTRANEXT, "next": NEXT}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("release", type=Path)
@@ -2211,7 +2377,7 @@ def run(scratch):
     for name in args.targets:
         target = targets[name]
         print(target.__name__, flush=True)
-        _, target_text = assemble(addresses[name], candidate=args.candidate)
+        _, target_text = classic() if target is Classic else assemble(addresses[name], candidate=args.candidate)
         symbols = map_symbols(target_text)
         bridge = check_bridge(name, symbols)
         packed = engine_image(target, release)
@@ -2222,7 +2388,8 @@ def run(scratch):
             expected = next_think(expected, (ROOT_BUILD / "nex/think_page.bin").read_bytes())
             nex = (release / "Next/SHATRANJ.nex").read_bytes()
             kpk = nex_bank_slice(nex, COMPUTER_KPK_BANK, 2)[: 3 * 8192]
-            nn32 = nex_bank_slice(nex, COMPUTER_NN32_BANK, COMPUTER_NN32_BANKS)
+            nn_ref_pages, _, _ = default_nn32()
+            nn32 = nex_nn32_pages(nex, nn_ref_pages)
         if target is Spectranext:
             expected = spectranext_think(
                 expected, (ROOT_BUILD / "spectranext/think_spxn_page.bin").read_bytes()
@@ -2230,17 +2397,25 @@ def run(scratch):
             atlas = (release / "Spectranext/SHATRANJ.OVL").read_bytes()
             expected = expected[:-4] + atlas[FINGERPRINT_OFFSET:HEADER_LEN]
         if target is Classic:
-            classic_dat = (release / "SHATRANJ.DAT").read_bytes()
+            classic_dat = classic_dat_bytes(release)
             assert classic_dat[9216:12288] == (ROOT_BUILD / "help_pack.bin").read_bytes()
-            assert classic_dat[12288 + CLASSIC_SIZE :] == (
+            classic_tail = (
                 (ROOT_BUILD / "think_classic_page.bin").read_bytes()
                 + (ROOT_BUILD / "opening_book.bin").read_bytes()
                 + (ROOT_BUILD / "book_classic_page.bin").read_bytes()
+                + (ROOT_BUILD / "net_classic_page.bin").read_bytes()
                 + (ROOT_BUILD / "cx5_classic_relac.bin").read_bytes()
             )
+            assert classic_dat[12288 + CLASSIC_SIZE : 12288 + CLASSIC_SIZE + len(classic_tail)] == classic_tail
+            classic_upd = (ROOT_BUILD / "classic_updater.bin").read_bytes()
+            assert classic_dat[0x8300 : 0x8300 + len(classic_upd)] == classic_upd
+            classic_net_cfg = (ROOT_BUILD / "net_cfg_classic_page.bin").read_bytes()
+            assert len(classic_net_cfg) == 512
+            assert classic_dat[0xA800 : 0xA800 + 512] == classic_net_cfg
         assert packed == expected, f"{name}: stale CX5 image, run make engine-check SPXN_DIR=..."
         scratch.write_bytes(packed)
-        engine = Z80Engine(scratch, guard=True, kpk=kpk, nn32=nn32)
+        # Classic's banks 5..10 are blank without embedded nets.
+        engine = Z80Engine(scratch, guard=True, kpk=kpk, nn32=nn32, net=bytes(49152) if target is Classic else None)
         check_raise(engine, symbols)
         if target in (Classic, Next):
             check_early_hit(target, engine, symbols, bridge)
@@ -2248,6 +2423,14 @@ def run(scratch):
             check_next_features(scratch, symbols, kpk, nn32)
             check_next_nn32_defer(release, bridge, kpk, nn32)
             check_engine(engine, reference, skip_kpk_parity=True, skip_eval_parity=True)
+        elif target is Classic:  # its margins are the net's own, also when it plays with the tables
+            Classic.tap = (release / "SHATRANJ.tap").read_bytes()
+            Classic.net = classic_net_bytes(release)
+            netted = Z80Engine(packed, guard=True, net=Classic.net)
+            netted_p5 = Z80Engine(patch_classic_params(packed, 5), guard=True, net=Classic.net)
+            check_engine(engine, reference, skip_eval_parity=True)
+            check_engine(netted, reference, skip_eval_parity=True)
+            check_nets(release, netted, engine)
         else:
             check_engine(engine, reference)
         check_opening_book(target, release)
@@ -2255,13 +2438,20 @@ def run(scratch):
             for black in (False, True):
                 play(target, release, black, ending)
         play(target, release, True, interrupt=True, no_book=True)
+        if target is Classic:  # without nets in the TAP, with THINK too
+            Classic.tap, saved_tap = Classic.tap[:NET_BASE], Classic.tap
+            Classic.net, nets = None, Classic.net
+            check_think(target, release, engine)
+            play(target, release, True, no_book=True)
+            Classic.tap, Classic.net = saved_tap, nets
     if "spectranext" in args.targets:
         check_borrowed_pages(release)
     for name in args.targets:
         target = targets[name]
         print(f"{target.__name__} THINK", flush=True)
+        judge = {Next: True, Classic: netted_p5 if target is Classic else None}.get(target, reference)
         play(target, release, True, think=True, level=5, book_think=True)
-        play(target, release, True, think=(True if target is Next else reference), restart=True)
+        play(target, release, True, think=judge, restart=True)
         if target is Classic:
             play(target, release, True, level=9, no_book=True)
             play(target, release, True, nmi="search", no_book=True)
@@ -2272,19 +2462,213 @@ def run(scratch):
         play(target, release, False, think=True, level=4, load_cpu=True)
         for refresh in ((4, 0) if target is Next else (0,)):
             Next.refresh = refresh
-            check_think(target, release, True if target is Next else reference)
+            check_think(target, release, judge)
             check_think_timed(target, release)
         Next.refresh = 0
+
+
+def net_roots():
+    """Positions on both sides of every limit of the 7-slot CX1.2 choice, with and without queens."""
+    for queens in ("Qq", "Q", "q", ""):
+        for count in (32, 29, 28, 25, 24, 17, 16, 8, 7, 3):
+            board = chess.Board()
+            gone = [sq for sq in (chess.D1, chess.D8) if board.piece_at(sq).symbol() not in queens]
+            # Pawns, minor pieces and rooks of both sides in turn.
+            gone += [f + 8 * r for f in range(8) for r in (1, 6)]
+            gone += [f + 8 * r for f in (1, 6, 2, 5, 0, 7) for r in (0, 7)]
+            for square in gone[: 32 - count]:
+                board.remove_piece_at(square)
+            board.castling_rights = 0
+            if len(board.piece_map()) == count and board.is_valid():
+                slot = 6 if count < 8 else (5 if count > 28 else 4 if count > 24 else 2 * (count > 16) + (not queens))
+                yield board, slot
+
+
+def check_nets(release, netted, tables):
+    """The bridge puts each root's net in banks 5..8, reads the card only then, and plays with the tables without it."""
+    full_tap, nets, done = Classic.tap, Classic.net, 0x4000
+    sym = parse_map(ROOT_BUILD / "SHATRANJ.map")
+
+    def start():
+        cpu = z80.Z80Machine()
+        cpu.set_memory_block(sym["__CODE_head"], (ROOT_BUILD / "SHATRANJ_CODE.bin").read_bytes())
+        paging = Classic(cpu, sym, release)
+        guard_writes(cpu, "Classic", paging.engine_mapped, sym["_app_workspace"])
+        traps = {**paging.traps, sym["ovl_dat_read"]: "dat", sym["computer_level_store"]: "noise_off"}
+        for address in (done, *traps):
+            cpu.set_breakpoint(address)
+        cpu.set_input_callback(lambda port: 255)
+        cpu.memory[sym["_netchesszx_cpu_level"]] = 9  # LEVEL 4, three plies, as Z80Engine's below
+
+        def call(name, hl=0):
+            cpu.sp, cpu.pc, cpu.hl = 0xFDF0, sym[name], hl
+            cpu.ix, cpu.iy = 0x1234, 0x5C3A
+            struct.pack_into("<H", cpu.memory, cpu.sp, done)
+            paging.calls.clear()
+            for _ in range(5000):
+                cpu.ticks_to_stop = FRAME
+                cpu.run()
+                if cpu.pc == done:
+                    break
+                action = traps.get(cpu.pc)
+                if action is None:
+                    continue
+                if action == "noise_off" or paging.engine_mapped():
+                    if action == "noise_off" and paging.think_mapped():
+                        cpu.bc &= 0xFF00
+                    cpu.step_over_breakpoint()
+                    continue
+                (ret,) = struct.unpack_from("<H", cpu.memory, cpu.sp)
+                cpu.sp += 2
+                if action == "dat":
+                    cpu.memory[cpu.de : cpu.de + cpu.bc] = paging.dat[cpu.hl : cpu.hl + cpu.bc]
+                    cpu.f &= 254
+                else:
+                    action()
+                cpu.pc = ret
+            assert cpu.pc == done, hex(cpu.pc)
+            assert (cpu.sp, cpu.ix, cpu.iy) == (0xFDF2, 0x1234, 0x5C3A), (hex(cpu.sp), hex(cpu.ix), hex(cpu.iy))
+            assert not paging.bank and paging.offset is None, "CONMEM or SHATRANJ.TAP left open"
+            return cpu.l
+
+        def search(board):
+            at = sym["_app_workspace"]
+            cpu.memory[at : at + 67] = snapshot(board)
+            assert call("_computer_search", at) == 3
+            return bytes(cpu.memory[at : at + 6]).split(b"\0")[0].decode(), bytes(cpu.memory[at + 6 : at + 8])
+
+        assert call("_computer_load") == 1
+        assert not paging.calls, "the net waits for the first search"
+        return cpu, paging, call, search
+
+    think_clock = parse_map(ROOT_BUILD / "think_classic_page.map")["classic_level_frames"]
+    def clock_table(cpu):
+        return struct.unpack_from("<5H", cpu.memory, think_clock)
+
+    # Confirm base computer.bin holds exact default row 7 at all 20 patch sites.
+    for addr, col, fn in CLASSIC_PARAM_SITES:
+        off = (addr - 0x2000) if addr < 0x4000 else (8192 + addr - 0x9000)
+        want = fn(CLASSIC_PHASE_PARAMS[7][col])
+        assert netted.image[off] == want, (hex(addr), netted.image[off], want)
+
+    def assert_params(cpu, paging, row):
+        vals = CLASSIC_PHASE_PARAMS[row]
+        for addr, col, fn in CLASSIC_PARAM_SITES:
+            got = paging.banks[14][addr - 0x2000] if addr < 0x4000 else cpu.memory[addr]
+            want = fn(vals[col])
+            assert got == want, (row, hex(addr), got, want)
+
+    net_engines = {
+        k: Z80Engine(patch_classic_params(netted.image, k), guard=True, net=(nets if k < 6 else bytes(49152)))
+        for k in range(7)
+    }
+
+    def expect(engine, board):
+        engine.reset()
+        engine.execute(snapshot(board), 2_000_000_000, 3)
+        return engine.move, struct.pack("<h", engine.score)
+
+    def loaded(paging, net):
+        want = nets[32768 * net : 32768 * (net + 1)]
+        got = b"".join(paging.banks[bank] for bank in range(5, 9))
+        # The engine keeps the root's sums and its patched operands in the banks.
+        same = sum(a == b for a, b in zip(got, want))
+        assert same > 32768 * 9 // 10 and all(got[at : at + 4] == want[at : at + 4] for at in range(0x1890, 32768, 8192)), (net, same)
+
+    reload = [0x9A, 0x9F, *[0x9D] * 8, 0x9B]
+    roots, seen, changed = list(net_roots()), set(), 0
+    for board, slot in roots:
+        cpu, paging, call, search = start()
+        assert clock_table(cpu) == CLASSIC_FRAMES, "cold image must keep fallback 510"
+        assert_params(cpu, paging, 7)
+        assert search(board) == expect(net_engines[slot], board), board.fen()
+        assert paging.calls == (reload if slot < 6 else []), (board.fen(), slot, [hex(c) for c in paging.calls])
+        assert clock_table(cpu) == CLASSIC_PHASE_FRAMES[slot], (slot, clock_table(cpu))
+        assert_params(cpu, paging, slot)
+        if slot < 6:
+            loaded(paging, slot)
+            changed += expect(tables, board) != expect(net_engines[slot], board)
+        seen.add(slot)
+        search(board)
+        assert not paging.calls, "the same slot was read again"
+    assert seen == set(range(7)) and changed > sum(s < 6 for _, s in roots) // 2, (seen, changed)
+
+    # One game through all 7 slots: only a change to a net slot (0..5) reads the card; slot 6 skips SD.
+    cpu, paging, call, search = start()
+    last = None
+    for board, slot in roots:
+        search(board)
+        want_calls = [] if (slot == last or slot == 6) else reload
+        assert paging.calls == want_calls, (board.fen(), slot, last, paging.calls)
+        assert clock_table(cpu) == CLASSIC_PHASE_FRAMES[slot], (slot, clock_table(cpu))
+        assert_params(cpu, paging, slot)
+        if slot < 6:
+            loaded(paging, slot)
+        last = slot
+    # esxDOS's menu writes over the banks: any lost mark reloads the active net (0..5).
+    net_board, net_slot = next((b, s) for b, s in roots if s == 0)
+    search(net_board)
+    for bank in range(5, 9):
+        paging.banks[bank][:] = b"\xa5" * 8192
+        search(net_board)
+        assert paging.calls == reload, (bank, paging.calls)
+        assert clock_table(cpu) == CLASSIC_PHASE_FRAMES[net_slot], (bank, clock_table(cpu))
+        assert_params(cpu, paging, net_slot)
+        loaded(paging, net_slot)
+    # Read error during an active phase switch must revert both clock (510) and all 20 params (row 7).
+    p2_board, p2_net = next((b, n) for b, n in roots if n == 2)
+    p0_board, _ = next((b, n) for b, n in roots if n == 0)
+    search(p2_board)
+    assert clock_table(cpu) == CLASSIC_PHASE_FRAMES[2]
+    assert_params(cpu, paging, p2_net)
+    Classic.net_error = (0x9D, 3)
+    assert search(p0_board) == expect(tables, p0_board), "phase-switch read error fallback"
+    assert cpu.memory[sym["computer_net_phase"]] == 0xFE
+    assert clock_table(cpu) == CLASSIC_FRAMES, ("read error did not restore 510", clock_table(cpu))
+    assert_params(cpu, paging, 7)
+    Classic.net_error = None
+    assert call("_computer_unload") == 1
+
+    # A missing, truncated, or corrupted single TAP: the tables play, and the card is not read again.
+    board, net = roots[0]
+    assert net < 6
+    net_off = NET_BASE + net * NET_STRIDE
+    bad = bytearray(full_tap)
+    bad[net_off + 8192 * 3 + 0x1892] ^= 1
+    for case, tap_data, error in (
+        ("missing", None, None),
+        ("empty", b"", None),
+        ("no-net", full_tap[:NET_BASE], None),
+        ("short", full_tap[: net_off + NET_SIZE - 1], None),
+        ("old", bytes(bad), None),
+        ("seek", full_tap, (0x9F, 1)),
+        *((f"read {n}", full_tap, (0x9D, n)) for n in (1, 2, 5, 8)),
+    ):
+        Classic.tap, Classic.net_error = tap_data, error
+        cpu, paging, call, search = start()
+        assert search(board) == expect(tables, board), case
+        assert clock_table(cpu) == CLASSIC_FRAMES, (case, clock_table(cpu))
+        assert_params(cpu, paging, 7)
+        assert paging.calls and paging.calls[-1] == (0x9A if tap_data is None else 0x9B), (case, paging.calls)
+        search(roots[-1][0])
+        assert not paging.calls, (case, "the card was read again")
+        Classic.tap, Classic.net_error = full_tap, None
+        assert call("_computer_unload") == 1 and call("_computer_load") == 1
+        assert search(board) == expect(net_engines[net], board), (case, "GAME: CPU again finds the file")
+        assert clock_table(cpu) == CLASSIC_PHASE_FRAMES[net], (case, clock_table(cpu))
+        assert_params(cpu, paging, net)
+    print(f"[OK] Classic CX1.2 nets, 7-slot clock & 20-site params: {len(roots)} roots, changes, slot-6 skip, lost banks, bad files and active-phase revert")
 
 
 def check_opening_book(target, release):
     """Live opening book hits instantly on LEVEL 5, varies by FRAMES, and cancels THINK cleanly."""
     white_moves, black_moves = set(), set()
+    instant = 2 * FRAME + (Classic.net_copy if target is Classic and Classic.net else 0)
     for fr in range(8):
         moves_w, _, _, _, searches_w = play(
             target, release, True, script=["e7e5", "g8f6"], level=5, start_frames=fr
         )
-        assert searches_w[0] < 2 * FRAME, (target.__name__, fr, searches_w)
+        assert searches_w[0] < instant, (target.__name__, fr, searches_w)
         assert moves_w[0] in ("e2e4", "d2d4", "c2c4"), moves_w
         white_moves.add(moves_w[0])
     assert white_moves == {"e2e4", "d2d4", "c2c4"}, white_moves
@@ -2355,7 +2739,7 @@ def check_opening_book(target, release):
         struct.pack_into("<H", mem, 0x5C78, fr)
         cpu.r = 0
         res, ticks = call_fn(sym["_computer_search"], ws)
-        assert res == 3 and ticks < 2 * FRAME, (res, ticks)
+        assert res == 3 and ticks < instant, (res, ticks)
         mv = bytes(mem[ws : ws + 6]).split(b"\0")[0].decode("ascii")
         assert bytes(mem[ws + 6 : ws + 8]) == b"\x00\x00"
         assert mv in ("e7e5", "c7c5", "c7c6", "e7e6"), mv
@@ -2363,7 +2747,19 @@ def check_opening_book(target, release):
         if target is not Next:
             assert call_fn(sym["_computer_unload"])[0] == 1
     assert black_moves == {"e7e5", "c7c5", "c7c6", "e7e6"}, black_moves
-    print(f"[OK] {target.__name__} opening book: White={sorted(white_moves)} Black(1.e4)={sorted(black_moves)} (<2 frames)")
+    print(f"[OK] {target.__name__} opening book: White={sorted(white_moves)} Black(1.e4)={sorted(black_moves)} (<{instant / FRAME:.0f} frames)")
+
+
+def steady(target, ahead):
+    """Three polls come late after a move on the board. On Classic, three more
+    when it picks the net of THINK's reply; on Next CX2.0 (H=128), up to two
+    more when an IM2 tick defers until root accumulator init (~237k T @ 28 MHz,
+    <= 0.43 frame) finishes for THINK's guess and reply."""
+    if target is Classic:
+        return ahead[-7] < FRAME // 4 and ahead[-4] < FRAME * 3 // 10
+    if target is Next:
+        return ahead[-6] < FRAME // 4 and ahead[-4] < FRAME // 2
+    return ahead[-4] < FRAME // 4
 
 
 def check_think_timed(target, release):
@@ -2376,7 +2772,7 @@ def check_think_timed(target, release):
     if plain_moves == moves:
         assert plain_ring == ring, "THINK changed the history of repeated positions"
     else:
-        assert target is Next and moves[:2] == plain_moves[:2], (target.__name__, moves, plain_moves)
+        assert target in (Classic, Next) and moves[:2] == plain_moves[:2], (target.__name__, moves, plain_moves)
         assert ring[9:18] == plain_ring[9:18], "THINK corrupted pre-divergence cx_ring history"
         assert ring[18:] == b"\x00" * (len(ring) - 18), "THINK leaked extra cx_ring entries"
         assert all(ring[i : i + 3] != b"\x00\x00\x00" for i in range(0, 18, 3)), ring[:18].hex()
@@ -2384,7 +2780,7 @@ def check_think_timed(target, release):
     # (linear in search duration); every steady-state frame and the THINK delta over
     # a same-length search stay well under 1/4 frame.
     scaled_idle = idle[-1] * max(1.0, max(searches) / max(plain_searches))
-    assert ahead[-4] < FRAME // 4 and ahead[-1] - scaled_idle < FRAME // 4, (
+    assert steady(target, ahead) and ahead[-1] - scaled_idle < FRAME // 4, (
         ahead[-8:],
         idle[-8:],
         searches,
@@ -2406,7 +2802,8 @@ def check_think(target, release, reference):
     if target is Next:
         assert ahead[-1] < FRAME // 4, (ahead[-8:], idle[-8:])
     else:
-        assert ahead[-4] < FRAME // 4 and ahead[-1] < FRAME // 2, (ahead[-8:], idle[-8:])
+        most = FRAME * 3 // 5 if target is Classic else FRAME // 2
+        assert steady(target, ahead) and ahead[-1] < most, (ahead[-8:], idle[-8:])
         assert ahead[-1] - idle[-1] < FRAME // 4, (ahead[-8:], idle[-8:])
     # A search that ends right before the interrupt must not lose it.
     for edge in (1, 40, 320):
