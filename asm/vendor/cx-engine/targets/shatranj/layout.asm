@@ -66,7 +66,7 @@ cpu_more:
     INCLUDE "src/search/rep_test.inc"
     INCLUDE "src/tt/zobrist_child.inc"
     INCLUDE "src/board/evasion_legacy.inc"
-IF P_NNC
+IF P_NNC && (NNC_BASE == 0x20)
 nt_add:
     push hl
     ld l,a
@@ -131,7 +131,7 @@ ELSE
     INCLUDE "src/search/init.inc"
     INCLUDE "src/search/clock_tail.inc"
     INCLUDE "src/eval/endgame/eg_minors.inc"
-IF P_NNC
+IF P_NNC && (NNC_BASE == 0x20)
 nt_lines:
     defb -16,16,-1,1
 ENDIF
@@ -296,6 +296,27 @@ ENDIF
 ENDIF
 IF P_NNC
     INCLUDE "src/accel/classic_nnc/nnc.inc"
+IF NNC_BASE != 0x20
+nt_add:
+    push hl
+    ld l,a
+    ld h,nnc_par / 256
+    ld a,(hl)
+    ld h,a
+    add a,e
+    jp pe,nt_full
+    ld e,a
+nt_full:
+    inc h
+    dec h
+    pop hl
+    ret
+nt_lines:
+    defb -16,16,-1,1
+ENDIF
+IFDEF SPXN_NET_HAL
+    INCLUDE "targets/shatranj/net_spxn_hal.inc"
+ENDIF
 ENDIF
 cx_end:
     ASSERT cx_end <= XBASE_END

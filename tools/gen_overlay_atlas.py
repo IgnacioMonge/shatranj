@@ -36,7 +36,25 @@ COMPUTER_PAGES = 5
 COMPUTER_IDLE = frozenset((
     "MQTT_CONNECT", "MQTT_TX", "DIRECT", "CONTROL", "TIME", "LINK", "REVIEW_IO",
     "REVIEW", "STUDY", "REVIEW_PGN", "PGN_TAG", "PGN_SAN",
+    "MENU_CONFIG", "CONFIG",
 ))
+# CX1.2 Option S1 3-tier Spectranext layout (17/18 logical pages):
+#   Tier A (P0..P4, 5p): COMPUTER_IDLE only, omitted from OVL -> SHATRANJ.DAT +0x7E00.
+#   Tier B1 (P5..P6, 2p): remaining idle overlays (SETUP, TIME_CONFIG, spillovers).
+#   Tier B2 (P7..P10, 4p): rare overlays; P9 is dedicated to MENU_LOGIC + ABOUT
+#     so the single 4 KiB NNC_CACHE Page B evicts cleanly without reloading the 32 KiB net.
+#   Tier C (P11..P14, 4p): hot GAME: CPU overlays + spxn_relac tail (never borrowed).
+#   Tier D (P15..P16, 2p): ULA 3D tail pages.
+CX12_BORROW_FIRST = COMPUTER_PAGES
+CX12_BORROW_COUNT = 6
+CX12_CACHE_PAGE = 9
+COMPUTER_CX12_IDLE = frozenset(("SETUP", "TIME_CONFIG"))
+COMPUTER_CX12_CACHE = frozenset(("MENU_LOGIC", "ABOUT"))
+COMPUTER_CX12_RARE = frozenset(("RECOVERY", "FILEUI", "RESTORE"))
+COMPUTER_HOT = frozenset((
+    "SAVELOAD", "BOARD", "RULES", "GUI_LOG", "INPUT_EDIT", "PGN_TEXT",
+))
+CX12_RELAC_RESERVE = 2388
 PAGE_LEN_OFFSET = 9  # v2 header: page count at 8, then one length word per page.
 PAGE_TABLE_MAX = 32  # _spxn_overlay_page_table 0x6800..0x681F
 _OVERLAY_BLOCK_SIZE = os.environ.get("OVERLAY_BLOCK_SIZE", "2048").strip()
@@ -291,7 +309,124 @@ def pack_pages(
     return placement
 
 
-def place_overlays(names: list[str], sizes: list[int]) -> list[tuple[int, int]]:
+def _has_cx12_tiers(names: list[str]) -> bool:
+    present = set(names)
+    return (COMPUTER_CX12_CACHE | COMPUTER_CX12_RARE | COMPUTER_HOT) <= present
+
+
+def _pack_cx12_pages(
+    names: list[str],
+    sizes: list[int],
+    page_size: int = PAGE_SIZE,
+    relac_reserve: int = CX12_RELAC_RESERVE,
+) -> list[tuple[int, int]]:
+    """Deterministic 3-tier Spectranext packing for CX1.2 Option S1.
+
+    P0..P4:   COMPUTER_IDLE only (borrowed into SHATRANJ.DAT +0x7E00).
+    P5..P10:  CX1.2 borrowable OVL pages (P9 dedicated to MENU_LOGIC + ABOUT).
+    P11..:    Never-borrowed HOT overlays, keeping a page with >= relac_reserve free.
+    """
+    for index, size in enumerate(sizes):
+        if size > page_size:
+            raise SystemExit(f"overlay {index} too large for a page: {size} bytes")
+
+    placement = [(0, 0)] * len(sizes)
+    order = sorted(range(len(sizes)), key=lambda i: (-sizes[i], i))
+    fill = [0] * (CX12_BORROW_FIRST + CX12_BORROW_COUNT)
+
+    def place_in(index: int, pages: tuple[int, ...] | list[int] | range) -> bool:
+        size = sizes[index]
+        page = next((p for p in pages if fill[p] + size <= page_size), None)
+        if page is None:
+            return False
+        placement[index] = (page, fill[page])
+        fill[page] += size
+        return True
+
+    # Tier A: P0..P4 exclusively from COMPUTER_IDLE.
+    idle_a_left: list[int] = []
+    for index in order:
+        if names[index] in COMPUTER_IDLE:
+            if not place_in(index, range(COMPUTER_PAGES)):
+                idle_a_left.append(index)
+    if not all(fill[:COMPUTER_PAGES]):
+        raise SystemExit(f"GAME: CPU needs {COMPUTER_PAGES} pages of overlays it never runs")
+
+    # Tier B: P9 dedicated to MENU_LOGIC + ABOUT (4 KiB NNC_CACHE slot).
+    for index in order:
+        if names[index] in COMPUTER_CX12_CACHE:
+            if not place_in(index, (CX12_CACHE_PAGE,)):
+                raise SystemExit(
+                    f"CX1.2 cache page P{CX12_CACHE_PAGE} overflow placing {names[index]} "
+                    f"({fill[CX12_CACHE_PAGE]} + {sizes[index]} > {page_size})"
+                )
+
+    # Tier B2 (non-cache): RECOVERY, FILEUI, RESTORE on P7, P8, P10.
+    rare_pages = tuple(
+        p for p in range(CX12_BORROW_FIRST + 2, CX12_BORROW_FIRST + CX12_BORROW_COUNT)
+        if p != CX12_CACHE_PAGE
+    )
+    tier_b_overflow: list[int] = []
+    for index in order:
+        if names[index] in COMPUTER_CX12_RARE:
+            if not place_in(index, rare_pages):
+                tier_b_overflow.append(index)
+
+    # Tier B1 + small idle fillers: SETUP, TIME_CONFIG and COMPUTER_IDLE spillovers
+    # fill P5, P6 first, then any remaining room in P7, P8, P10 (never P9 or Tier C).
+    idle_b_pages = (CX12_BORROW_FIRST, CX12_BORROW_FIRST + 1, *rare_pages)
+    idle_b_indices = sorted(
+        idle_a_left + [i for i in order if names[i] in COMPUTER_CX12_IDLE],
+        key=lambda i: (-sizes[i], i),
+    )
+    for index in idle_b_indices:
+        if not place_in(index, idle_b_pages):
+            tier_b_overflow.append(index)
+    if tier_b_overflow:
+        overflow_names = ", ".join(names[i] for i in tier_b_overflow)
+        raise SystemExit(
+            f"CX1.2 borrowable pages P{CX12_BORROW_FIRST}..P{CX12_BORROW_FIRST + CX12_BORROW_COUNT - 1} "
+            f"overflowed for: {overflow_names}"
+        )
+    if not all(fill[CX12_BORROW_FIRST : CX12_BORROW_FIRST + CX12_BORROW_COUNT]):
+        raise SystemExit("CX1.2 borrowable page tier has an empty page")
+
+    # Tier C: HOT overlays (and any unclassified overlay) in P11.. (never borrowed).
+    hot_start = CX12_BORROW_FIRST + CX12_BORROW_COUNT
+    tier_b_names = COMPUTER_IDLE | COMPUTER_CX12_IDLE | COMPUTER_CX12_CACHE | COMPUTER_CX12_RARE
+    hot_indices = [i for i in order if names[i] not in tier_b_names]
+
+    def pack_hot(indices: list[int]) -> None:
+        del fill[hot_start:]
+        for idx in indices:
+            if not place_in(idx, range(hot_start, len(fill))):
+                fill.append(0)
+                place_in(idx, (len(fill) - 1,))
+
+    pack_hot(hot_indices)
+    if relac_reserve > 0 and not any(
+        page_size - fill[p] >= relac_reserve for p in range(hot_start, len(fill))
+    ):
+        candidates = [i for i in hot_indices if sizes[i] <= page_size - relac_reserve]
+        if candidates:
+            relac_ovl = min(candidates, key=lambda i: (sizes[i], i))
+            pack_hot([i for i in hot_indices if i != relac_ovl])
+            fill.append(0)
+            place_in(relac_ovl, (len(fill) - 1,))
+
+    return placement
+
+
+def place_overlays(
+    names: list[str],
+    sizes: list[int],
+    *,
+    cx12_tiers: bool | None = None,
+    relac_reserve: int = CX12_RELAC_RESERVE,
+) -> list[tuple[int, int]]:
+    use_cx12 = _has_cx12_tiers(names) if cx12_tiers is None else (cx12_tiers and _has_cx12_tiers(names))
+    if use_cx12:
+        return _pack_cx12_pages(names, sizes, relac_reserve=relac_reserve)
     return pack_pages(sizes, idle=frozenset(
         i for i, name in enumerate(names) if name in COMPUTER_IDLE))
 
@@ -362,18 +497,53 @@ def build_paged_header(
     return bytes(header)
 
 
-def select_relac_page(lengths: list[int], tail_pages: int, relac_reserve: int) -> int | None:
+def select_relac_page(
+    lengths: list[int],
+    tail_pages: int,
+    relac_reserve: int,
+    *,
+    min_page: int = COMPUTER_PAGES,
+) -> int | None:
     if relac_reserve <= 0:
         return None
     if relac_reserve > PAGE_SIZE:
         raise SystemExit(f"[ERR] relac reserve {relac_reserve} exceeds page size {PAGE_SIZE}")
     ovl_pages = len(lengths) - tail_pages
-    for page in reversed(range(COMPUTER_PAGES, ovl_pages)):
+    for page in reversed(range(min_page, ovl_pages)):
         if PAGE_SIZE - lengths[page] >= relac_reserve:
             return page
     raise SystemExit(
         f"[ERR] no non-borrowed overlay page has {relac_reserve} free tail bytes for CX5 relac"
     )
+
+
+def cx12_borrow_table(
+    lengths: list[int], tail_pages: int = 0
+) -> tuple[list[int], list[int]]:
+    """Byte offsets and lengths of P5..P10 inside SHATRANJ.OVL (omit_borrowed layout)."""
+    ovl_pages = len(lengths) - tail_pages
+    cx12_end = CX12_BORROW_FIRST + CX12_BORROW_COUNT
+    if ovl_pages < cx12_end:
+        raise SystemExit(
+            f"Spectranext CX1.2 borrow range P{CX12_BORROW_FIRST}..P{cx12_end - 1} "
+            f"exceeds {ovl_pages} overlay pages"
+        )
+    offsets: list[int] = []
+    page_lens: list[int] = []
+    file_off = HEADER_LEN
+    for page in range(CX12_BORROW_FIRST, cx12_end):
+        page_len = lengths[page]
+        if not 0 < page_len <= PAGE_SIZE:
+            raise SystemExit(f"Spectranext CX1.2 page {page} invalid length {page_len}")
+        if file_off + page_len >= 65536:
+            raise SystemExit(
+                f"Spectranext CX1.2 page {page} end {file_off + page_len} "
+                f"exceeds 64 KiB XFS seek limit"
+            )
+        offsets.append(file_off)
+        page_lens.append(page_len)
+        file_off += page_len
+    return offsets, page_lens
 
 
 def write_spxn_table(
@@ -384,12 +554,29 @@ def write_spxn_table(
     extra_pages: int = EXTRA_PAGES,
     tail_pages: int = 0,
     relac_page: int | None = None,
+    cx12_borrow: bool = False,
 ) -> bool:
     """lengths include the tail pages."""
     check_paged_layout(placement, lengths, extra_pages)
     fingerprint = paged_fingerprint(placement, lengths, binding).to_bytes(
         FINGERPRINT_LEN, "little"
     )
+    cx12_equs: list[str] = []
+    cx12_tables: list[str] = []
+    if cx12_borrow:
+        cx12_offsets, cx12_lengths = cx12_borrow_table(lengths, tail_pages)
+        cx12_equs = [
+            f"ovl_atlas_cx12_first EQU {CX12_BORROW_FIRST}",
+            f"ovl_atlas_cx12_count EQU {CX12_BORROW_COUNT}",
+            f"ovl_atlas_cx12_cache_page EQU {CX12_CACHE_PAGE}",
+        ]
+        cx12_tables = [
+            "; Byte offsets and lengths of CX1.2-borrowed pages (5..10) in SHATRANJ.OVL.",
+            "ovl_atlas_cx12_offsets:",
+            *[f"    DW {offset:#06x}" for offset in cx12_offsets],
+            "ovl_atlas_cx12_lengths:",
+            *[f"    DW {length}" for length in cx12_lengths],
+        ]
     lines = [
         "; Generated by tools/gen_overlay_atlas.py (Spectranext logical pages)",
         f"ovl_atlas_count EQU {len(placement)}",
@@ -403,6 +590,7 @@ def write_spxn_table(
         f"ovl_atlas_tail_page EQU {len(lengths) - tail_pages}",
         f"ovl_atlas_tail_pages EQU {tail_pages}",
         *([f"ovl_atlas_relac_page EQU {relac_page}"] if relac_page is not None else []),
+        *cx12_equs,
         *[
             f"ovl_atlas_fingerprint_{index} EQU {value}"
             for index, value in enumerate(fingerprint)
@@ -413,6 +601,7 @@ def write_spxn_table(
         "; Logical page of each overlay: an index into _spxn_overlay_page_table.",
         "ovl_atlas_page_of:",
         *[f"    DB {page}" for page, _offset in placement],
+        *cx12_tables,
     ]
     return replace_if_changed(path, ("\n".join(lines) + "\n").encode("ascii"))
 
@@ -426,12 +615,14 @@ def _assemble_paged_image(
     tail: bytes = b"",
     *,
     omit_borrowed: bool = False,
+    cx12_tiers: bool | None = None,
+    relac_reserve: int = CX12_RELAC_RESERVE,
 ) -> tuple[bytes, list[bytearray], list[tuple[int, int]], list[int]]:
     """Build the Spectranext header and page buffers; validate relinked overlays."""
     if len(tail) % PAGE_SIZE:
         raise SystemExit(f"tail image is {len(tail)} bytes, not whole {PAGE_SIZE}-byte pages")
     sizes = [len(data) for data in flat]
-    placement = place_overlays(names, sizes)
+    placement = place_overlays(names, sizes, cx12_tiers=cx12_tiers, relac_reserve=relac_reserve)
     lengths = page_lengths(placement, sizes)
     pages = [bytearray(length) for length in lengths]
     for start in range(0, len(tail), PAGE_SIZE):
@@ -586,9 +777,17 @@ def main() -> int:
             write_paged_table(args.asm_out, [size for _offset, size in entries], binding)
         elif args.block_size == PAGE_SIZE:
             sizes = [size for _offset, size in entries]
-            placement = place_overlays(order, sizes)
+            cx12_borrow = args.borrowed_out is not None and _has_cx12_tiers(order)
+            placement = place_overlays(
+                order, sizes, cx12_tiers=cx12_borrow, relac_reserve=args.relac_reserve
+            )
             lengths = with_tail(page_lengths(placement, sizes), args.tail_pages)
-            relac_page = select_relac_page(lengths, args.tail_pages, args.relac_reserve)
+            min_relac_page = (
+                CX12_BORROW_FIRST + CX12_BORROW_COUNT if cx12_borrow else COMPUTER_PAGES
+            )
+            relac_page = select_relac_page(
+                lengths, args.tail_pages, args.relac_reserve, min_page=min_relac_page
+            )
             write_spxn_table(
                 args.asm_out,
                 placement,
@@ -596,6 +795,7 @@ def main() -> int:
                 binding,
                 tail_pages=args.tail_pages,
                 relac_page=relac_page,
+                cx12_borrow=cx12_borrow,
             )
         else:
             write_table(args.asm_out, entries, binding, order)
@@ -631,6 +831,7 @@ def main() -> int:
             raise SystemExit(f"--tail-image must hold {args.tail_pages} pages, "
                              f"got {len(tail)} bytes")
         if args.borrowed_out is not None:
+            cx12_borrow = _has_cx12_tiers(order)
             header, pages, placement, lengths = _assemble_paged_image(
                 args.build_dir,
                 args.name,
@@ -639,6 +840,8 @@ def main() -> int:
                 binding,
                 tail,
                 omit_borrowed=True,
+                cx12_tiers=cx12_borrow,
+                relac_reserve=args.relac_reserve,
             )
             if len(pages) < COMPUTER_PAGES:
                 raise SystemExit("Spectranext atlas has fewer pages than borrowed slots")
@@ -670,7 +873,13 @@ def main() -> int:
                 args.asm_out, [len(data) for _name, data in entries], binding
             )
         elif args.block_size == PAGE_SIZE:
-            relac_page = select_relac_page(lengths, args.tail_pages, args.relac_reserve)
+            cx12_borrow = args.borrowed_out is not None and _has_cx12_tiers(order)
+            min_relac_page = (
+                CX12_BORROW_FIRST + CX12_BORROW_COUNT if cx12_borrow else COMPUTER_PAGES
+            )
+            relac_page = select_relac_page(
+                lengths, args.tail_pages, args.relac_reserve, min_page=min_relac_page
+            )
             changed = write_spxn_table(
                 args.asm_out,
                 placement,
@@ -678,6 +887,7 @@ def main() -> int:
                 binding,
                 tail_pages=args.tail_pages,
                 relac_page=relac_page,
+                cx12_borrow=cx12_borrow,
             )
         else:
             lost = div_lost(order, [size for _offset, size in asm_entries])

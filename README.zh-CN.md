@@ -56,7 +56,7 @@
       <td><strong>Classic 独立单文件 TAP</strong><br><code>SHATRANJ.tap</code>（327,701 字节）整合程序、资源、覆盖层及全部 6 个 CX1.2 神经网络——SD 卡上无需单独存放 <code>.OVL</code>、<code>.DAT</code> 或 <code>.NET</code>；在 esxDOS 下可从任意目录与 8.3 文件名启动。</td>
     </tr>
     <tr>
-      <td><strong>离线对战 CX1.2 与 CX+2.0</strong><br><code>GAME → CPU</code> 在带 divMMC 的 Classic 上运行 <strong>CX1.2</strong>（内置 6 个 32 KiB int8+LUT QAT 神经网络、7 档阶段时钟与分阶段参数），在 Spectranext 上运行 <strong>CX1.0</strong>，在 2 MB Next 上运行 <strong>CX+2.0</strong>（占 62/64 页的 3×H128 Q-split NNUE、512 KiB 阶段纯净置换表、24 KiB KPK 残局库与按阶段比例时钟）。无需网络，无需 PC。</td>
+      <td><strong>离线对战 CX1.2 与 CX+2.0</strong><br><code>GAME → CPU</code> 在带 divMMC 的 Classic 和 Spectranext 上运行 <strong>CX1.2</strong>（6 个 32 KiB int8+LUT QAT 神经网络、7 档阶段时钟与分阶段参数；缺少网络时自动回退 <strong>CX1.0</strong>），在 2 MB Next 上运行 <strong>CX+2.0</strong>（占 62/64 页的 3×H128 Q-split NNUE、512 KiB 阶段纯净置换表、24 KiB KPK 残局库与按阶段比例时钟）。无需网络，无需 PC。</td>
       <td><strong>十个级别与 THINK</strong><br>从 LEVEL 0 入门失误到 LEVEL 9 每步约 10 秒（Next 以 28 MHz 搜索至 13 层）。<strong>THINK</strong> 默认开启，<strong>ANALYSIS</strong> 显示搜索路线。</td>
     </tr>
     <tr>
@@ -77,13 +77,13 @@
 | **Qt 桌面版** | Windows、macOS、Linux | Direct TCP、MQTT、Stockfish 辅助、复盘 | 对应系统的软件包或可执行文件 |
 | **ZX Spectrum Classic** | 48K 或 128K ZX Spectrum | Direct TCP、MQTT、离线人机（9 层） | `SHATRANJ.tap`（独立单文件） |
 | **Spectrum Next** | ZX Spectrum Next（2 MB，28 MHz） | Direct TCP、MQTT、离线人机（13 层） | `SHATRANJ.nex`（独立单文件） |
-| **Spectranext** | 配有 Spectranext 卡带的 ZX Spectrum | Direct TCP、MQTT、MATCH（固件 1.2+）、离线人机 | 从网上直接启动或通过向导安装 |
+| **Spectranext** | 配有 Spectranext 卡带的 ZX Spectrum | Direct TCP、MQTT、MATCH、离线人机（CX1.2） | 从网上直接启动或通过向导安装（固件 1.4+） |
 
 - **全平台互通：** 采用相同的棋规、网络协议、合法走法提示、时钟、着法记录、聊天、提和/认输/悔棋、存档恢复与实时对局统计。
 - **断线恢复与离线复盘：** Spectrum 客户端可恢复死机、复位或断电中断的对局；**REVIEW** 可离线回放 PGN、Spectrum 完整棋谱和 CPU 存档，桌面版支持 Stockfish 代弈和查看存档。
 
 > [!NOTE]
-> **Spectrum 硬件要求：** Classic 和 Next 联网需要通过 UART 连接运行 ESP-AT 固件的 ESP（兼容 ZX-Uno 的 UART 需启用 ESP 发送端 CTS 流控，可用 [NetManZX](https://github.com/IgnacioMonge/NetManZX) 设置）；MQTT/ROOM 需要支持 `AT+CIPRECVMODE` 的 ESP-AT 固件（已在 AT 1.7 与 2.x 上测试）。Next 只需一个独立 NEX 文件，且自 1.6 起**必须为 2 MB 机型**；Spectranext 使用卡带自带网络（固件 1.0+，MATCH 需 1.2+）。`GAME → CPU` 无需网络，但 Classic 仍需 divMMC/esxDOS 从 `SHATRANJ.tap` 读取资源、覆盖层与 CX1.2 神经网络。
+> **Spectrum 硬件要求：** Classic 和 Next 联网需要通过 UART 连接运行 ESP-AT 固件的 ESP（兼容 ZX-Uno 的 UART 需启用 ESP 发送端 CTS 流控，可用 [NetManZX](https://github.com/IgnacioMonge/NetManZX) 设置）；MQTT/ROOM 需要支持 `AT+CIPRECVMODE` 的 ESP-AT 固件（已在 AT 1.7 与 2.x 上测试）。Next 只需一个独立 NEX 文件，且自 1.6 起**必须为 2 MB 机型**；Spectranext 使用卡带自带网络，需要 **固件 1.4 或更高版本**（已在 2.1 稳定版实机验证）。`GAME → CPU` 无需网络，但 Classic 仍需 divMMC/esxDOS 从 `SHATRANJ.tap` 读取资源、覆盖层与 CX1.2 神经网络。
 
 ## 下载与安装
 
@@ -109,12 +109,11 @@
 
 ### Spectranext 卡带
 
-1. 将卡带更新到 **Spectranext 固件 1.0 或更高版本**（过旧时程序停在 `FIRMWARE OUTDATED: SEE README`），按 [Spectranext 官方说明](https://docs.spectranext.net/tutorials/setting-up-mounts)配置卡带与 Wi-Fi。
+1. 将卡带更新到 **Spectranext 固件 1.4 或更高版本**（已在 2.1 稳定版实机验证；支持 **CX1.2** 神经网络引擎、PSRAM 安装程序和 **MATCH**），按 [Spectranext 官方说明](https://docs.spectranext.net/tutorials/setting-up-mounts)配置卡带与 Wi-Fi。
 2. 在 Spectranext 菜单中选择 **Load Resource URL**，输入以下地址之一：
-   - `https://ignaciomonge.github.io/shatranj/` — 无需安装直接运行，每次启动从网络获取最新版本。
-   - `https://ignaciomonge.github.io/shatranj/install/` — 运行向导安装到卡带本地存储并启动，之后可从本地 XFS 启动 `SHATRANJ.ZX`，再次加载该网址即可更新。
+   - `https://ignaciomonge.github.io/shatranj/` — 无需写入闪存即可直接以完整 **CX1.2** 启动，每次启动从网络获取最新版本。
+   - `https://ignaciomonge.github.io/shatranj/install/` — 运行向导将 Shatranj（含 `SHATRANJ.NET`）安装到卡带本地存储并启动，之后可从本地 XFS 启动 `SHATRANJ.ZX`，再次加载该网址即可更新。
 3. 两种方式共享卡带上的设置和存档，更新后也会保留。
-4. 使用 **MATCH** 需要 **1.2 或更高版本**固件（较旧支持版本聚焦 MATCH 时会提示 `MATCH NEEDS FIRMWARE 1.2+`，已保存的 MATCH 配置会以 DIRECT 打开）。
 
 > [!NOTE]
 > GitHub Releases 中的 ZIP 压缩包**不能**作为 Spectranext 资源挂载，请使用上述 HTTPS 地址。
@@ -147,7 +146,7 @@
 2. 一方选 **Host**，另一方选 **Guest**，两端都选 **Direct** 或 **MQTT**（Spectranext 之间也可选 **LINK MATCH**）。
 3. 使用 **Direct TCP** 时，加入方输入主机地址和端口，并确认防火墙和路由允许连接（Direct 不使用 MQTT 服务器）。在 macOS 12+ 上，AirPlay 接收器默认占用 TCP 5000 端口；在 Mac 上做 Direct 主机时，请双方改用其他端口（或关闭 AirPlay 接收器）。
 4. 使用 **MQTT** 时，双方连接到同一服务器、端口和房间；房间码第二个字母选择服务器（`C` HiveMQ 默认、`D` Mosquitto、`E` EMQX；不可用时主机改选另一台并发送新房间码）。
-5. 使用 **MATCH (Spectranext)** 时，双方需 1.2+ 固件（推荐 1.4）且处于不同公网 IP：主机选 **CREATE**、名字与颜色并启动（显示 `NAME (W)`/`NAME (B)`），对手选 **JOIN** 并启动、用上下键选中主机按 ENTER 或 SPACE（BREAK 取消）。私人对局时主机开启 **CODE ON** 并告知四字符代码（保留在状态栏），加入方启动前填入 **CODE**（错误代码会停留列表并提示 `WRONG CODE`，主机启动后带 `*` 显示）。配对后即走 Shatranj 的 DIRECT 协议；与 Classic、Next 或 Qt 对弈请选 DIRECT 或 MQTT。
+5. 使用 **MATCH (Spectranext)** 时，双方需 1.4+ 固件且处于不同公网 IP：主机选 **CREATE**、名字与颜色并启动（显示 `NAME (W)`/`NAME (B)`），对手选 **JOIN** 并启动、用上下键选中主机按 ENTER 或 SPACE（BREAK 取消）。私人对局时主机开启 **CODE ON** 并告知四字符代码（保留在状态栏），加入方启动前填入 **CODE**（错误代码会停留列表并提示 `WRONG CODE`，主机启动后带 `*` 显示）。配对后即走 Shatranj 的 DIRECT 协议；与 Classic、Next 或 Qt 对弈请选 DIRECT 或 MQTT。
 6. 主机选择颜色后开局，待手番指示轮到自己时即可用聊天或坐标输入走棋。
 
 ## 截图库与棋子样式

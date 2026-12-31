@@ -23,7 +23,7 @@ def main():
 
     # Root: the direct-launch resource, byte-identical to its staged folder.
     direct = root / "build/spectranext-direct"
-    payloads = {"boot.zx", "SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"}
+    payloads = {"boot.zx", "SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT", "SHATRANJ.NET"}
     assert index_names(site) == payloads | {"package.json"}
     for name in payloads | {"package.json", "index.txt", ".nojekyll"}:
         assert (site / name).read_bytes() == (direct / name).read_bytes(), name

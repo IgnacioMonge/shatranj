@@ -26,11 +26,53 @@ IFDEF THINK_CLASSIC_BOOK
     ld d, (hl)
     ex de, hl
 ELSE
+IFDEF THINK_SPXN
+    ; spxn_cur_l9 holds LEVEL 9 frames / 5 (65..150); A = level - 5 (0..4).
+    push bc
+    ld c, a
+    ld a, (spxn_cur_l9)
+    ld l, a
+    ld h, d                             ; D = 0
+    ld e, a
+    add hl, hl
+    add hl, hl
+    add hl, de                          ; HL = exact L9 (325..750)
+    ld a, c
+    cp 4
+    jr z, cl_spxn_done
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, de                          ; HL = 3 * L9 (975..2250)
+    ld de, 8
+    add hl, de                          ; < 4096
+    add hl, hl
+    add hl, hl
+    add hl, hl
+    add hl, hl                          ; H = (3 * L9 + 8) >> 4 = exact L5
+    ld l, h
+    ld h, 0
+    or a
+    jr z, cl_spxn_done
+    ld b, a                             ; 1..3 steps of (HL * 3 + 1) >> 1
+cl_spxn_lp:
+    ld d, h
+    ld e, l
+    add hl, hl
+    add hl, de
+    inc hl
+    srl h
+    rr l
+    djnz cl_spxn_lp
+cl_spxn_done:
+    pop bc                              ; restore B = 7 (no ply limit), C = 0 (no noise)
+ELSE
     ld hl, computer_level_halves
     add hl, de
     ld l, (hl)
     ld h, c                             ; C = 0
     add hl, hl
+ENDIF
 ENDIF
     ld a, (computer_keys)
     inc a
@@ -56,8 +98,10 @@ computer_level_noise:
     ld b, a
     jr computer_level_store
 IFNDEF THINK_CLASSIC_BOOK
+IFNDEF THINK_SPXN
 computer_level_halves:                  ; frames / 2 for levels 5 to 9
     DEFB 48, 72, 108, 162, 242
+ENDIF
 ENDIF
 
 ; On a THINK hit for LEVEL 5-9, arm a 1.75x hard cap from now so stable

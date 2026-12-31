@@ -45,6 +45,10 @@ ALLOWED = {
                       "(classic_think_at + 47), loaded by _computer_load"),
     "ovl_atlas_table": (ANY, "generated data (gen_overlay_atlas.py): file "
                              "boundaries, which sources() cannot see as a table"),
+    "ovl_atlas_cx12_offsets": (ANY, "generated data (gen_overlay_atlas.py): CX1.2 "
+                                    "borrowable OVL page offsets"),
+    "ovl_atlas_cx12_lengths": (ANY, "generated data (gen_overlay_atlas.py): CX1.2 "
+                                    "borrowable OVL page lengths"),
     "__Restart_2": (("_main",), "main() waits in computer_play(), which returns the "
                                 "RAM first"),
     "cp_leave": (("_clear_disconnected_session_state",), "after _computer_unload"),

@@ -239,7 +239,7 @@ def assert_computer_layout(text, target):
         import build_cx5
         ws_limit, work_end = {
             "classic": (build_cx5.CLASSIC_WORKSPACE, build_cx5.CLASSIC_WORK_END),
-            "spectranext": (build_cx5.SPXN_WORKSPACE, build_cx5.SPXN_WORK_END),
+            "spectranext": (build_cx5.SPXN_WORKSPACE, build_cx5.SPXN_NET_WORK_END),
         }[target]
         stack_top = parse_first_symbol(
             text, ("__register_sp", "TAR__register_sp")) or 0x10000
@@ -890,6 +890,15 @@ def main():
                 bss_c + bss_c_limit > parse_symbol(text, "computer_snapshot") or
                 parse_symbol(text, "computer_table") + 1024 > bss_c):
             raise SystemExit("[ERR] Spectranext bss_compiler exceeds its range")
+        stj_info = parse_optional_symbol(text, "_spectrum_stj_info")
+        dyn_count = parse_const(
+            Path("asm/spectrum/computer_spxn_stage.inc"), "computer_dyn_count", defines
+        )
+        if stj_info is not None and dyn_count >= stj_info:
+            raise SystemExit(
+                "[ERR] Spectranext computer_dyn_count 0x%04x reaches _spectrum_stj_info 0x%04x"
+                % (dyn_count, stj_info)
+            )
         # The CX5 bridge takes the place of the overlay preloader after the boot.
         if (parse_symbol(text, "computer_stage") != backend_start or
                 parse_symbol(text, "computer_stage_end") !=

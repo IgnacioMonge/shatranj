@@ -907,11 +907,18 @@ int16_t spxudp_poll(struct spxudp_socket *socket)
     return udp_ready ? SPXN_POLLIN : 0;
 }
 
+static int16_t udp_recv_override;
+
 int16_t spxudp_recvfrom(struct spxudp_socket *socket, void *buffer,
                         uint16_t maximum,
                         struct spxudp_endpoint *source)
 {
     (void)socket;
+    if (udp_recv_override != 0) {
+        int16_t status = udp_recv_override;
+        udp_recv_override = 0;
+        return status;
+    }
     memset(buffer, 0, maximum);
     source->ip4be[0] = 127u;
     source->ip4be[1] = 0u;
@@ -2573,15 +2580,21 @@ static void test_match_eof_closes_after_drain(void)
 
 static void test_clock_timezone(void)
 {
+    uint16_t waits_before;
+
     netchesszx_timezone = -1;
     netchesszx_timezone_last = -1;
     clock_calls = 0u;
+    udp_ready = 1u;
+    udp_recv_override = SPXN_EPOLLIN;
+    waits_before = wait_calls;
     check(spectranext_time_sync_ovl() == 1u && clock_calls == 1u &&
+              wait_calls == waits_before + 1u &&
               clock_hour == 23u && clock_minute == 30u &&
               clock_second == 40u &&
               fat_date == (uint16_t)(((2025u - 1980u) << 9) |
                                      (12u << 5) | 31u),
-          "SNTP UTC converts to local time and previous date");
+          "SNTP UTC converts to local time and continues after SPXN_EPOLLIN");
 
     netchesszx_timezone = NETCHESSZX_TIME_RTC;
     netchesszx_timezone_last = 2;
@@ -2590,6 +2603,11 @@ static void test_clock_timezone(void)
               ((fat_date >> 5) & 0x0fu) == 1u &&
               (fat_date & 0x1fu) == 1u,
           "RTC setting falls back to last numeric timezone");
+
+    udp_close_calls = 0u;
+    udp_recv_override = SPXN_EPROTO;
+    check(spectranext_time_sync_ovl() == 0u && udp_close_calls == 1u,
+          "SNTP closes and fails on SPXN_EPROTO");
 }
 
 static void test_clock_retry_is_polled_without_waiting(void)

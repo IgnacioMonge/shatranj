@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = {
     "classic": ("SHATRANJ.tap",),
     "next": ("SHATRANJ.nex",),
-    "spectranext": ("SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"),
+    "spectranext": ("SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT", "SHATRANJ.NET"),
 }
 REQUIRED_LICENSES = (
     "CC-BY-4.0.txt",

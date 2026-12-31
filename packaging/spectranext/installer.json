@@ -4,7 +4,8 @@
   "version": {
     "source": "../../VERSION"
   },
-  "minimum_firmware": "1.0",
+  "minimum_firmware": "1.4",
+  "staging": "psram",
   "screen": {
     "source": "../../assets/spectrum/installer.scr",
     "placement": "bottom",
@@ -28,6 +29,11 @@
     {
       "source": "../../release/Spectranext/SHATRANJ.DAT",
       "name": "SHATRANJ.DAT",
+      "role": "DATA"
+    },
+    {
+      "source": "../../release/Spectranext/SHATRANJ.NET",
+      "name": "SHATRANJ.NET",
       "role": "DATA"
     }
   ]

@@ -137,12 +137,19 @@ NEXT = REFERENCE | {
     "P_FRAISE": 1,
     "P_NN32": 1,
     "P_NN32_CACHE": 1,
-    "P_NN32_MARGIN": 80,
-    "P_VP": 55,
+    "P_NN32_MARGIN": 50,
+    "P_VP": 46,
     "P_VN": 140,
-    "P_VB": 140,
-    "P_VR": 185,
+    "P_VB": 145,
+    "P_VR": 203,
     "P_VQ": 247,
+    "P_RAZOR": 15,
+    "P_FUT2": 27,
+    "P_LMRRATE": 121,
+    "P_LMRDMAX": 12,
+    "P_LMR2M": 13,
+    "P_LMR2D": 4,
+    "P_ASP": 7,
     "P_NULL": 4,
     "P_NULLR": 3,
     "P_STAT_CAP": 4,
@@ -352,6 +359,61 @@ CLASSIC_NET_CX12_PARAMS = {
 SPXN_NET_BASE = 0x10  # Option S1: Page A (0x1000..0x1FFF) + Page B (0x2000..0x2FFF)
 SPXN_NET_RAM = 0xAF00  # Spectranext EVAL tail (0xAF00..0xAFFF) for NNC_RAM/nnc_hit/NNC_STACK
 SPXN_NET_HIT_BASE = 0xAF20  # Leaves 210 B of NNC_STACK headroom (0xAF2E..0xB000) for SETPAGEA/B + IM2 ISR
+SPXN_NET_MARK = b"NNS8"  # at NNC_INFO (0x2890..0x2893); bytes +2..+3 = b"S8" (0x3853)
+SPXN_NET_MARK_WORD = struct.unpack("<H", SPXN_NET_MARK[2:4])[0]
+SPXN_IM2_NET = b"\x6e" * 257  # main-RAM IM2 trampoline at 0x6E6E (outside Page B net/cache window)
+SPXN_WIN_B = SPXN_WIN_A + 1  # 0xFB27
+SPXN_NET_CUR = SPXN_WIN_B + 1  # 0xFB28
+SPXN_ENG_P0 = SPXN_NET_CUR + 1  # 0xFB29
+SPXN_ENG_P1 = SPXN_ENG_P0 + 1  # 0xFB2A
+SPXN_NET_PAGES = SPXN_ENG_P1 + 1  # 0xFB2B..0xFB33 (8 net pages + 1 4 KiB cache Page B)
+SPXN_NET_WORK_END = SPXN_NET_PAGES + 9  # 0xFB34
+
+SPECTRANEXT_NET = SPECTRANEXT | {
+    "SPXN_NET_HAL": 1,
+    "SPXN_VECTORS": SPXN_VECTORS,
+    "SPXN_WIN_B": SPXN_WIN_B,
+    "SPXN_NET_CUR": SPXN_NET_CUR,
+    "SPXN_ENG_P0": SPXN_ENG_P0,
+    "SPXN_ENG_P1": SPXN_ENG_P1,
+    "SPXN_NET_PAGES": SPXN_NET_PAGES,
+    "P_NNC": 1,
+    "NNC_NETS": 1,
+    "NNC_WIDE": 4,
+    "NNC_CACHE": 1,
+    "NNC_CACHE_4K": 1,
+    "NNC_BASE": SPXN_NET_BASE,
+    "NNC_AVOID_TRAP": 0,
+    "NNC_BANK": 1,
+    "NNC_SLOT_BASE": 1,
+    "NNC_CACHE_FIRST": 5,
+    "NNC_MARK": SPXN_NET_MARK_WORD,
+    "NNC_RAM": SPXN_NET_RAM,
+    "NNC_HIT_BASE": SPXN_NET_HIT_BASE,
+    "NNC_STACK": 0xB000,
+    "NNC_STAGE": SPECTRANEXT["TT"],
+    # Same tuned search defaults as CLASSIC_NET (row 7 fallback).
+    "P_FRAMES": 511,
+    "P_RAZOR": 17,
+    "P_STAT1": 6,
+    "P_STAT2": 18,
+    "P_LMRFROM": 9,
+    "P_LMRRATE": 126,
+    "P_LMP1": 16,
+    "P_LMP2": 18,
+    "P_LMPRATE": 159,
+    "P_ASP": 6,
+    "P_VP": 32,
+    "P_VN": 96,
+    "P_VB": 117,
+    "P_VR": 151,
+    "P_VQ": 241,
+    "P_NNC_HI": 55,
+    "P_NNC_LO": 57,
+    "P_FUT1": 38,
+    "P_FUT2": 32,
+    "P_FUT3": 9,
+}
 
 
 def shatranj_classic_net(assembler: str = "z88dk-z80asm") -> tuple[bytes, bytes, bytes]:
@@ -472,26 +534,54 @@ def select_host_slot(position: bytes, n_slots: int) -> int:
     raise ValueError(f"Unsupported host slot count: {n_slots}")
 
 
+def _normalize_net_mark(mark: bytes) -> bytes:
+    if len(mark) == 2:
+        mark = b"NN" + mark
+    if len(mark) != 4:
+        raise ValueError(f"CX net mark must be 2 or 4 bytes, got {mark!r}")
+    return mark
+
+
 def net_banks(nets: bytes, code: bytes) -> bytes:
     """Turn the weights of nets.bin (6, 7 or 8 nets) into the banks of the engine: put in the inner loops and the mark it looks for."""
-    return _pack_net_banks(nets, code, base_page=0x20)
+    return _pack_net_banks(nets, code, base_page=0x20, mark=CLASSIC_NET_MARK)
 
 
-def net_banks_spxn(nets: bytes, code: bytes, *, base_page: int = SPXN_NET_BASE) -> bytes:
+def net_banks_spxn(
+    nets: bytes,
+    code: bytes,
+    *,
+    base_page: int = SPXN_NET_BASE,
+    mark: bytes | None = None,
+) -> bytes:
     """Relocate nets.bin (6, 7 or 8 nets) to Spectranext Option S1 (NNC_BASE=0x10, 0x1000..0x2FFF).
 
     Each 32 KiB net (4 logical 8 KiB banks) splits cleanly into 8 contiguous 4 KiB cartridge SRAM pages
     mapped in pairs (Page A = 0x1000..0x1FFF, Page B = 0x2000..0x2FFF). Weight-page tables at
     NNC_LOW+256/+512 (24 bytes/bank) are relocated by (base_page - 0x20) and `code` (assembled with
     NNC_BASE=base_page, NNC_AVOID_TRAP=0) is injected at the matching bank offsets.
+    Defaults to mark=b"NNS8" ("S8" at 0x2892) for Spectranext (base_page!=0x20) and b"NNC8" for 0x20.
     """
-    return _pack_net_banks(nets, code, base_page=base_page)
+    resolved_mark = (
+        (CLASSIC_NET_MARK if base_page == 0x20 else SPXN_NET_MARK)
+        if mark is None
+        else _normalize_net_mark(mark)
+    )
+    return _pack_net_banks(nets, code, base_page=base_page, mark=resolved_mark)
 
 
-def spxn_net_pages(banks: bytes) -> list[bytes]:
+def spxn_net_pages(banks: bytes, *, mark: bytes | None = None) -> list[bytes]:
     """Split relocated Spectranext net banks into contiguous 4 KiB cartridge SRAM pages (8 pages/net)."""
     if len(banks) % SPXN_PAGE_SIZE:
         raise ValueError(f"Spectranext net banks must be a multiple of {SPXN_PAGE_SIZE} B, got {len(banks)}")
+    if mark is not None:
+        expected = _normalize_net_mark(mark)
+        if len(banks) % 8192:
+            raise ValueError(f"Spectranext net banks must be a multiple of 8192 B to verify mark, got {len(banks)}")
+        for at in range(0, len(banks), 8192):
+            got = banks[at + 0x1890 : at + 0x1894]
+            if got != expected:
+                raise ValueError(f"Spectranext net bank at {at:#x}: expected mark {expected!r}, got {got!r}")
     return [banks[at : at + SPXN_PAGE_SIZE] for at in range(0, len(banks), SPXN_PAGE_SIZE)]
 
 
@@ -538,7 +628,14 @@ def assemble_nnc_bank_code(
     return code, map_symbols(sym_bytes)
 
 
-def _pack_net_banks(nets: bytes, code: bytes, *, base_page: int) -> bytes:
+def _pack_net_banks(
+    nets: bytes,
+    code: bytes,
+    *,
+    base_page: int,
+    mark: bytes = CLASSIC_NET_MARK,
+) -> bytes:
+    mark = _normalize_net_mark(mark)
     if not (0 <= base_page <= 0x20) or (base_page & 0x0F):
         raise ValueError(f"CX Classic net: unsupported base_page {base_page:#x}")
     expected_code = sum(size for _, size in CLASSIC_NET_CODE)
@@ -553,7 +650,7 @@ def _pack_net_banks(nets: bytes, code: bytes, *, base_page: int) -> bytes:
         number = CLASSIC_NET_BANK + at // 8192 % CLASSIC_NET_BANKS
         if banks[at + 0x1890 : at + 0x1894] != b"NNCW" or banks[at + 0x1DF9] != number:
             raise ValueError(f"CX Classic net: bad bank {number}")
-        banks[at + 0x1890 : at + 0x1894] = CLASSIC_NET_MARK
+        banks[at + 0x1890 : at + 0x1894] = mark
         if delta:
             for i in range(0x1982, 0x198E):
                 v = banks[at + i]
@@ -670,6 +767,117 @@ def shatranj_spectranext(assembler: str = "z88dk-z80asm") -> tuple[bytes, bytes]
     ), text
 
 
+def _spxn_net_patch_sites(symbols: dict[str, int]) -> dict[str, int]:
+    """Return all 20 CX1.2 SPSA patch-site immediate addresses for shatranj-spectranext-net."""
+    return {
+        "spxn_patch_streak": symbols["cx_clk_unc"] + 5,
+        "spxn_patch_drop": symbols["cx_clk_drop"] + 1,
+        "spxn_patch_lmrrate_lo": symbols["cx_lmr_rate"] + 1,
+        "spxn_patch_lmrrate_hi": symbols["cx_lmr_rate_v"] + 1,
+        "spxn_patch_lmp1_a": symbols["cx_lmp1_a"] + 1,
+        "spxn_patch_lmp1_b": symbols["cx_lmp1_b"] + 1,
+        "spxn_patch_lmprate": symbols["cx_lmprate"] + 1,
+        "spxn_patch_razor": symbols["cx_razor_v"] + 1,
+        "spxn_patch_fut1": symbols["cx_futk"] + 1,
+        "spxn_patch_fut2": symbols["cx_futk"] + 2,
+        "spxn_patch_fut3": symbols["cx_futk"] + 3,
+        "spxn_patch_nnc_hi": symbols["nnc_skip"] - 3,
+        "spxn_patch_nnc_lo": symbols["nnc_eval"] - 3,
+        "spxn_patch_stat1": symbols["cx_stat1"] + 1,
+        "spxn_patch_stat2": symbols["cx_stat2"] + 1,
+        "spxn_patch_lmrfrom_lo": symbols["cx_lmr_from"] + 1,
+        "spxn_patch_lmrfrom_hi": symbols["cx_lmr_from_v"] + 1,
+        "spxn_patch_lmp2": symbols["cx_lmp2"] + 1,
+        "spxn_patch_asp_lo": symbols["cx_asp_lo"] + 1,
+        "spxn_patch_asp_hi": symbols["cx_asp_hi"] + 1,
+    }
+
+
+def shatranj_spectranext_net(assembler: str = "z88dk-z80asm") -> tuple[bytes, bytes, bytes]:
+    """The 21,504 B Spectranext-Net image (4 KiB Page-B cache, IM2->0x6E6E), the 6 relocated S8 nets, and symbols."""
+    relac_bin, _ = spxn_relac(assembler)
+    image, text = assemble_shatranj(SPECTRANEXT_NET, assembler)
+    symbols = map_symbols(text)
+    code_size = sum(length for _, length in CLASSIC_NET_CODE)
+    body, bank_code = image[:-code_size], image[-code_size:]
+    evaluation = symbols["ce_eval_end"] - SPECTRANEXT_NET["EVAL"]
+    rows = symbols["ce_rows_end"] - SPECTRANEXT_NET["ROWS"]
+    if len(body) != 5248 + evaluation + rows + SPXN_HIGH:
+        raise ValueError("CX SpectraNext-Net layout changed")
+    if symbols["ce_eval_end"] > SPXN_NET_RAM or rows > 1020:
+        raise ValueError("CX SpectraNext-Net EVAL/ROWS does not fit")
+    core, extension = body[:4096], body[4096:5248]
+    if core[0x0892:0x0894] in (b"C8", b"S8"):
+        raise ValueError(f"Engine Page 0 at 0x2892 collides with net mark: {core[0x0892:0x0894]!r}")
+    code, data = body[5248:][:evaluation], body[5248 + evaluation :][:rows]
+    top = bytearray(8192)
+    top[:SPXN_HIGH] = body[-SPXN_HIGH:]
+    for name in ("ev_rel_page_op", "ev_rel_p1_op"):
+        addr = symbols[name] + 1
+        if not (0x9001 <= addr < 0x9000 + SPXN_HIGH):
+            raise ValueError(f"{name} at {addr:#x} is outside CX XBASE")
+        if top[addr - 0x9000 - 1] != 0x3E:
+            raise ValueError(f"{name} at {addr:#x} does not follow LD A,n")
+    # Verify every exported CX1.2 SPSA patch site matches its expected opcode and row-7 default byte.
+    sites = _spxn_net_patch_sites(symbols)
+    checks = (
+        ("spxn_patch_streak", 0xFE, 5),
+        ("spxn_patch_drop", 0x11, 11),
+        ("spxn_patch_lmrrate_lo", 0xFE, SPECTRANEXT_NET["P_LMRRATE"]),
+        ("spxn_patch_lmrrate_hi", 0xFE, SPECTRANEXT_NET["P_LMRRATE"]),
+        ("spxn_patch_lmp1_a", 0xFE, SPECTRANEXT_NET["P_LMP1"]),
+        ("spxn_patch_lmp1_b", 0xFE, SPECTRANEXT_NET["P_LMP1"]),
+        ("spxn_patch_lmprate", 0xFE, SPECTRANEXT_NET["P_LMPRATE"]),
+        ("spxn_patch_razor", 0x11, SPECTRANEXT_NET["P_RAZOR"]),
+        ("spxn_patch_fut1", None, SPECTRANEXT_NET["P_FUT1"]),
+        ("spxn_patch_fut2", None, SPECTRANEXT_NET["P_FUT2"]),
+        ("spxn_patch_fut3", None, SPECTRANEXT_NET["P_FUT3"]),
+        ("spxn_patch_nnc_hi", 0xFE, SPECTRANEXT_NET["P_NNC_HI"]),
+        ("spxn_patch_nnc_lo", 0xFE, (256 - SPECTRANEXT_NET["P_NNC_LO"]) & 0xFF),
+        ("spxn_patch_stat1", 0x3E, SPECTRANEXT_NET["P_STAT1"]),
+        ("spxn_patch_stat2", 0x3E, SPECTRANEXT_NET["P_STAT2"]),
+        ("spxn_patch_lmrfrom_lo", 0xFE, SPECTRANEXT_NET["P_LMRFROM"]),
+        ("spxn_patch_lmrfrom_hi", 0xFE, SPECTRANEXT_NET["P_LMRFROM"] - 1),
+        ("spxn_patch_lmp2", 0x3E, SPECTRANEXT_NET["P_LMP2"] - 1),
+        ("spxn_patch_asp_lo", 0x11, (-SPECTRANEXT_NET["P_ASP"]) & 0xFF),
+        ("spxn_patch_asp_hi", 0x11, (2 * SPECTRANEXT_NET["P_ASP"]) & 0xFF),
+    )
+    def _peek(addr: int) -> int:
+        if 0x2000 <= addr < 0x3000:
+            return core[addr - 0x2000]
+        if 0x1B80 <= addr < 0x2000:
+            return extension[addr - 0x1B80]
+        if 0x9000 <= addr < 0x9000 + SPXN_HIGH:
+            return top[addr - 0x9000]
+        raise ValueError(f"Patch site {addr:#x} outside expected Spectranext-Net regions")
+    for name, opcode, expected in checks:
+        addr = sites[name]
+        if opcode is not None and _peek(addr - 1) != opcode:
+            raise ValueError(f"{name} at {addr:#x}: expected opcode {opcode:#x}, got {_peek(addr - 1):#x}")
+        if _peek(addr) != expected:
+            raise ValueError(f"{name} at {addr:#x}: expected default {expected:#x}, got {_peek(addr):#x}")
+    if _peek(symbols["cx_futk"]) != 0 or _peek(symbols["cx_futk"] + 4) != 0:
+        raise ValueError("cx_futk sentinel bytes changed")
+    if _peek(sites["spxn_patch_asp_lo"] + 1) != (((-SPECTRANEXT_NET["P_ASP"]) >> 8) & 0xFF):
+        raise ValueError("spxn_patch_asp_lo high byte mismatch")
+    if _peek(sites["spxn_patch_asp_hi"] + 1) != (((2 * SPECTRANEXT_NET["P_ASP"]) >> 8) & 0xFF):
+        raise ValueError("spxn_patch_asp_hi high byte mismatch")
+    im2_off = (SPXN_VECTORS << 8) - 0x9000
+    eval_off = SPXN_EVAL - 0x9000
+    top[im2_off : im2_off + 257] = SPXN_IM2_NET
+    top[eval_off : eval_off + evaluation] = code
+    packed = (
+        core
+        + relac_bin.ljust(0xB80, b"\0")
+        + extension
+        + bytes(top)
+        + bytes(SPXN_PAGE_SIZE)
+        + data.ljust(1024, b"\0")
+    )
+    banks = net_banks_spxn(CLASSIC_NET_FILE.read_bytes(), bank_code, mark=SPXN_NET_MARK)
+    return packed, banks, text
+
+
 def target_include(symbols: dict[str, int], target: str) -> bytes:
     values = {
         "computer_depth": symbols["P_DEEP"],
@@ -697,20 +905,33 @@ def target_include(symbols: dict[str, int], target: str) -> bytes:
             "classic_relac_at": CLASSIC_RELAC_AT,
             "classic_relac_size": CLASSIC_RELAC_SIZE,
         })
-    elif target == "shatranj-spectranext":
+    elif target in ("shatranj-spectranext", "shatranj-spectranext-net"):
         values.update({
             "computer_cx_start": symbols["cpu_start"],
             "computer_cx_isr": symbols["cpu_isr"],
             "spxn_workspace_base": SPXN_WORKSPACE,
             "spxn_think_vars": SPXN_THINK_VARS,
             "spxn_win_a": SPXN_WIN_A,
-            "spxn_work_end": SPXN_WORK_END,
+            "spxn_work_end": SPXN_NET_WORK_END if target == "shatranj-spectranext-net" else SPXN_WORK_END,
             "spxn_vectors": SPXN_VECTORS,
             "spxn_relac_page": symbols["ev_rel_page_op"] + 1,
             "spxn_relac_p1": symbols["ev_rel_p1_op"] + 1,
             "spxn_relac_at": SPXN_RELAC_AT,
             "spxn_relac_size": SPXN_RELAC_SIZE,
         })
+        if target == "shatranj-spectranext-net":
+            values.update({
+                "spxn_rows_end": symbols["ce_rows_end"],
+                "spxn_win_b": SPXN_WIN_B,
+                "spxn_net_cur": SPXN_NET_CUR,
+                "spxn_eng_p0": SPXN_ENG_P0,
+                "spxn_eng_p1": SPXN_ENG_P1,
+                "spxn_net_pages": SPXN_NET_PAGES,
+                "spxn_net_mark": SPXN_NET_MARK_WORD,
+                "spxn_net_banks": CLASSIC_NET_BANKS,
+                "spxn_net_sets": CLASSIC_NET_SETS,
+            })
+            values.update(_spxn_net_patch_sites(symbols))
     return "".join(f"{name} EQU {value:#x}\n" for name, value in values.items()).encode("ascii")
 
 
@@ -834,6 +1055,7 @@ def main() -> None:
             "shatranj-classic",
             "shatranj-classic-net",
             "shatranj-spectranext",
+            "shatranj-spectranext-net",
             "shatranj-next",
             "generic-flat",
         ),
@@ -841,7 +1063,7 @@ def main() -> None:
     )
     parser.add_argument("--include", type=Path, help="write Shatranj bridge constants")
     parser.add_argument("--relac", type=Path, help="write relac.inc binary (classic/spectranext)")
-    parser.add_argument("--net", type=Path, help="write the divMMC banks of the six nets (classic-net)")
+    parser.add_argument("--net", type=Path, help="write the relocated banks of the six nets (classic-net / spectranext-net)")
     parser.add_argument("--map", type=Path, dest="map_out", help="write symbol map file")
     parser.add_argument("--candidate", action="store_true", help="skip EXPECTED_REF_SHA256 check")
     parser.add_argument("--org", type=lambda s: int(s, 0), default=0x4000)
@@ -862,6 +1084,8 @@ def main() -> None:
         image, banks, sym_bytes = shatranj_classic_net()
     elif args.target == "shatranj-spectranext":
         image, sym_bytes = shatranj_spectranext()
+    elif args.target == "shatranj-spectranext-net":
+        image, banks, sym_bytes = shatranj_spectranext_net()
     elif args.target == "shatranj-next":
         image, sym_bytes = shatranj_next()
     else:
@@ -881,20 +1105,20 @@ def main() -> None:
     if args.map_out:
         replace_if_changed(args.map_out, sym_bytes)
     if args.include:
-        if args.target not in ("shatranj-classic", "shatranj-classic-net", "shatranj-spectranext", "shatranj-next"):
-            parser.error("--include applies only to shatranj-classic, shatranj-classic-net, shatranj-spectranext, or shatranj-next")
+        if args.target not in ("shatranj-classic", "shatranj-classic-net", "shatranj-spectranext", "shatranj-spectranext-net", "shatranj-next"):
+            parser.error("--include applies only to shatranj-classic, shatranj-classic-net, shatranj-spectranext, shatranj-spectranext-net, or shatranj-next")
         replace_if_changed(args.include, target_include(map_symbols(sym_bytes), args.target))
     if args.net:
-        if args.target != "shatranj-classic-net":
-            parser.error("--net applies only to shatranj-classic-net")
+        if args.target not in ("shatranj-classic-net", "shatranj-spectranext-net"):
+            parser.error("--net applies only to shatranj-classic-net or shatranj-spectranext-net")
         replace_if_changed(args.net, banks)
     if args.relac:
         if args.target in ("shatranj-classic", "shatranj-classic-net"):
             replace_if_changed(args.relac, classic_relac()[0])
-        elif args.target == "shatranj-spectranext":
+        elif args.target in ("shatranj-spectranext", "shatranj-spectranext-net"):
             replace_if_changed(args.relac, spxn_relac()[0])
         else:
-            parser.error("--relac applies only to shatranj-classic, shatranj-classic-net, or shatranj-spectranext")
+            parser.error("--relac applies only to shatranj-classic, shatranj-classic-net, shatranj-spectranext, or shatranj-spectranext-net")
 
     print(
         f"{args.target}: {len(image)} bytes, SHA-256 {hashlib.sha256(image).hexdigest()}"

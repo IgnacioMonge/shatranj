@@ -16,6 +16,7 @@ PUBLIC _esx_fopen
 PUBLIC _esx_fread
 PUBLIC _esx_fclose
 PUBLIC _spxn_xfs_fseek
+PUBLIC _spxn_xfs_fseek24
 PUBLIC _spxn_xfs_open_here
 PUBLIC _spxn_xfs_select_slot0
 PUBLIC _spxn_dat_bind
@@ -39,6 +40,7 @@ EXTERN _spxn_rom_ixcall
 EXTERN _spxn_rom_error_clear
 EXTERN _spxn_dat_id
 EXTERN ovl_spxn_wait_space_up
+EXTERN ovl_spxn_retry_if_space
 
 defc ROM_OPEN     = $3EB1
 defc ROM_READ     = $3EC9
@@ -250,45 +252,68 @@ dat_bind_free:
     ld (active_kind), a
     ld (active_mode), a         ; mode 1 = read-only
 dat_bind_seek:
-    call ovl_spxn_wait_space_up
-    push hl
-    call _spxn_xfs_fseek
-    pop de
-    ld a, l
-    or a
-    ret nz
-    ld a, 0x7f
-    in a, (0xfe)
-    rra
-    jr c, dat_bind_fail
-    ex de, hl
-    jr dat_bind_seek
+    ld e, 0
+    call _spxn_xfs_fseek24
+xfs_bool_cf:
+    ld hl, 0
+    ret c
+    inc l
+    ret
 dat_bind_fail:
     ld hl, 0
     ret
 
 ; uint8_t spxn_xfs_fseek(uint16_t offset) __z88dk_fastcall
 _spxn_xfs_fseek:
+    ld de, 0
+    ld c, e                     ; SEEK_SET
+    call xfs_lseek_raw
+    jr xfs_bool_cf
+
+; E:HL = 24-bit unsigned SEEK_SET offset (D=0, C=0). Waits for SPACE up and
+; retries while SPACE aborts LSEEK. Out: CF=0 ok (DE:HL pos), CF=1 error.
+_spxn_xfs_fseek24:
+    ld c, 0                     ; SEEK_SET
+    ld d, 0
+xfs_lseek_retry:
+    call ovl_spxn_wait_space_up ; preserves BC, DE, HL
+    push hl
+    push de
+    push bc
+    call xfs_lseek_raw
+    jr nc, xfs_lseek_space_ok
+    pop bc
+    pop de
+    pop hl
+    call ovl_spxn_retry_if_space
+    jr nc, xfs_lseek_retry
+    ret                         ; CF=1 from ovl_spxn_retry_if_space
+xfs_lseek_space_ok:
+    pop bc
+    pop bc
+    pop bc
+    ret                         ; CF=0 from xfs_lseek_raw
+
+xfs_lseek_raw:
     ld a, (active_kind)
     cp KIND_FILE
-    jr nz, xfs_seek_fail
+    scf
+    ret nz
     ld (_spxn_regs + 5), hl
+    ld (_spxn_regs + 3), de
+    ld b, 0
+    ld (_spxn_regs + 1), bc
     ld a, (active_fd)
     ld (_spxn_regs), a
-    xor a
-    ld (_spxn_regs + 1), a
-    ld (_spxn_regs + 2), a
-    ld (_spxn_regs + 3), a
-    ld (_spxn_regs + 4), a
     call _spxn_rom_error_clear
     ld hl, ROM_LSEEK
     call _spxn_rom_ixcall
     bit 0, l
-    jr nz, xfs_seek_fail
-    ld hl, 1
-    ret
-xfs_seek_fail:
-    ld hl, 0
+    scf
+    ret nz
+    ld de, (_spxn_regs + 3)
+    ld hl, (_spxn_regs + 5)
+    or a
     ret
 
 ; HL = reply buffer (128 free bytes above 0x3FFF). Firmware 1.0 added

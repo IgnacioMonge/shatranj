@@ -595,7 +595,8 @@ ENDIF
     jr nz,ct_hash
 ENDIF
     ld a,(ix+S_LEFT)
-    cp 10
+cx_lmr_dmax:
+    cp P_LMRDMAX
     jr nc,ct_hash
     ld a,(ix+S_LEGAL)
 cx_lmr_from:
@@ -609,7 +610,11 @@ cx_lmr_rate:
 IF P_FTRY2 && P_NNC
     dec iyh
 ELSE
+IF P_LMR2M
+    call nn_lmr2                  ; 3 B, como inc (ix+S_CUT)
+ELSE
     inc (ix+S_CUT)
+ENDIF
 ENDIF
 ct_hash:
     ; The hash table only orders legal moves. Collisions cannot set a score.
@@ -822,7 +827,8 @@ ENDIF
     ld a,(ix+S_LEFT)
     cp 2
     jr c,ct_hash
-    cp 10                         ; P_DEEP+1 en el Next pierde: docs/experiments-classic.md
+cx_lmr_dmax:
+    cp P_LMRDMAX
     jr nc,ct_hash
     ld a,(ix+S_LEGAL)
 cx_lmr_from:

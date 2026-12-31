@@ -929,7 +929,19 @@ def relink_paged(
     order = ORDER + env_value(env, "ATLAS_EXTRA").split()
     ordered = [by_name[name] for name in order]
     flats = [overlay_output(build_dir, zx_name, spec) for spec in ordered]
-    placement = place_overlays(order, [flat.stat().st_size for flat in flats])
+    tail_tokens = shlex.split(env_value(env, "ATLAS_TAIL_ARGS"))
+    has_borrowed = "--borrowed-out" in tail_tokens
+    relac_reserve = 0
+    if "--relac-reserve" in tail_tokens:
+        idx = tail_tokens.index("--relac-reserve")
+        if idx + 1 < len(tail_tokens):
+            relac_reserve = int(tail_tokens[idx + 1])
+    placement = place_overlays(
+        order,
+        [flat.stat().st_size for flat in flats],
+        cx12_tiers=has_borrowed,
+        relac_reserve=relac_reserve,
+    )
     for spec, flat, (_page, offset) in zip(ordered, flats, placement):
         target = paged_overlay_path(build_dir, zx_name, spec.name)
         note = target.with_suffix(".origin")

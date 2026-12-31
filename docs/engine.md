@@ -1,19 +1,20 @@
 # CX1.2 & CX+2.0, the chess engines inside Shatranj
 
 Shatranj's built-in chess engine is written in Z80/Z80N assembly and runs on the
-Spectrum itself, with no network and no PC: **CX1.2** on Classic with divMMC,
-**CX1.0** on Spectranext, and **CX+2.0** on the 2 MB Spectrum Next. Choose
-**GAME → CPU** in Setup on any of the three targets (Setup's `CORE` label and
-the in-game status bar read `CX1.2` on Classic, `CX1.0` on Spectranext, and
-`CX+2.0` on Next).
+Spectrum itself, with no network and no PC: **CX1.2** on Classic with divMMC and
+on Spectranext (with automatic **CX1.0** table fallback if `SHATRANJ.NET` is
+unavailable), and **CX+2.0** on the 2 MB Spectrum Next. Choose **GAME → CPU** in
+Setup on any of the three targets (Setup's `CORE` label and the in-game status
+bar read `CX1.2` on Classic and Spectranext — or `CX1.0` on Spectranext fallback
+— and `CX+2.0` on Next).
 
 <p align="center">
   <img src="screenshots/shatranj-1.6-cpu-2d.png" alt="A game against Shatranj's built-in Z80 chess engine on a Spectranext, with the ANALYSIS line showing the moves the engine is exploring" width="640">
 </p>
 
-- Ten levels, from beginner mistakes to about ten seconds per move (phase-scaled across 7 slots on Classic CX1.2 and proportionally on Next CX+2.0).
+- Ten levels, from beginner mistakes to about ten seconds per move (phase-scaled across 7 slots on Classic and Spectranext CX1.2, and proportionally on Next CX+2.0).
 - **THINK** prepares its reply while you think (including `F2` hit-clock synchronization and `R1` atomic `Cache8K` commits on Next CX+2.0).
-- A 2 KiB opening book, dedicated endgame knowledge, **six 32 KiB 32-unit int8+LUT QAT neural nets embedded in the single Classic `SHATRANJ.tap` (`327,701 B`)** (with 7-slot phase clock and SPSA per-slot search constants), and on the **2 MB Next (`CX+2.0`, `SHATRANJ.nex` `770,560 B`)** a pure `3×H128` Q-split NNUE (`pr=5`, `OWN=0`, `P_NN32_MARGIN=80`) across 62/64 pages (banks `48..63` & `96..110`), six shared BRAM 0-wait loops in Page 14, a 64 KiB runtime `Cache8K`, a 512 KiB 48-bit phase-pure TT, and a 24 KiB 3-piece KPK bitbase.
+- A 2 KiB opening book, dedicated endgame knowledge, **six 32 KiB 32-unit int8+LUT QAT neural nets** (7-slot phase clock and SPSA per-slot search constants) embedded in the single Classic `SHATRANJ.tap` (`327,701 B`) and shipped as `SHATRANJ.NET` (`196,608 B`, 48 relocated 4 KiB Option-S1 pages) on **Spectranext** (both Direct HTTPS and PSRAM installer, firmware `1.4+`, validated on stable `2.1`), and on the **2 MB Next (`CX+2.0`, `SHATRANJ.nex` `770,560 B`)** a pure `3×H128` Q-split NNUE (`pr=5`, `OWN=0`, `P_NN32_MARGIN=80`) across 62/64 pages (banks `48..63` & `96..110`), six shared BRAM 0-wait loops in Page 14, a 64 KiB runtime `Cache8K`, a 512 KiB 48-bit phase-pure TT, and a 24 KiB 3-piece KPK bitbase.
 - **2,200 real board games** across Classic CX1.2 and Next 2 MB CX+2.0 (THINK off, no opening book), backed by multi-thousand-game virgin holdout confirmations and 1,200 Syzygy endgame checks: [results](#results).
 
 [Play it](#play-it) · [Levels](#levels) · [THINK](#think) ·
@@ -24,10 +25,12 @@ the in-game status bar read `CX1.2` on Classic, `CX1.0` on Spectranext, and
 ## Play it
 
 1. On Classic, copy the self-contained `SHATRANJ.tap` (which embeds assets,
-   overlays and all six neural nets). On Spectranext, keep `SHATRANJ.tap`,
-   `SHATRANJ.OVL` and `SHATRANJ.DAT` from the same build together. The Next
-   needs only `SHATRANJ.nex` (2 MB RAM required; 1 MB Next machines should stay
-   on 1.5).
+   overlays and all six neural nets). On Spectranext (firmware `1.4+`), load
+   `https://ignaciomonge.github.io/shatranj/` directly from the web or install
+   locally via `https://ignaciomonge.github.io/shatranj/install/` (both deliver
+   `SHATRANJ.tap`, `SHATRANJ.OVL`, `SHATRANJ.DAT`, and `SHATRANJ.NET` together).
+   The Next needs only `SHATRANJ.nex` (2 MB RAM required; 1 MB Next machines
+   should stay on 1.5).
 2. In Setup, set **GAME** to **CPU**, then choose your **COLOR** and a
    **LEVEL** from 0 to 9. Black lets the computer open.
 3. Press **START**.
@@ -42,8 +45,9 @@ A Spectrum that finds no network at power-on opens Setup by itself with
 | Make the computer move now | **BREAK** while it thinks |
 | Menu | **EDIT**: FILE (SAVE, LOAD), GAME (RESET, LEAVE), OFFER (DRAW, RESGN, NOTE), THEME, STATS, INFO |
 
-The status line reads `SHATRANJ (CX1.2 LEVEL 5) VS ANA` on Classic (`CX1.0`
-on Spectranext and `CX+2.0` on the Next). While the computer
+The status line reads `SHATRANJ (CX1.2 LEVEL 5) VS ANA` on Classic and
+Spectranext (`CX1.0` on Spectranext if `SHATRANJ.NET` is unavailable, and
+`CX+2.0` on the Next). While the computer
 thinks, **ANALYSIS** takes the place of the chat and shows up to four
 half-moves of the line it is exploring.
 
@@ -65,17 +69,18 @@ half-moves of the line it is exploring.
 | --- | --- |
 | 0, 1, 2 | Looks one move ahead and makes random mistakes, fewer at each level |
 | 3, 4 | Looks two and three half-moves ahead, with a little chance |
-| 5 | About 1.9 seconds per move (the default; scaled by phase on Classic CX1.2 and Next CX+2.0) |
+| 5 | About 1.9 seconds per move (the default; scaled by phase on Classic/Spectranext CX1.2 and Next CX+2.0) |
 | 6 | About 2.9 seconds |
 | 7 | About 4.3 seconds |
 | 8 | About 6.5 seconds |
-| 9 | About 9.7 seconds (484 frames on Spectranext; Classic CX1.2 scales across 7 slots `400/510/750/735/640/490/325` frames with `510` fallback without nets; Next CX+2.0 scales proportionally between `283` and `540` frames via `nn_apply_pclk`) |
+| 9 | About 9.7 seconds (Classic and Spectranext CX1.2 scale across 7 slots `400/510/750/735/640/490/325` frames with `510` fallback without nets; Next CX+2.0 scales proportionally via `nn_apply_pclk`) |
 
 On levels 5 to 9 the time is a target, not a limit. The computer stops early
 when its choice stays the same and may spend up to twice the target on a hard
-move. On **Classic CX1.2 with neural nets**, the Bank 13 selector (`net_match7`
-at `0x3E03`) updates the LEVEL 5–9 target frames across seven root-position
-slots before each search (slot 6 separates `<8` pieces without reading SD):
+move. On **Classic and Spectranext CX1.2 with neural nets**, the 7-slot
+selector (`net_match7`, Bank 13 `0x3E03` on Classic and THINK Page 4 on
+Spectranext) updates the LEVEL 5–9 target frames across seven root-position
+slots before each search (slot 6 separates `<8` pieces without reading storage):
 
 | Slot & root pieces | Active net | LEVEL 5 · 6 · 7 · 8 · 9 (frames at 50 Hz) | LEVEL 9 nominal |
 | --- | --- | ---: | ---: |
@@ -245,10 +250,13 @@ delivered mate in 966.
   insufficient material, threefold repetition, 50-move claims, and the 125-move
   (250-ply) cap.
 - 95 % confidence intervals come from paired-opening bootstrap resampling.
-- Native exact-T-state runs do not measure real SD card latency (including
+- Native exact-T-state runs do not measure real SD/XFS latency (including
   Classic's ~4.8 net switches per game, ~0.6 s per load in ZEsarUX), ULA
-  contention, loading or animations. Physical hardware validation of the
-  CX1.2/CX+2.0 binaries (`c2a03a3`) is pending.
+  contention, loading or animations. Spectranext CX1.2 (Option S1, 4 KiB Page-B
+  cache) matches Classic CX1.2 bit-exact (`7/7` search slots) at `+5.45%` Z80
+  T-states in emulation and has been validated on physical Spectranext firmware
+  `2.1` (both Direct HTTPS and PSRAM install); physical hardware validation of
+  the Classic CX1.2 and Next CX+2.0 binaries remains pending.
 
 ## How it plays
 
@@ -275,8 +283,15 @@ delivered mate in 966.
   `P_STREAK=4`/`P_DROP=9`, and patches SPSA-tuned per-slot search constants
   across 20 sites (16 MAIN + 4 Bank-14 via a 24 B TT-scratch stub at `0xEB00`)
   without growing the 14,848 B Z80 engine image (`XBASE` `86 B` free via
-  `CN-1`). On **Spectranext (`CX1.0`)**, the engine uses hand-written integer
-  Z80 tables. On the **2 MB Next (`CX+2.0`)**, non-trivial positions evaluate
+  `CN-1`). On **Spectranext (`CX1.2`, Option S1)**, the same six 32 KiB QAT nets
+  (relocated to `NNC_BASE=0x10`, mark `"S8"`, `48 × 4 KiB` pages in `SHATRANJ.NET`
+  for local installs or temporary `/SNXNET.TMP` in Direct HTTPS) run across 8
+  borrowed/dynamic cartridge SRAM pages (Page A `0x1000..0x1FFF` + Page B
+  `0x2000..0x2FFF` via firmware `SETPAGEA`/`SETPAGEB`, shadow-first without `DI`)
+  plus a 4 KiB Page-B score cache (`1,016` slots on lazily borrowed `P9`), using
+  the exact same 7-slot clock and 20-site per-slot SPSA patcher inside THINK Page
+  4 (falling back automatically to `CX1.0` tables if `SHATRANJ.NET` is unavailable).
+  On the **2 MB Next (`CX+2.0`)**, non-trivial positions evaluate
   via a pure `3×H128` Q-split NNUE (`pr=5`: `8–24 −Q`, `8–24 +Q`, `25–32`,
   `OWN=0`, `P_NN32_MARGIN=80`, `492,101 B` `NQV3` packed into 62/64 pages
   across 31 NEX banks `48..63` & `96..110`) backed by six shared inner loops in
@@ -302,10 +317,10 @@ Next `SHATRANJ.nex` is 770,560 bytes across 47 banks (native NEX V1.1,
 
 ## Where it lives
 
-| | Classic with divMMC (`CX1.2`) | Spectranext (`CX1.0`) | Next 2 MB (`CX+2.0`) |
+| | Classic with divMMC (`CX1.2`) | Spectranext (`CX1.2`, fallback `CX1.0`) | Next 2 MB (`CX+2.0`) |
 | --- | --- | --- | --- |
-| Stored in | Single self-contained `SHATRANJ.tap` (DAT at `0x7000`, OVL at `0x12000`, six 32 KiB QAT nets at `0x20000`, stride `0x8004`) | `SHATRANJ.DAT` | `SHATRANJ.nex` (`770,560 B`, 47 banks) |
-| During a CPU game | divMMC bank 14 and RAM `0x9000`–`0xB5FF`, saved in banks 12 and 13 (bank 13 `0x3E00..0x3FFF` holds the 512 B 7-slot selector, phase-clock & 20-site patcher; `0x3D00`–`0x3DFF` stays code-free); one net in banks 5 to 8 and its scores in 9 and 10 | five 4 KB overlay pages of the cartridge and RAM `0x9000`–`0xAFFF` | its own 8K MMU pages at 28 MHz (Page 14 BRAM 0-wait w/ 6 shared NNUE loops + KPK banks `46..47` + 31-bank `3×H128` NNUE banks `48..63` & `96..110` + 64 KiB `Cache8K` pages `24..31` + 512 KiB phase-pure TT banks `64..95`) |
+| Stored in | Single self-contained `SHATRANJ.tap` (DAT at `0x7000`, OVL at `0x12000`, six 32 KiB QAT nets at `0x20000`, stride `0x8004`) | `SHATRANJ.DAT` (engine) + `SHATRANJ.NET` (`196,608 B`, 6 nets; staged to temporary `/SNXNET.TMP` in Direct HTTPS) | `SHATRANJ.nex` (`770,560 B`, 47 banks) |
+| During a CPU game | divMMC bank 14 and RAM `0x9000`–`0xB5FF`, saved in banks 12 and 13 (bank 13 `0x3E00..0x3FFF` holds the 512 B 7-slot selector, phase-clock & 20-site patcher; `0x3D00`–`0x3DFF` stays code-free); one net in banks 5 to 8 and its scores in 9 and 10 | 5 engine/THINK SRAM pages (`P0..P4`) + 3 dynamic `RESERVEPAGE` slots (`20/20`) + lazily borrowed `P5..P10` (`8` pages = 32 KiB net + `P9` = 4 KiB Page-B cache, auto-restored on overlay open / `LEAVE`), RAM `0x9000`–`0xAFFF` backed up in `P2..P3`, main-RAM `IM2` at `0x6E6E` | its own 8K MMU pages at 28 MHz (Page 14 BRAM 0-wait w/ 6 shared NNUE loops + KPK banks `46..47` + 31-bank `3×H128` NNUE banks `48..63` & `96..110` + 64 KiB `Cache8K` pages `24..31` + 512 KiB phase-pure TT banks `64..95`) |
 
 The engine borrows that memory when a CPU game starts and gives it back when
 you leave. On a 48K Classic, divMMC banks 12 to 14 stop caching overlays until

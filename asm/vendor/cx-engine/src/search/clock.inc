@@ -36,6 +36,7 @@ ENDIF
 cx_clk_unc:
     ld b,P_UNC-1
     jr nz,cx_mul
+cx_clk_streak:
     cp P_STREAK
     jr c,cx_mul
 cx_clk_stb:

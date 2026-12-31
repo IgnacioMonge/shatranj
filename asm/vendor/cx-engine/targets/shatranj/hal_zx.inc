@@ -53,6 +53,34 @@ IFNDEF NNC_ENGINE_SLOT
 NNC_ENGINE_SLOT EQU 0x8e          ; divMMC bank 14
 ENDIF
 
+IFDEF SPXN_NET_HAL
+; Spectranext Option S1 NNC HAL: Page A (0x1000..0x1FFF) + Page B (0x2000..0x2FFF).
+; Shadow-first SETPAGEA/B without DI/EI; 4 KiB cache lives in Page B only.
+MACRO CX_HAL_NET_MAP
+    call spxn_net_map
+ENDM
+MACRO CX_HAL_NET_NEXT
+    ld a,(SPXN_NET_CUR)
+    inc a
+ENDM
+MACRO CX_HAL_NET_CACHE_MAP
+    ld a,(SPXN_NET_PAGES + 8)
+    ld (SPXN_WIN_B),a
+    call 0x3e36
+ENDM
+MACRO CX_HAL_NET_CACHE_RAW
+    ld a,(SPXN_NET_PAGES + 8)
+    ld (SPXN_WIN_B),a
+    call 0x3e36
+ENDM
+MACRO CX_HAL_NET_RESTORE
+    call spxn_net_restore
+ENDM
+MACRO CX_HAL_NET_THINK            ; Z if IM2 vectors to main RAM (0x6E6E), NZ if standalone 0x2121
+    ld a,(SPXN_VECTORS * 256)
+    cp 0x6e
+ENDM
+ELSE
 MACRO CX_HAL_NET_MAP              ; A = 0x80 + bank: 14 the engine, others the net/cache
     ld (DIVMMC_GAME_SP-3),a       ; the bank THINK maps back after a pause
     out (0xe3),a
@@ -78,6 +106,7 @@ MACRO CX_HAL_NET_THINK            ; Z if interrupts may run while the net is map
     ld a,i
     cp 0xfe
 ENDM
+ENDIF
 
 MACRO CX_HAL_TICK_IDLE skip_lbl, same_lbl
 IFDEF DIVMMC_GAME_SP

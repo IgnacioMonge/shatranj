@@ -25,7 +25,7 @@ NOTICES = {
 TARGET_FILES = {
     "classic": {"SHATRANJ.tap"},
     "next": {"SHATRANJ.nex"},
-    "spectranext": {"SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT"},
+    "spectranext": {"SHATRANJ.tap", "SHATRANJ.OVL", "SHATRANJ.DAT", "SHATRANJ.NET"},
 }
 
 

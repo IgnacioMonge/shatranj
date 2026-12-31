@@ -3,7 +3,7 @@
   "version": {
     "source": "../../VERSION"
   },
-  "minimum_firmware": "1.0",
+  "minimum_firmware": "1.4",
   "files": [
     {
       "source": "../../build/spectranext-boot.zx",
@@ -20,6 +20,10 @@
     {
       "source": "../../release/Spectranext/SHATRANJ.DAT",
       "name": "SHATRANJ.DAT"
+    },
+    {
+      "source": "../../release/Spectranext/SHATRANJ.NET",
+      "name": "SHATRANJ.NET"
     }
   ]
 }

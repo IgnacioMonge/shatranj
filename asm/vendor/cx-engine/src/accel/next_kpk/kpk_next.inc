@@ -26,6 +26,7 @@ cx_nn_clr:
     ld (NN_IRQ_FLAG), a
     ld (NN_STACK_OK), a
     call nn_apply_pclk            ; proportional phase clock (timed mode only; preserves IX, IY)
+    call nn_fase                  ; search constants of the root phase
 ENDIF
     ld hl, (cpu_pieces)
     ld a, l

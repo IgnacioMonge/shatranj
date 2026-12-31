@@ -1,7 +1,8 @@
 ; Null-move pruning (si la masa permite, sin ser ya null-move ni jaque).
 cu_null:
     ld a,(cpu_mass)
-    cp 5
+cx_null_mass:
+    cp P_NULLMASS
 IFDEF QCAP_IN_P14
     jp c,cu_no
 ELSE

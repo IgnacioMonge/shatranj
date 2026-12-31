@@ -1139,7 +1139,7 @@ def run_spectranext_storage_source_guard() -> None:
     # point back into the executing overlay at $2000..$2fff.
     assert "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR" in config
     assert "config_read_record(CONFIG_PATH_ARG" in config
-    assert "request.host = ntp_host_arg;" in time_ovl
+    assert "spxn_resolve((const char *)TIME_RETRY_PACKET," in time_ovl
     assert "NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR" in time_ovl
     # The ROM pages its XFS module over Page B. STJ code executes there, so
     # generated and constant path arguments must be copied below the overlay

@@ -56,7 +56,7 @@ Jouez aux échecs à deux sur un Spectrum 48K d’origine, un Spectrum Next de 2
       <td><strong>TAP unique autonome sur Classic</strong><br><code>SHATRANJ.tap</code> (327 701 o) réunit programme, ressources, overlays et les six réseaux neuronaux de CX1.2 — aucun fichier <code>.OVL</code>, <code>.DAT</code> ni <code>.NET</code> séparé sur la SD ; démarre depuis n’importe quel dossier ou nom 8.3 sous esxDOS.</td>
     </tr>
     <tr>
-      <td><strong>Jouer hors ligne contre CX1.2 et CX+2.0</strong><br><code>GAME → CPU</code> exécute <strong>CX1.2</strong> sur Classic avec divMMC (six réseaux neuronaux QAT int8+LUT de 32 KiB intégrés, horloge à 7 phases et constantes par phase), <strong>CX1.0</strong> sur Spectranext et <strong>CX+2.0</strong> sur Next 2 Mo (NNUE 3×H128 Q-split sur 62/64 pages, table 512 KiB pure par phase, bitbase KPK de 24 KiB et horloge proportionnelle par phase). Sans réseau, sans PC.</td>
+      <td><strong>Jouer hors ligne contre CX1.2 et CX+2.0</strong><br><code>GAME → CPU</code> exécute <strong>CX1.2</strong> sur Classic avec divMMC et sur Spectranext (six réseaux neuronaux QAT int8+LUT de 32 KiB, horloge à 7 phases et constantes par phase ; repli automatique vers <strong>CX1.0</strong> sans réseaux) et <strong>CX+2.0</strong> sur Next 2 Mo (NNUE 3×H128 Q-split sur 62/64 pages, table 512 KiB pure par phase, bitbase KPK de 24 KiB et horloge proportionnelle par phase). Sans réseau, sans PC.</td>
       <td><strong>Dix niveaux et THINK</strong><br>Des erreurs de débutant au LEVEL 0 à ~10 s/coup au LEVEL 9 (le Next cherche jusqu’à 13 demi-coups à 28 MHz). <strong>THINK</strong> est activé par défaut tandis qu’<strong>ANALYSIS</strong> affiche la variante.</td>
     </tr>
     <tr>
@@ -77,13 +77,13 @@ Jouez aux échecs à deux sur un Spectrum 48K d’origine, un Spectrum Next de 2
 | **Client de bureau Qt** | Windows, macOS, Linux | Direct TCP, MQTT, assistant Stockfish, Relecture | Paquet ou exécutable pour le système |
 | **ZX Spectrum Classic** | ZX Spectrum 48K ou 128K | Direct TCP, MQTT, CPU hors ligne (9 demi-coups) | `SHATRANJ.tap` (autonome) |
 | **Spectrum Next** | ZX Spectrum Next (2 Mo, 28 MHz) | Direct TCP, MQTT, CPU hors ligne (13 demi-coups) | `SHATRANJ.nex` (autonome) |
-| **Spectranext** | ZX Spectrum avec cartouche Spectranext | Direct TCP, MQTT, MATCH (fw 1.2+), CPU hors ligne | Lancement direct ou installateur guidé depuis le Web |
+| **Spectranext** | ZX Spectrum avec cartouche Spectranext | Direct TCP, MQTT, MATCH, CPU hors ligne (CX1.2) | Lancement direct ou installateur guidé depuis le Web (fw 1.4+) |
 
 - **Tous les clients jouent entre eux :** mêmes règles, même protocole réseau, indication des coups légaux, horloges, historique, discussion, nulle/abandon/reprise, sauvegarde/restauration et statistiques en direct.
 - **Résistant et utilisable hors ligne :** les Spectrum reprennent une partie interrompue après plantage, reset ou coupure ; **REVIEW** relit hors ligne PGN, journaux Spectrum et parties CPU, tandis que Qt peut confier votre camp à Stockfish ou ouvrir vos sauvegardes.
 
 > [!NOTE]
-> **Matériel Spectrum :** sur Classic et Next, le jeu en réseau nécessite une liaison UART-ESP avec firmware ESP-AT (une UART compatible ZX-Uno exige le contrôle de flux CTS côté ESP, réglé par [NetManZX](https://github.com/IgnacioMonge/NetManZX)) ; MQTT/ROOM exige un firmware ESP-AT compatible `AT+CIPRECVMODE` (testé avec AT 1.7 et 2.x). Next utilise un seul fichier NEX et **exige 2 Mo de RAM** dès la 1.6 ; Spectranext utilise le réseau de la cartouche (firmware 1.0+, 1.2+ pour MATCH). `GAME → CPU` n’a pas besoin de réseau, mais Classic nécessite toujours divMMC/esxDOS pour lire ses ressources, overlays et réseaux neuronaux CX1.2 depuis `SHATRANJ.tap`.
+> **Matériel Spectrum :** sur Classic et Next, le jeu en réseau nécessite une liaison UART-ESP avec firmware ESP-AT (une UART compatible ZX-Uno exige le contrôle de flux CTS côté ESP, réglé par [NetManZX](https://github.com/IgnacioMonge/NetManZX)) ; MQTT/ROOM exige un firmware ESP-AT compatible `AT+CIPRECVMODE` (testé avec AT 1.7 et 2.x). Next utilise un seul fichier NEX et **exige 2 Mo de RAM** dès la 1.6 ; Spectranext utilise le réseau de la cartouche et nécessite le **firmware 1.4 ou ultérieur** (validé en 2.1 stable). `GAME → CPU` n’a pas besoin de réseau, mais Classic nécessite toujours divMMC/esxDOS pour lire ses ressources, overlays et réseaux neuronaux CX1.2 depuis `SHATRANJ.tap`.
 
 ## Téléchargement et installation
 
@@ -109,12 +109,11 @@ Copiez `SHATRANJ.nex` sur la carte SD du Next et lancez-le depuis le navigateur 
 
 ### Cartouche Spectranext
 
-1. Installez le **firmware Spectranext 1.0 ou ultérieur** (une version plus ancienne s’arrête sur `FIRMWARE OUTDATED: SEE README`), puis configurez la cartouche et le Wi-Fi selon les [instructions officielles de Spectranext](https://docs.spectranext.net/tutorials/setting-up-mounts).
+1. Installez le **firmware Spectranext 1.4 ou ultérieur** (validé en 2.1 stable ; requis pour le moteur neuronal **CX1.2**, l’installateur PSRAM et **MATCH**), puis configurez la cartouche et le Wi-Fi selon les [instructions officielles de Spectranext](https://docs.spectranext.net/tutorials/setting-up-mounts).
 2. Dans le menu Spectranext, choisissez **Load Resource URL** et saisissez l’une de ces adresses :
-   - `https://ignaciomonge.github.io/shatranj/` pour jouer directement sans installation. Shatranj est téléchargé à chaque démarrage : vous lancez toujours la dernière version.
-   - `https://ignaciomonge.github.io/shatranj/install/` pour lancer l’installateur guidé sur la cartouche. Lancez ensuite `SHATRANJ.ZX` depuis le XFS local ; rechargez l’adresse pour mettre à jour.
+   - `https://ignaciomonge.github.io/shatranj/` pour jouer directement avec **CX1.2** complet sans rien installer en flash. Shatranj est téléchargé à chaque démarrage : vous lancez toujours la dernière version.
+   - `https://ignaciomonge.github.io/shatranj/install/` pour lancer l’installateur guidé sur la cartouche (incluant `SHATRANJ.NET`). Lancez ensuite `SHATRANJ.ZX` depuis le XFS local ; rechargez l’adresse pour mettre à jour.
 3. Dans les deux cas, réglages et sauvegardes restent sur la cartouche, sont communs aux deux modes de lancement et sont conservés lors des mises à jour.
-4. Pour **MATCH**, installez le firmware **1.2 ou ultérieur**. Avec un firmware compatible plus ancien, LINK propose DIRECT et MQTT et affiche `MATCH NEEDS FIRMWARE 1.2+` ; une configuration MATCH enregistrée s’ouvre en DIRECT.
 
 > [!NOTE]
 > Une archive ZIP de GitHub Releases **ne peut pas** être montée sur le Spectranext ; saisissez l’une des adresses HTTPS ci-dessus.
@@ -147,7 +146,7 @@ Voir [docs/update-contract.md](docs/update-contract.md) pour la spécification c
 2. Choisissez **Host** sur l’un et **Guest** sur l’autre, puis sélectionnez **Direct** ou **MQTT** des deux côtés (ou **LINK MATCH** sur Spectranext).
 3. En **Direct TCP**, saisissez l’adresse et le port de l’hôte chez l’invité et vérifiez pare-feu et routage (Direct n’utilise pas de serveur MQTT). Sur macOS 12+, le récepteur AirPlay occupe le port TCP 5000 par défaut : choisissez un autre port des deux côtés (ou désactivez le récepteur AirPlay) pour héberger en Direct sur un Mac.
 4. En **MQTT**, indiquez le même serveur, le même port et le même salon sur les deux appareils ; la deuxième lettre du code désigne le serveur (`C` HiveMQ par défaut, `D` Mosquitto, `E` EMQX — en cas de panne, l’hôte en choisit un autre et communique le nouveau code).
-5. En **MATCH (Spectranext)**, les deux joueurs doivent avoir le firmware 1.2+ (1.4 recommandé) sur des IP publiques différentes : l’hôte choisit **CREATE**, nom et couleur, puis démarre (`NAME (W)` ou `NAME (B)`) ; l’adversaire choisit **JOIN**, démarre, le sélectionne avec Haut/Bas et appuie sur ENTER ou SPACE (BREAK annule). Pour une partie privée, l’hôte active **CODE ON** et communique le code à quatre caractères (visible dans la ligne d’état) ; l’invité le saisit dans **CODE** avant de démarrer (`WRONG CODE` garde la liste ouverte, et l’hôte apparaît avec `*` après START). MATCH utilise ensuite le protocole DIRECT ; contre Classic, Next ou Qt, choisissez DIRECT ou MQTT.
+5. En **MATCH (Spectranext)**, les deux joueurs doivent avoir le firmware 1.4+ sur des IP publiques différentes : l’hôte choisit **CREATE**, nom et couleur, puis démarre (`NAME (W)` ou `NAME (B)`) ; l’adversaire choisit **JOIN**, démarre, le sélectionne avec Haut/Bas et appuie sur ENTER ou SPACE (BREAK annule). Pour une partie privée, l’hôte active **CODE ON** et communique le code à quatre caractères (visible dans la ligne d’état) ; l’invité le saisit dans **CODE** avant de démarrer (`WRONG CODE` garde la liste ouverte, et l’hôte apparaît avec `*` après START). MATCH utilise ensuite le protocole DIRECT ; contre Classic, Next ou Qt, choisissez DIRECT ou MQTT.
 6. L’hôte choisit sa couleur et lance la partie ; discutez ou jouez dès que l’indicateur vous donne le trait.
 
 ## Galerie et jeux de pièces

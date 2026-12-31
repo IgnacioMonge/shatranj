@@ -97,6 +97,15 @@
 #define NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR 0x5bfbu
 #define NETCHESSZX_LOWRAM_SPXN_LINK_END \
     (NETCHESSZX_LOWRAM_SPXN_MATCH_CODE_ON_ADDR + 1u)
+/* Spectranext CX1.2 availability flag (0x5BFC: 1 = CX1.2 active, 0 = CX1.0
+   fallback; read by Setup CORE and MENU_LOGIC status banner) and Direct HTTPS
+   RAM-staging flag (0x5BFD: 1 = redirect slot-0 OVL/NET opens to /SNXOVL.TMP
+   and /SNXNET.TMP; persists across mid-game CX1.0 fallback so lazy OVL
+   restoration still reads /SNXOVL.TMP). */
+#define NETCHESSZX_LOWRAM_SPXN_NET_AVAIL_ADDR 0x5bfcu
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_STAGED_ADDR 0x5bfdu
+#define NETCHESSZX_LOWRAM_SPXN_NET_AVAIL_END \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_STAGED_ADDR + 1u)
 #ifdef NETCHESSZX_NEXT_BANKING
 #define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR 0x3b78u
 #else
@@ -337,6 +346,10 @@
     (NETCHESSZX_LOWRAM_SPXN_MATCH_SOCKET_ADDR + 1u) || \
     NETCHESSZX_LOWRAM_SPXN_LINK_END > 0x5c00u
 #error "low-RAM Spectranext MATCH link state must follow the transport state"
+#endif
+#if NETCHESSZX_LOWRAM_SPXN_NET_AVAIL_ADDR < NETCHESSZX_LOWRAM_SPXN_LINK_END || \
+    NETCHESSZX_LOWRAM_SPXN_NET_AVAIL_END > 0x5c00u
+#error "low-RAM Spectranext CX1.2 availability flag out of range"
 #endif
 #if NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_END != \
     NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR

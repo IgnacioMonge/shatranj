@@ -38,17 +38,19 @@
 ;                                 host that pauses the search. May change flags.
 ;   CX_HAL_NET_NEXT               With P_NNC, A = logical token of the net bank
 ;                                 after the one noted. May change flags.
-;   CX_HAL_NET_CACHE_MAP          With P_NNC + NNC_CACHE, A = cache bank index
-;                                 (0..1), HL = slot address in NNC_WIN..+8 KiB;
-;                                 map it and leave its token in A. (On 4 KiB
-;                                 two-page targets such as Spectranext A+B,
-;                                 mapping only the single 4 KiB half selected
-;                                 by bit 5 of H halves cache-hit paging cost;
-;                                 otherwise map both pages.)
-;   CX_HAL_NET_CACHE_RAW          With P_NNC + NNC_CACHE, B = NNC_CACHE_FIRST +
-;                                 index; map that cache bank for root wipe.
+;   CX_HAL_NET_CACHE_MAP          With P_NNC + NNC_CACHE: when NNC_CACHE_4K == 0,
+;                                 A = cache bank index (0..1), HL = slot address
+;                                 in NNC_WIN..+8 KiB, map it and leave its token
+;                                 in A. When NNC_CACHE_4K == 1, map the single
+;                                 4 KiB cache page at NNC_WIN+0x1000..+0x1FFF
+;                                 (Page B only on Spectranext; A/HL not needed).
+;   CX_HAL_NET_CACHE_RAW          With P_NNC + NNC_CACHE: when NNC_CACHE_4K == 0,
+;                                 B = NNC_CACHE_FIRST + index, map that cache
+;                                 bank for root wipe. When NNC_CACHE_4K == 1,
+;                                 map the single 4 KiB cache page (B ignored);
+;                                 must preserve BC and DE.
 ;   CX_HAL_NET_RESTORE            With P_NNC, restore the engine's mapped bank(s)
-;                                 at NNC_BASE*256. May change A and flags.
+;                                 at NNC_BASE*256. May change A, HL and flags.
 ;   CX_HAL_NET_THINK              With P_NNC, Z if interrupts may run while the
 ;                                 net is mapped: their routine is outside its
 ;                                 banks. May change A.
@@ -62,6 +64,12 @@
 ;                                 cache probes); 0 otherwise.
 ;   NNC_SLOT_BASE                 Logical token of net bank 0 (CX_HAL_NET_MAP).
 ;   NNC_CACHE_FIRST               First cache bank shadow id (with NNC_CACHE).
+;   NNC_CACHE_4K                  Optional (default 0): 1 for a single 4 KiB
+;                                 cache page in the upper half of NNC_WIN
+;                                 (NNC_WIN+0x1000..+0x1FFF, 1,016 slots).
+;   NNC_MARK                      Optional 16-bit bank code/ABI stamp at
+;                                 NNC_INFO+2 (default 0x3843 "C8"; 0x3853 "S8"
+;                                 for Spectranext).
 ;   NNC_RAM / NNC_HIT_BASE / NNC_STACK / NNC_STAGE
 ;                                 Optional main-RAM overrides for net scratch,
 ;                                 hit table (set NNC_HIT_BASE=0xAF20 when

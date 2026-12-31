@@ -19,10 +19,11 @@ staging fails. The Spectranext test suite is not run here;
 `spectranext-port-build` owns it. Building does not publish anything.
 
 The folder contains `boot.zx`, `SHATRANJ.tap`, `SHATRANJ.OVL`, `SHATRANJ.DAT`,
+`SHATRANJ.NET` (`196,608 B`, 48 relocated 4 KiB CX1.2 neural-net pages),
 plus the SDK's `index.txt`, `index.html`, `package.json` and `.nojekyll`. The
 payloads are byte-identical to `release/Spectranext/`. `boot.zx` is a BASIC autostart (line 10) whose only
 statement is `%tapein"SHATRANJ.tap":` followed by tokenized `LOAD ""`.
-No `%fs`, no installer and no copy to local XFS run.
+No `%fs` and no persistent flash installation run.
 
 The Spectranext TAP (`tools/package_spectranext_tap.py`) loads its CODE, then
 the installer's picture (`assets/spectrum/installer.scr`) as SCREEN$, pauses
@@ -62,15 +63,11 @@ TAP/OVL/DAT and installer resources need no rebuild for that metadata change.
 
 ## Firmware
 
-Startup asks the cartridge for its build version (`$3EF0` operation 15, added
-by firmware 1.0, which also fixes seeking in files read over HTTPS). Older
-firmware returns carry: startup stops with a red border and
-`FIRMWARE OUTDATED: SEE README`. Both manifests declare
-`minimum_firmware` 1.0.
-
-MATCH additionally needs firmware 1.2 or later (1.4 recommended: its mailbox
-channel 1 is reviewed only there). On older supported firmware,
-the game offers DIRECT and MQTT; the resource minimum remains 1.0.
+Startup asks the cartridge for its build version (`$3EF0` operation 15). Both
+manifests (`direct.json` and `installer.json`) declare `minimum_firmware` **`1.4`**:
+firmware 1.4 or later is required for controller `cp`/`rm` (`$3EF0` op 6, used by
+both the PSRAM SPXI installer and Direct HTTPS CX1.2 RAM staging) and verified
+mailbox channel 1 for MATCH. Tested on physical Spectranext stable firmware `2.1`.
 
 ## Launch
 
@@ -84,8 +81,17 @@ the game offers DIRECT and MQTT; the resource minimum remains 1.0.
   through it.
 - `SHATRANJ.OVL` is opened on the same mount, copied once into cartridge SRAM
   pages at startup, then closed.
-- If the launch mount lacks the files, the loader falls back to local slot 0
-  (installed package).
+- **Direct HTTPS CX1.2 staging (`_computer_probe_net`):** when launched from a
+  remote mount (`$3F6F != 0`), startup ignores any prior local flash install and
+  copies `SHATRANJ.OVL → /SNXOVL.TMP` and `SHATRANJ.NET → /SNXNET.TMP` into
+  uncommitted local RAM XFS via controller `cp` (`$3EF0` op 6, zero flash writes;
+  vanish on power-off). Both files are verified (atlas fingerprint + exact
+  `196,608 B` `"S8"`/`bank 5` header), activating `CORE CX1.2` (`0x5BFC = 1`,
+  `0x5BFD = 1`); if the remote server lacks `SHATRANJ.NET` or `cp` fails,
+  Shatranj falls back cleanly to `CX1.0` (`0x5BFC = 0`).
+- If the launch mount lacks `SHATRANJ.DAT`, the loader falls back to local slot 0
+  (installed package), where `_computer_probe_net` verifies `0:SHATRANJ.OVL` +
+  `0:SHATRANJ.NET` (`0x5BFC = 1`, `0x5BFD = 0`) with zero network traffic.
 - Configuration, saved games, journal and recovery stay on local XFS slot 0,
   unchanged.
 - The source server is only needed at launch.

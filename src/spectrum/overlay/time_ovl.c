@@ -40,6 +40,10 @@ typedef struct spectranext_time_retry_state {
     int8_t timezone;
     uint8_t active;
 } spectranext_time_retry_state_t;
+
+typedef char spectranext_time_retry_state_fits_payload[
+    sizeof(spectranext_time_retry_state_t) <= SPECTRUM_NET_PAYLOAD_MAX ? 1 : -1
+];
 #endif
 
 static uint8_t time_days_in_month_ovl(uint8_t fat_year, uint8_t month)
@@ -135,33 +139,6 @@ static void time_publish_ovl(const struct spxtime_result *result) __z88dk_fastca
 #endif
 }
 
-uint8_t spectranext_time_sync_ovl(void)
-{
-    uint8_t scratch[SPXTIME_SNTP_PACKET_SIZE];
-    struct spxtime_result result;
-    struct spxtime_request request;
-    int8_t timezone = time_timezone_ovl();
-#if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST)
-    char *ntp_host_arg = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
-
-    spectrum_append_text(ntp_host_arg, time_ntp_host);
-#else
-    const char *ntp_host_arg = time_ntp_host;
-#endif
-
-    request.host = ntp_host_arg;
-    request.scratch = scratch;
-    request.scratch_size = sizeof(scratch);
-    request.timeout_ticks = SPECTRANEXT_TIME_WAIT_SHORT;
-    request.out = &result;
-    if (spxtime_sntp(&request) != SPXN_OK ||
-        !time_apply_timezone_ovl(&result, timezone)) {
-        return 0u;
-    }
-    time_publish_ovl(&result);
-    return 1u;
-}
-
 #ifdef NETCHESSZX_SPECTRANEXT
 static spectranext_time_retry_state_t *time_retry_state_ovl(void)
 {
@@ -182,9 +159,8 @@ static void time_retry_close_ovl(spectranext_time_retry_state_t *state)
     state->active = 0u;
 }
 
-uint8_t spectranext_time_retry_start_ovl(void)
+static uint8_t time_start_ovl(spectranext_time_retry_state_t *state)
 {
-    spectranext_time_retry_state_t *state = time_retry_state_ovl();
     uint8_t i;
     int16_t result;
 
@@ -217,9 +193,9 @@ uint8_t spectranext_time_retry_start_ovl(void)
     return 1u;
 }
 
-uint8_t spectranext_time_retry_poll_ovl(void)
+/* Returns 2 on a published reply, 1 while pending, or 0 when closed/failed. */
+static uint8_t time_poll_ovl(spectranext_time_retry_state_t *state)
 {
-    spectranext_time_retry_state_t *state = time_retry_state_ovl();
     struct spxtime_result result;
     int16_t received;
     int16_t polled;
@@ -235,6 +211,10 @@ uint8_t spectranext_time_retry_poll_ovl(void)
     if (polled & SPXN_POLLIN) {
         received = spxudp_recvfrom(&state->socket, TIME_RETRY_PACKET,
                                    SPXTIME_SNTP_PACKET_SIZE, &state->source);
+        if (received < 0 && received != SPXN_EPOLLIN) {
+            time_retry_close_ovl(state);
+            return 0u;
+        }
         if (received >= 0 && state->source.port == SPXTIME_SNTP_PORT &&
             state->source.ip4be[0] == state->destination.ip4be[0] &&
             state->source.ip4be[1] == state->destination.ip4be[1] &&
@@ -245,7 +225,7 @@ uint8_t spectranext_time_retry_poll_ovl(void)
             time_apply_timezone_ovl(&result, state->timezone)) {
             time_retry_close_ovl(state);
             time_publish_ovl(&result);
-            return 0u;
+            return 2u;
         }
     }
     if (--state->ticks != 0u) {
@@ -253,6 +233,30 @@ uint8_t spectranext_time_retry_poll_ovl(void)
     }
     time_retry_close_ovl(state);
     return 0u;
+}
+
+uint8_t spectranext_time_sync_ovl(void)
+{
+    spectranext_time_retry_state_t state;
+    uint8_t status;
+
+    if (!time_start_ovl(&state)) {
+        return 0u;
+    }
+    while ((status = time_poll_ovl(&state)) == 1u) {
+        spxtime_idle();
+    }
+    return (uint8_t)(status == 2u);
+}
+
+uint8_t spectranext_time_retry_start_ovl(void)
+{
+    return time_start_ovl(time_retry_state_ovl());
+}
+
+uint8_t spectranext_time_retry_poll_ovl(void)
+{
+    return (uint8_t)(time_poll_ovl(time_retry_state_ovl()) == 1u);
 }
 
 uint8_t spectranext_time_retry_cancel_ovl(void)

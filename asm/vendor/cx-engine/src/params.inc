@@ -27,6 +27,20 @@ ENDIF
 IFNDEF P_LMRRATE
 P_LMRRATE EQU 118
 ENDIF
+; Jugadas restantes a partir de las que no se reduce, y masa de piezas minima para la jugada nula.
+IFNDEF P_LMRDMAX
+P_LMRDMAX EQU 10
+ENDIF
+IFNDEF P_NULLMASS
+P_NULLMASS EQU 5
+ENDIF
+; Solo Next: segunda reduccion desde la jugada P_LMR2M (0 = no) con P_LMR2D o mas jugadas restantes.
+IFNDEF P_LMR2M
+P_LMR2M EQU 0
+ENDIF
+IFNDEF P_LMR2D
+P_LMR2D EQU 5
+ENDIF
 IFNDEF P_LMP1
 P_LMP1 EQU 15
 ENDIF

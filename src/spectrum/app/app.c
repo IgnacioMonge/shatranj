@@ -5525,6 +5525,17 @@ static uint8_t current_theme_prefs(void) __naked
 }
 #endif
 
+#if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
+static void spxn_run_probe_net(void) __naked
+{
+#asm
+    EXTERN _computer_probe_net
+    jp _computer_probe_net
+#endasm
+}
+#endif
+
 int main(void)
 {
     uint8_t warm_restart;
@@ -5551,6 +5562,13 @@ int main(void)
     spectrum_frame_clock_init();
 #endif
     spectrum_app_tick_init();
+#endif
+#if defined(NETCHESSZX_SPECTRANEXT) && !defined(NETCHESSZX_HOST_TEST) && \
+    !defined(NETCHESSZX_HOST_SESSION_TEST)
+    /* Run while CUR_SLOT ($3F6F) still holds the launch mount so Direct HTTPS
+       can stage SHATRANJ.OVL + SHATRANJ.NET to uncommitted RAM XFS before
+       CONFIG switches to slot 0. */
+    spxn_run_probe_net();
 #endif
     config_state = netchesszx_config_load_overlay();
     /* Cold boot probes and prefers a hardware RTC. The clock path falls back

@@ -1581,7 +1581,11 @@ IFDEF NETCHESSZX_SETUP_AUDIO
 ENDIF
     ld d, 0
     cp MC_ENGINE_CHOICE
+IFDEF NETCHESSZX_SPECTRANEXT
+    jr z, mc_values_engine
+ELSE
     jr z, mc_values_answered
+ENDIF
     ld hl, _netchesszx_cpu_level
     ; LEVEL shows the level without THINK's ten; THINK, whether it is there.
     ld c, (hl)
@@ -1603,6 +1607,14 @@ mc_values_answered:
     ld e, d
     ld b, 1
     ret
+IFDEF NETCHESSZX_SPECTRANEXT
+mc_values_engine:
+    ld a, (SPXN_NET_AVAIL)
+    or a
+    jr z, mc_values_answered
+    inc d
+    jr mc_values_answered
+ENDIF
 IFDEF NETCHESSZX_SETUP_AUDIO
 mc_values_audio:
     ld a, (_setup_defined_mask + 1)
@@ -1776,7 +1788,7 @@ IFDEF NETCHESSZX_NEXT
     DEFB "CORE", 0, "CX+2.0", 0
 ELSE
 IFDEF NETCHESSZX_SPECTRANEXT
-    DEFB "CORE", 0, "CX1.0", 0
+    DEFB "CORE", 0, "CX1.0", 0, "CX1.2", 0
 ELSE
     DEFB "CORE", 0, "CX1.2", 0
 ENDIF

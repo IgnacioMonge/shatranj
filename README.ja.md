@@ -56,7 +56,7 @@
       <td><strong>Classic 単体 TAP</strong><br><code>SHATRANJ.tap</code>（327,701 バイト）にプログラム・データ・オーバーレイ・CX1.2 の 6 つのニューラルネットをすべて内蔵。SD カード上に別の <code>.OVL</code> / <code>.DAT</code> / <code>.NET</code> は不要で、esxDOS の任意のフォルダーと 8.3 ファイル名から起動します。</td>
     </tr>
     <tr>
-      <td><strong>CX1.2 &amp; CX+2.0 とオフライン対局</strong><br><code>GAME → CPU</code> で divMMC 搭載 Classic は <strong>CX1.2</strong>（32 KiB int8+LUT QAT ニューラルネット 6 種内蔵・7 段階フェーズクロック・段階別定数）、Spectranext は <strong>CX1.0</strong>、2 MB Next は <strong>CX+2.0</strong>（62/64 ページの 3×H128 Q-split NNUE・512 KiB フェーズ分離置換表・24 KiB KPK ビットベース・比例フェーズクロック）を実行します。ネットワークも PC も不要です。</td>
+      <td><strong>CX1.2 &amp; CX+2.0 とオフライン対局</strong><br><code>GAME → CPU</code> で divMMC 搭載 Classic および Spectranext は <strong>CX1.2</strong>（32 KiB int8+LUT QAT ニューラルネット 6 種・7 段階フェーズクロック・段階別定数、ネット不在時は自動で <strong>CX1.0</strong> へフォールバック）、2 MB Next は <strong>CX+2.0</strong>（62/64 ページの 3×H128 Q-split NNUE・512 KiB フェーズ分離置換表・24 KiB KPK ビットベース・比例フェーズクロック）を実行します。ネットワークも PC も不要です。</td>
       <td><strong>10 段階のレベルと THINK</strong><br>初心者向けの LEVEL 0 から 1 手約 10 秒の LEVEL 9 まで（Next は 28 MHz で最大 13 半手探索）。<strong>THINK</strong> は初期設定でオン、<strong>ANALYSIS</strong> に読み筋を表示します。</td>
     </tr>
     <tr>
@@ -77,13 +77,13 @@
 | **Qt デスクトップ版** | Windows、macOS、Linux | Direct TCP、MQTT、Stockfish 代打ち、棋譜再現 | OS 別パッケージまたは実行ファイル |
 | **ZX Spectrum Classic** | 48K または 128K の ZX Spectrum | Direct TCP、MQTT、CPU オフライン（最大 9 半手） | `SHATRANJ.tap`（単体動作） |
 | **Spectrum Next** | ZX Spectrum Next（2 MB、28 MHz） | Direct TCP、MQTT、CPU オフライン（最大 13 半手） | `SHATRANJ.nex`（単体動作） |
-| **Spectranext** | Spectranext カートリッジを装着した ZX Spectrum | Direct TCP、MQTT、MATCH（FW 1.2 以降）、CPU オフライン | ウェブから直接起動またはガイド付きインストール |
+| **Spectranext** | Spectranext カートリッジを装着した ZX Spectrum | Direct TCP、MQTT、MATCH、CPU オフライン（CX1.2） | ウェブから直接起動またはガイド付きインストール（FW 1.4 以降） |
 
 - **全機種で互いに対局可能：** 同じルールと通信プロトコル、合法手ヒント、時計、着手履歴、チャット、ドロー／投了／待った、セーブ／再開、リアルタイム統計を備えています。
 - **中断復帰とオフライン再現：** Spectrum 版はフリーズ・リセット・停電から対局を再開でき、**REVIEW** は PGN・完全棋譜・CPU セーブをオフラインで再現します（デスクトップ版は Stockfish 代打ちやセーブ閲覧にも対応）。
 
 > [!NOTE]
-> **Spectrum 側の必要機器：** Classic と Next の通信対局には ESP-AT ファームウェア搭載 ESP との UART 接続が必要です（ZX-Uno 互換 UART では [NetManZX](https://github.com/IgnacioMonge/NetManZX) で ESP 送信側の CTS フロー制御を有効にします）。MQTT/ROOM には `AT+CIPRECVMODE` 対応の ESP-AT ファームウェアが必要です（AT 1.7 / 2.x で動作確認）。Next 版は NEX ファイル 1 つだけで、1.6 以降は **2 MB RAM が必須**です。Spectranext 版はカートリッジ自身の通信機能（FW 1.0 以降、MATCH は 1.2 以降）を使います。`GAME → CPU` にネットワークは不要ですが、Classic では `SHATRANJ.tap` 内のデータ・オーバーレイ・CX1.2 ニューラルネットの読み込みに divMMC/esxDOS が必要です。
+> **Spectrum 側の必要機器：** Classic と Next の通信対局には ESP-AT ファームウェア搭載 ESP との UART 接続が必要です（ZX-Uno 互換 UART では [NetManZX](https://github.com/IgnacioMonge/NetManZX) で ESP 送信側の CTS フロー制御を有効にします）。MQTT/ROOM には `AT+CIPRECVMODE` 対応の ESP-AT ファームウェアが必要です（AT 1.7 / 2.x で動作確認）。Next 版は NEX ファイル 1 つだけで、1.6 以降は **2 MB RAM が必須**です。Spectranext 版はカートリッジ自身の通信機能を使い、**FW 1.4 以降**（安定版 2.1 で実機確認済み）が必要です。`GAME → CPU` にネットワークは不要ですが、Classic では `SHATRANJ.tap` 内のデータ・オーバーレイ・CX1.2 ニューラルネットの読み込みに divMMC/esxDOS が必要です。
 
 ## ダウンロードとインストール
 
@@ -109,12 +109,11 @@ Windows、macOS、Linux 用のパッケージをダウンロードし、必要�
 
 ### Spectranext カートリッジ
 
-1. カートリッジを **Spectranext ファームウェア 1.0 以降**に更新し（古いファームウェアでは `FIRMWARE OUTDATED: SEE README` で停止）、[Spectranext 公式の手順](https://docs.spectranext.net/tutorials/setting-up-mounts)に従いカートリッジと Wi-Fi を設定します。
+1. カートリッジを **Spectranext ファームウェア 1.4 以降**（安定版 2.1 で実機確認済み。**CX1.2** ニューラルエンジン・PSRAM インストーラー・**MATCH** に必須）に更新し、[Spectranext 公式の手順](https://docs.spectranext.net/tutorials/setting-up-mounts)に従いカートリッジと Wi-Fi を設定します。
 2. Spectranext のメニューで **Load Resource URL** を選び、次のいずれかを入力します。
-   - `https://ignaciomonge.github.io/shatranj/` — インストールせずに直接起動。毎回ウェブから読み込むため常に最新版が動きます。
-   - `https://ignaciomonge.github.io/shatranj/install/` — カートリッジ内のローカル XFS にインストールして起動。以後は `SHATRANJ.ZX` から起動し、更新時は再び読み込みます。
+   - `https://ignaciomonge.github.io/shatranj/` — フラッシュへ書き込まずにフル **CX1.2** で直接起動。毎回ウェブから読み込むため常に最新版が動きます。
+   - `https://ignaciomonge.github.io/shatranj/install/` — カートリッジ内のローカル XFS に `SHATRANJ.NET` を含めてインストールして起動。以後は `SHATRANJ.ZX` から起動し、更新時は再び読み込みます。
 3. どちらの方法でも設定とセーブはカートリッジ内に共有保存され、更新後も残ります。
-4. **MATCH** にはファームウェア **1.2 以降**が必要です（それより古い対応版では LINK で選ぶと `MATCH NEEDS FIRMWARE 1.2+` と表示され、保存済みの MATCH 設定は DIRECT で開きます）。
 
 > [!NOTE]
 > GitHub Releases の ZIP は Spectranext にマウントできるリソースでは**ありません**。上記の HTTPS アドレスを入力してください。
@@ -147,7 +146,7 @@ Windows、macOS、Linux 用のパッケージをダウンロードし、必要�
 2. 一方で **Host**、もう一方で **Guest** を選び、両方で **Direct** または **MQTT** を選択します（Spectranext 同士なら **LINK MATCH** も可）。
 3. **Direct TCP** はゲスト側にホストのアドレスとポートを入力し、ファイアウォール／ルーティングを確認します（MQTT ブローカー不要）。macOS 12 以降では AirPlay レシーバーが既定で TCP 5000 番を使用するため、Mac で Direct ホストを行う場合は双方で別ポートを選ぶか AirPlay レシーバーをオフにしてください。
 4. **MQTT** は双方で同じブローカー・ポート・ルームを指定します。ルームコードの 2 文字目がブローカー（`C` HiveMQ 初期値、`D` Mosquitto、`E` EMQX）で、障害時はホストが別のブローカーを選び新コードを共有します。
-5. **MATCH (Spectranext)** は双方にファームウェア 1.2 以降（1.4 推奨）と異なるグローバル IP が必要です。ホストが **CREATE**・名前・色を選んで開始するとロビーに `NAME (W)`/`NAME (B)` と表示され、相手は **JOIN** から上下キーで選んで ENTER/SPACE を押します（BREAK で取消）。非公開対局ではホストが **CODE ON** の 4 文字コードを伝え（ステータス行にも表示）、ゲストが開始前に **CODE** へ入力します（不一致時は `WRONG CODE` のまま一覧に残り、開始済みのホストには `*` が付きます）。マッチング後は DIRECT プロトコルで進行し、Classic・Next・Qt と対戦するときは DIRECT または MQTT を選びます。
+5. **MATCH (Spectranext)** は双方にファームウェア 1.4 以降と異なるグローバル IP が必要です。ホストが **CREATE**・名前・色を選んで開始するとロビーに `NAME (W)`/`NAME (B)` と表示され、相手は **JOIN** から上下キーで選んで ENTER/SPACE を押します（BREAK で取消）。非公開対局ではホストが **CODE ON** の 4 文字コードを伝え（ステータス行にも表示）、ゲストが開始前に **CODE** へ入力します（不一致時は `WRONG CODE` のまま一覧に残り、開始済みのホストには `*` が付きます）。マッチング後は DIRECT プロトコルで進行し、Classic・Next・Qt と対戦するときは DIRECT または MQTT を選びます。
 6. ホストが駒の色を選んで対局を始め、手番表示が自分になったらチャットや座標入力で進めます。
 
 ## 画面ギャラリーと駒セット

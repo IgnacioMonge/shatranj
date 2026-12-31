@@ -35,15 +35,28 @@ from build_overlays import (  # noqa: E402
     write_deps,
 )
 from gen_overlay_atlas import (  # noqa: E402
+    COMPUTER_HOT,
+    COMPUTER_IDLE,
+    COMPUTER_PAGES,
+    CX12_BORROW_COUNT,
+    CX12_BORROW_FIRST,
+    CX12_CACHE_PAGE,
+    CX12_RELAC_RESERVE,
     FINGERPRINT_OFFSET,
+    HEADER_LEN,
     MAX_PAGES,
     ORDER,
     PAGE_SIZE,
     build_paged_header,
+    cx12_borrow_table,
     pack_pages,
     page_lengths,
     paged_image,
     paged_overlay_path,
+    place_overlays,
+    select_relac_page,
+    with_tail,
+    write_spxn_table,
 )
 from gen_overlay_defs import EDITOR_PRIVATE_SYMBOLS, SETUP_PRIVATE_SYMBOLS  # noqa: E402
 import build_overlays  # noqa: E402
@@ -1159,6 +1172,66 @@ def test_spxn_paged_image_validates_relinked_entries() -> None:
             raise AssertionError("an unrelocated entry must fail the build")
 
 
+def test_spxn_cx12_three_tier_packing_and_table() -> None:
+    spxn_extra = [
+        "TIME", "LINK", "RECOVERY", "REVIEW_IO", "REVIEW",
+        "STUDY", "REVIEW_PGN", "PGN_TEXT", "PGN_TAG", "PGN_SAN",
+    ]
+    names = ORDER + spxn_extra
+    baseline = json.loads(
+        (ROOT / "docs/size_report.spectranext.baseline.json").read_text(encoding="utf-8")
+    )["overlays"]
+    seeds = json.loads(
+        (ROOT / "tools/overlay_atlas_seeds.json").read_text(encoding="utf-8")
+    )["spectranext"]
+    for label, size_map in (("baseline", baseline), ("seeds", seeds)):
+        sizes = [size_map[name] for name in names]
+        placement = place_overlays(names, sizes)
+        lengths = with_tail(page_lengths(placement, sizes), 2)
+        assert len(lengths) == 17 <= MAX_PAGES, (label, len(lengths))
+        by_page: dict[int, set[str]] = {}
+        for name, (page, offset), size in zip(names, placement, sizes):
+            assert offset + size <= lengths[page] <= PAGE_SIZE
+            by_page.setdefault(page, set()).add(name)
+        for page in range(COMPUTER_PAGES):
+            assert by_page[page] <= COMPUTER_IDLE, (label, page, by_page[page])
+        assert by_page[CX12_CACHE_PAGE] == {"MENU_LOGIC", "ABOUT"}, (label, by_page[CX12_CACHE_PAGE])
+        hot_pages = set().union(*(by_page[p] for p in range(CX12_BORROW_FIRST + CX12_BORROW_COUNT, 15)))
+        assert hot_pages == COMPUTER_HOT, (label, hot_pages)
+        relac_page = select_relac_page(
+            lengths, 2, CX12_RELAC_RESERVE, min_page=CX12_BORROW_FIRST + CX12_BORROW_COUNT
+        )
+        assert relac_page == 14, (label, relac_page)
+        offsets, cx12_lens = cx12_borrow_table(lengths, tail_pages=2)
+        assert len(offsets) == len(cx12_lens) == CX12_BORROW_COUNT == 6
+        assert offsets[0] == HEADER_LEN == 128
+        assert cx12_lens == lengths[CX12_BORROW_FIRST : CX12_BORROW_FIRST + CX12_BORROW_COUNT]
+        for off, length in zip(offsets, cx12_lens):
+            assert off + length < 65536
+        assert [offsets[i] + cx12_lens[i] for i in range(5)] == offsets[1:]
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "atlas.asm"
+            write_spxn_table(
+                table, placement, lengths, tail_pages=2, relac_page=relac_page, cx12_borrow=True
+            )
+            asm = table.read_text(encoding="ascii")
+            assert "ovl_atlas_cx12_first EQU 5\n" in asm
+            assert "ovl_atlas_cx12_count EQU 6\n" in asm
+            assert "ovl_atlas_cx12_cache_page EQU 9\n" in asm
+            assert "ovl_atlas_cx12_offsets:\n    DW 0x0080\n" in asm
+            assert "ovl_atlas_cx12_lengths:\n" in asm
+    # Overflowing the dedicated P9 cache page fails closed.
+    bad = dict(baseline)
+    bad["MENU_LOGIC"] = 3000
+    bad["ABOUT"] = 2000
+    try:
+        place_overlays(names, [bad[name] for name in names])
+    except SystemExit as exc:
+        assert "P9 overflow" in str(exc), str(exc)
+    else:
+        raise AssertionError("P9 cache page overflow must fail")
+
+
 def main() -> int:
     tests = [
         test_study_specs_are_opt_in_and_preserve_existing_order,
@@ -1210,6 +1283,7 @@ def main() -> int:
         test_fileui_runtime_dependency_is_explicit,
         test_spxn_pages_pack_first_fit_decreasing,
         test_spxn_paged_image_validates_relinked_entries,
+        test_spxn_cx12_three_tier_packing_and_table,
     ]
     for test in tests:
         test()

@@ -30,16 +30,16 @@ IF P_NN32_CACHE
 nn_cache_on:    defb 1              ; 1 = 8K x 8B Eval Cache (52+ bit key) active, 0 = bypassed
 ENDIF
 nn_own_mode:    defb 2              ; 2 = 1.0*own, 1 = 0.5*own, 0 = 0.0*own (updated by nn_call_init)
-nn_margin_val:  defb P_NN32_MARGIN  ; 0 = INF (eval 100% of leaves); 1..255 = margin (Next default: 80)
+nn_margin_val:  defb P_NN32_MARGIN  ; 0 = INF (eval 100% of leaves); 1..255 = margin (nn_fase writes the one of the root phase)
 nn_tt_pure:     defb 1              ; 1 = root-pure 48-bit TT/Cache8K under OWN=0; 0 = per-root epoch isolation
 nn_zk2_pure_now: defb 0             ; 1 iff active root is >=8p && OWN=0 && nn_tt_pure!=0
 nn_zk2_epoch:   defw 0              ; monotonic 16-bit root epoch when nn_zk2_pure_now == 0
 nn_fast_1leg:   defb 1              ; 0=OFF, k(1..6)=stop root immediately if S_LEGAL==1 and depth>=k (timed only)
 nn_fix17:       defb 1              ; 0=legacy +-17 band, 1=exact Chebyshev<=1 in ct_guarded
 nn_pclk_on:     defb 1              ; 1 = proportional phase clock active when cpu_max == 7; 0 = flat cpu_frames
-; 7-bucket phase clock scale S (eff = max(1, (cpu_frames * S) >> 7)); v2_fol1 at 484f -> [487,468,518,540,446,389,283]:
+; 7-bucket phase clock scale S (eff = max(1, (cpu_frames * S) >> 7)); at 484f -> [722,684,707,741,559,506,374]:
 ; [0]=8..16+Q, [1]=8..16-Q, [2]=17..24+Q, [3]=17..24-Q, [4]=25..28, [5]=29..32, [6]=<=7
-nn_pclk_scale:  defb 129, 124, 137, 143, 118, 103, 75
+nn_pclk_scale:  defb 191, 181, 187, 196, 148, 134, 99
 nn_eff_frames:  defw P_FRAMES       ; runtime effective frames for cx_clock (caller's cpu_frames at 0x2006 untouched)
 
 ; Compute root acc_buf[0] in page 105 (with page 104 mapped at MMU7 0xE000), switch
@@ -568,6 +568,9 @@ nn_apply_pclk:
     ld a, (cpu_max)
     cp 7
     ret nz                          ; never scale fixed-depth (1..6), THINK ponder (9), or THINK hit (0x87)
+    ld a, d
+    cp 0x20
+    ret nc                          ; never scale unlimited THINK ponder (0x3FFF): 2*eff would wrap signed 16-bit cpu_until
     ; 7-bucket phase row matching phase_row_for():
     ;   0: 8..16+Q, 1: 8..16-Q, 2: 17..24+Q, 3: 17..24-Q, 4: 25..28, 5: 29..32, 6: <=7
     ld hl, (cpu_pieces)
@@ -651,6 +654,62 @@ npc_nonzero:
     add hl, de                      ; hard cap = 2 * nn_eff_frames (cpu_max == 7)
     ld (cpu_until), hl
     CX_HAL_ARM_UNLOCK
+    ret
+
+; Constantes de busqueda por fase de la raiz (>=25, 17..24, 8..16, <=7 piezas), escritas en el codigo
+; antes de cada busqueda. Ajuste por autojuego: docs/experiments-next.md. Conserva IX, IY.
+NN_FASE_N       EQU 12
+nn_fase:
+    ld hl, (cpu_pieces)
+    ld a, l
+    add a, h
+    ld hl, nn_fase_val
+    ld bc, NN_FASE_N
+    cp 25
+    jr nc, nnf_go
+    add hl, bc
+    cp 17
+    jr nc, nnf_go
+    add hl, bc
+    cp 8
+    jr nc, nnf_go
+    add hl, bc
+nnf_go:
+    ld de, nn_fase_dir
+    ld b, NN_FASE_N
+nnf_loop:
+    push bc
+    ld a, (de)
+    ld c, a
+    inc de
+    ld a, (de)
+    ld b, a
+    inc de
+    ld a, (hl)
+    inc hl
+    ld (bc), a
+    pop bc
+    djnz nnf_loop
+    ret
+nn_fase_dir:
+    defw cx_stat1+1, cx_stat2+1, cx_futk+1, cx_lmr_from+1, cx_lmr_from_v+1, cx_null_d+1
+    defw cx_stat_cap+1, cx_null_mass+1, nn_margin_val, cx_clk_stb+1, cx_clk_unc+1, cx_clk_streak+1
+nn_fase_val:    ; STAT1 STAT2 FUT1 LMRFROM LMRFROM-1 NULL STAT_CAP NULLMASS MARGIN STB-1 UNC-1 STREAK
+    defb  6, 20, 30,  5,  4,  5,  5,  2, 64, 25, 20,  5
+    defb 10, 27, 36,  5,  4,  4,  4,  2, 55, 26, 20,  5
+    defb 10, 22, 37,  4,  3,  4,  4,  2, 38, 27, 21,  4
+    defb  7, 26, 30,  5,  4,  4,  4,  3, 50, 27, 21,  5
+
+; Segunda reduccion de jugadas tardias (desde ct_hash, ya reducidas una vez). Solo usa A y F.
+nn_lmr2:
+    inc (ix + S_CUT)
+    ld a, P_LMR2M-1
+    cp (ix + S_LEGAL)
+    ret nc
+    ld a, P_LMR2D-1
+    cp (ix + S_LEFT)
+    ret nc
+    dec (ix + FRAME + S_LEFT)       ; ct_retry repone S_LEFT - 1 si falla por arriba
     ret
 
 ; Fast-one-legal wrapper before cx_clock (0 B FAST_SEARCH, 0 B shift in next.inc!).

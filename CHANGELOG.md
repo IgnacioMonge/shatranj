@@ -7,6 +7,44 @@ are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Spectranext CX1.2 (Option S1)** in both local install and isolated Direct
+  HTTPS (`minimum_firmware: 1.4`, validated on physical Spectranext stable
+  firmware `2.1`, zero Classic/Next regression):
+  - Six 32 KiB `int8+LUT` QAT neural nets relocated for `NNC_BASE=0x10`
+    (`"S8"` mark, `196,608 B` / 48 × 4 KiB pages in `SHATRANJ.NET`), 7-slot
+    phase clock (`400/510/750/735/640/490/325` + `510` fallback), and 20-site
+    per-phase SPSA patcher inside `think_spxn_page.asm` (`4,088 / 4,096 B`),
+    backed by a 4 KiB Page-B score cache (`1,016` slots on lazily borrowed `P9`,
+    evictable without net reload), 3 dynamic `RESERVEPAGE` slots (`20/20` real
+    ROM pages `$C4..$D7`), main-RAM `IM2` at `0x6E6E`, shadow-first
+    `SETPAGEA/B` without `DI`, and `spxn_cpu_io.asm` (`196 / 198 B`) in the
+    `ROWS` zero tail (`0x6B56`). Emulated Z80 parity is `7/7` bit-exact vs
+    Classic CX1.2 at `+5.45%` T-states.
+  - **Isolated Direct HTTPS CX1.2** (`packaging/spectranext/direct.json` ships
+    `SHATRANJ.NET`): when launched from a remote mount (`$3F6F != 0`),
+    `_computer_probe_net` ignores any local flash install and stages
+    `SHATRANJ.OVL → /SNXOVL.TMP` and `SHATRANJ.NET → /SNXNET.TMP` into
+    uncommitted RAM XFS via controller `cp` (`$3EF0` op 6, zero flash writes),
+    with persistent `spxn_direct_staged` (`0x5BFD`) so lazy overlay restore
+    survives a mid-game `CX1.0` fallback (`0x5BFC = 0`).
+  - **PSRAM SPXI installer** (`SpectraNext` driver `f7bfb02`, `"staging":
+    "psram"`, `SHATRANJ.INS 3,324 B`, `SHATRANJ.PKG 216,126 B`, `0` reserved
+    SRAM pages) installs all six files including `SHATRANJ.NET` with 24-bit
+    `LSEEK` verification and clean `/SPXI.PKG` removal.
+  - **Dynamic `CORE` label** (`CX1.2` / `CX1.0`) in Setup and status bar
+    (`RESIDENT 29,298 B`, `RAM_END 0xE276`, `SP_GAP 7,562 B`, `TAP 37,201 B`).
+  - **Driver API `0.21.0` & `OVL_TIME` deduplication**: pinned
+    `SpectraNext` `f7bfb02` (one-datagram-per-call `spxudp_recvfrom`) and
+    unified sync/async SNTP in `src/spectrum/overlay/time_ovl.c` onto
+    `lib/spxtime/spxtime_parse_sntp.c` with explicit `SPXN_EPOLLIN`
+    continuation (`OVL_TIME 2,837 -> 2,514 B`, `-323 B`; `SHATRANJ.OVL`
+    `44,317 -> 43,962 B`; `0 B` resident delta).
+- **Next 2 MB `CX+2.0` (`cx-engine` `64075ec`)**: fixed `nn_apply_pclk`
+  signed 16-bit `cpu_until` overflow when `THINK` runs unlimited pondering
+  (`cpu_frames = 0x3FFF`) with `nn_pclk_scale >= 128`.
+
 ## [1.6.2] - 2026-12-31 - Thinking Ahead
 
 ### Added

@@ -21,11 +21,25 @@ from build_cx5 import (
     NEXT,
     NEXT_HIGH,
     SPECTRANEXT,
+    SPECTRANEXT_SIZE,
+    SPXN_CPU_IO_AT,
+    SPXN_EVAL,
+    SPXN_HIGH,
+    SPXN_NET_WORK_END,
+    SPXN_RELAC_AT,
+    SPXN_RELAC_SIZE,
+    SPXN_ROWS_SIZE,
+    SPXN_VECTORS,
+    SPXN_WIN_A,
+    SPXN_WORKSPACE,
     THINK_AT,
     assemble,
     classic,
     map_symbols,
     next_think,
+    shatranj_classic_net,
+    shatranj_spectranext_net,
+    spectranext,
     spectranext_think,
     target_image,
 )
@@ -146,6 +160,326 @@ def patch_classic_params(image: bytes, row: int) -> bytes:
         off = (addr - 0x2000) if addr < 0x4000 else (8192 + addr - 0x9000)
         buf[off] = fn(vals[col])
     return bytes(buf)
+
+
+SPXN_L9_DIV5 = (80, 102, 150, 147, 128, 98, 65, 102)  # slots 0..6 + row 7 fallback (510)
+SPXN_NET_SIZE = 32768
+SPXN_NET_COUNT = 6
+SPXN_ROM_SETPAGEA_VEC = bytes.fromhex("c3 5a 0f")
+SPXN_ROM_SETPAGEB_VEC = bytes.fromhex("c3 65 0f")
+SPXN_ROM_SETPAGEA_BODY = bytes.fromhex("c5 01 3b 00 32 06 3f ed 79 c1 c9")
+SPXN_ROM_SETPAGEB_BODY = bytes.fromhex("c5 01 3b 01 32 07 3f ed 79 c1 c9")
+
+
+def _spxn_level_row(l9_div5: int) -> tuple[int, ...]:
+    """Exact integer scaling of asm/spectrum/computer_level.inc (IFDEF THINK_SPXN)."""
+    l9 = l9_div5 * 5
+    l5 = (3 * l9 + 8) >> 4
+    l6 = (l5 * 3 + 1) >> 1
+    l7 = (l6 * 3 + 1) >> 1
+    l8 = (l7 * 3 + 1) >> 1
+    return (l5, l6, l7, l8, l9)
+
+
+SPXN_PHASE_FRAMES = tuple(_spxn_level_row(v) for v in SPXN_L9_DIV5[:7])
+SPXN_FALLBACK_FRAMES = _spxn_level_row(SPXN_L9_DIV5[7])
+
+
+def spxn_param_sites(bridge):
+    """Return the 20 symbolic (addr, col, transform) CX1.2 SPSA patch sites for Spectranext."""
+    return (
+        (bridge["spxn_patch_streak"], 0, lambda v: v),
+        (bridge["spxn_patch_drop"], 1, lambda v: v),
+        (bridge["spxn_patch_lmrrate_lo"], 2, lambda v: v),
+        (bridge["spxn_patch_lmrrate_hi"], 2, lambda v: v),
+        (bridge["spxn_patch_lmp1_a"], 3, lambda v: v),
+        (bridge["spxn_patch_lmp1_b"], 3, lambda v: v),
+        (bridge["spxn_patch_lmprate"], 4, lambda v: v),
+        (bridge["spxn_patch_razor"], 5, lambda v: v),
+        (bridge["spxn_patch_fut1"], 6, lambda v: v),
+        (bridge["spxn_patch_fut2"], 7, lambda v: v),
+        (bridge["spxn_patch_fut3"], 8, lambda v: v),
+        (bridge["spxn_patch_nnc_hi"], 9, lambda v: v),
+        (bridge["spxn_patch_nnc_lo"], 10, lambda v: v),
+        (bridge["spxn_patch_stat1"], 11, lambda v: v),
+        (bridge["spxn_patch_stat2"], 12, lambda v: v),
+        (bridge["spxn_patch_lmrfrom_lo"], 13, lambda v: v),
+        (bridge["spxn_patch_lmrfrom_hi"], 13, lambda v: (v - 1) & 255),
+        (bridge["spxn_patch_lmp2"], 14, lambda v: v),
+        (bridge["spxn_patch_asp_lo"], 15, lambda v: (-v) & 255),
+        (bridge["spxn_patch_asp_hi"], 15, lambda v: (2 * v) & 255),
+    )
+
+
+def patch_spxn_params(image: bytes, bridge, row: int) -> bytes:
+    """Return a Spectranext engine image with CLASSIC_PHASE_PARAMS[row] applied to all 20 sites."""
+    buf = bytearray(image)
+    vals = CLASSIC_PHASE_PARAMS[row]
+    for addr, col, fn in spxn_param_sites(bridge):
+        if 0x2000 <= addr < 0x3000:
+            off = addr - 0x2000
+        elif 0x1000 <= addr < 0x2000:
+            off = 4096 + addr - 0x1000
+        else:
+            assert 0x9000 <= addr < 0xB000, hex(addr)
+            off = 8192 + addr - 0x9000
+        buf[off] = fn(vals[col])
+    return bytes(buf)
+
+
+def _spxn_net_match7(position: bytes) -> int:
+    """7-bucket piece-count + queen selector matching think_spxn_page.asm net_match7."""
+    count = 0
+    queens = False
+    for b in position[:64]:
+        if b != ord("."):
+            count += 1
+            if b in (ord("Q"), ord("q")):
+                queens = True
+    if count < 8:
+        return 6
+    if count > 28:
+        return 5
+    if count > 24:
+        return 4
+    if count > 16:
+        return 2 if queens else 3
+    return 0 if queens else 1
+
+
+def spxn_guard_writes(cpu, paging=None, answer=None, *, page_a_fn=None, page_b_fn=None,
+                      net_pages_fn=None, cache_page=None):
+    """Strict write guard for Spectranext CX1.2 (linked firmware or standalone SpxnNetEngine)."""
+    writable = [
+        (0x200A, 0x2010),
+        (0x2053, 0x3000),
+        (0x1000, 0x13E0),
+        (0x1400, 0x2000),
+        (0x6820, 0x6C20),
+        (0x9000, 0xB000),
+        (SPXN_WORKSPACE, SPXN_NET_WORK_END),
+    ]
+    if paging is not None:
+        writable.extend([
+            (0x6500, 0x6574),  # ponder_*, computer_dyn_pages, think_ring, book_*, spxn_cur_l9
+            (0x6CF5, 0x6CF9),  # computer_ram_swapped, computer_net_phase, computer_ovl_borrowed, computer_dyn_count
+            (0x5BFC, 0x5BFE),  # spxn_net_avail, spxn_direct_staged
+        ])
+    cpu.mark_addrs(0, 65536, cpu.WRITE_MARK)
+    for first, end in writable:
+        cpu.unmark_addrs(first, end - first, cpu.WRITE_MARK)
+    for row in range(5):
+        for pair in range(4):
+            cpu.unmark_addrs(0x4AD3 + row * 256 + pair * 3, 2, cpu.WRITE_MARK)
+    if paging is not None:
+        cpu.unmark_addrs(0x599F, 1, cpu.WRITE_MARK)
+        for row in range(4):
+            cpu.unmark_addrs(0x4A9F + row * 256, 1, cpu.WRITE_MARK)
+
+    mem = cpu.memory
+    code = [
+        (0x0F5A, 0x0F70),
+        (0x1000, 0x2000),
+        (0x2000, 0x3000),
+        (0x6820, 0x6F48),
+        (0x9000, 0x9000 + SPXN_HIGH),
+        (SPXN_EVAL, 0xB000),
+    ]
+
+    def write(address, value):
+        pc = cpu.pc
+        if paging is not None and (not paging.engine_mapped() or not any(lo <= pc < hi for lo, hi in code)):
+            mem[address] = value
+            return
+        # Real ROM SETPAGEA/B at 0x0F5A..0x0F6F update sysvars 0x3F06/0x3F07 and push BC.
+        if 0x0F5A <= pc < 0x0F70 and (
+            address in (0x3F06, 0x3F07) or (cpu.sp - 2 <= address < cpu.sp)
+        ):
+            mem[address] = value
+            return
+        # Main-RAM IM2 handler at 0x6E6E updates FRAMES (0x5C78..0x5C79) and swaps stack top.
+        if 0x6E6E <= pc <= 0x6E7D and (
+            address in (0x5C78, 0x5C79) or (cpu.sp - 2 <= address <= cpu.sp + 1)
+        ):
+            mem[address] = value
+            return
+        # THINK/net_cfg running from Page 4 (0x1000..0x2000) sets engine header/position/answer.
+        if paging is not None and paging.think_mapped() and 0x1000 <= pc < 0x2000 and (
+            0x2006 <= address < 0x200A
+            or 0x2010 <= address < 0x2053
+            or (answer is not None and answer <= address < answer + 67)
+        ):
+            mem[address] = value
+            return
+        # 4 KiB NNC cache in Page B (P9) and NNC bank pages in Page A/B may write anywhere in window.
+        win_a = paging.windows["a"] if paging is not None else (page_a_fn() if page_a_fn else None)
+        win_b = paging.windows["b"] if paging is not None else (page_b_fn() if page_b_fn else None)
+        net_set = paging.net_pages_set() if paging is not None else (net_pages_fn() if net_pages_fn else ())
+        c_page = paging.cache_page if paging is not None else cache_page
+        if 0x2000 <= address < 0x3000 and (win_b == c_page or win_b in net_set):
+            mem[address] = value
+            return
+        if 0x1000 <= address < 0x2000 and win_a in net_set:
+            mem[address] = value
+            return
+        # Caller stack push above SPXN_THINK_VARS (game stack during computer_gate / standalone caller).
+        if address >= 0xFB00 and cpu.sp - 2 <= address < cpu.sp:
+            mem[address] = value
+            return
+        where = f"next PC={pc:#06x}"
+        if mem[pc - 3] in (0x22, 0x32) and struct.unpack_from("<H", mem, pc - 2)[0] == address:
+            where = f"PC={pc - 3:#06x} ({where})"
+        raise AssertionError(f"CX Spectranext illegal write at {address:#06x}, {where}")
+
+    cpu.set_write_callback(write)
+
+
+class SpxnNetEngine:
+    """Standalone Z80 runner for shatranj-spectranext-net with real ROM SETPAGEA/B and 4 KiB cache."""
+
+    def __init__(self, image_or_path, guard=True, *, frame_t=FRAME, net=None, bridge=None):
+        self.image = bytes(image_or_path) if isinstance(image_or_path, (bytes, bytearray)) else Path(image_or_path).read_bytes()
+        assert len(self.image) == SPECTRANEXT_SIZE, len(self.image)
+        self.guard = guard
+        self.frame_t = frame_t
+        self.net = bytes(net) if net else None
+        if self.net is not None:
+            assert len(self.net) in (SPXN_NET_SIZE, SPXN_NET_COUNT * SPXN_NET_SIZE), len(self.net)
+        self.bridge = bridge if bridge is not None else parse_map(ROOT_BUILD / "spectranext/think_spxn_page.map")
+        self.keys = ()
+        self.reset()
+
+    def reset(self):
+        self.spans = [
+            (0x2000, self.image[:4096]),
+            (0x1000, self.image[4096:8192]),
+            (0x9000, self.image[8192:16384]),
+            (0x6820, self.image[20480:21504]),
+        ]
+
+    def execute(self, position: bytes, cycles: int = BUDGET, depth: int | None = None, start: int = 0):
+        machine = z80.Z80Machine()
+        mem = machine.memory
+        eng_p0, eng_p1, relac_page, cache_page = 0xC4, 0xC5, 0xD2, 0xCD
+        net_ids = (0xD5, 0xD6, 0xD7, 0xC9, 0xCA, 0xCB, 0xCC, 0xCE)
+        net_blob = None
+        if self.net is not None:
+            if len(self.net) == SPXN_NET_SIZE:
+                net_blob = self.net
+            else:
+                slot = _spxn_net_match7(position)
+                if slot < SPXN_NET_COUNT:
+                    net_blob = self.net[slot * SPXN_NET_SIZE : (slot + 1) * SPXN_NET_SIZE]
+        pages = {
+            eng_p0: bytearray(self.spans[0][1]),
+            eng_p1: bytearray(self.spans[1][1]),
+            relac_page: bytearray(4096),
+            cache_page: bytearray(4096),
+        }
+        pages[relac_page][SPXN_RELAC_AT - 0x1000 : SPXN_RELAC_AT - 0x1000 + SPXN_RELAC_SIZE] = (
+            self.image[4096 : 4096 + SPXN_RELAC_SIZE]
+        )
+        if net_blob is not None:
+            for i, pid in enumerate(net_ids):
+                pages[pid] = bytearray(net_blob[i * 4096 : (i + 1) * 4096])
+        win = {"a": eng_p1, "b": eng_p0}
+
+        if self.guard:
+            spxn_guard_writes(
+                machine,
+                page_a_fn=lambda: win["a"],
+                page_b_fn=lambda: win["b"],
+                net_pages_fn=lambda: net_ids if net_blob is not None else (),
+                cache_page=cache_page,
+            )
+
+        machine.set_memory_block(0x1000, b"\xa5" * 0xB000)
+        for address, data in self.spans:
+            machine.set_memory_block(address, data)
+        machine.set_memory_block(0x3E33, SPXN_ROM_SETPAGEA_VEC)
+        machine.set_memory_block(0x3E36, SPXN_ROM_SETPAGEB_VEC)
+        machine.set_memory_block(0x0F5A, SPXN_ROM_SETPAGEA_BODY)
+        machine.set_memory_block(0x0F65, SPXN_ROM_SETPAGEB_BODY)
+        mem[self.bridge["spxn_relac_page"]] = relac_page
+        mem[self.bridge["spxn_relac_p1"]] = eng_p1
+        mem[SPXN_WIN_A] = eng_p1
+        mem[SPXN_WIN_A + 1] = eng_p0
+        mem[self.bridge["spxn_eng_p0"]] = eng_p0
+        mem[self.bridge["spxn_eng_p1"]] = eng_p1
+        net_table = (*net_ids, cache_page) if net_blob is not None else (
+            eng_p1, eng_p0, eng_p0, eng_p0, eng_p0, eng_p0, eng_p0, eng_p0, cache_page
+        )
+        mem[self.bridge["spxn_net_pages"] : self.bridge["spxn_net_pages"] + 9] = bytes(net_table)
+        machine.set_memory_block(0xAB00, bytes([0x6E]) * 257)
+        machine.set_memory_block(0x6E6E, bytes.fromhex("e5 2a785c 23 22785c e1 fb ed4d"))
+
+        def out(port, value):
+            assert port in (0x003B, 0x013B) and value in pages, (hex(port), hex(value))
+            w = "a" if port == 0x003B else "b"
+            base = 0x1000 if w == "a" else 0x2000
+            old = win[w]
+            if old == relac_page:
+                assert bytes(mem[base : base + 4096]) == bytes(pages[relac_page])
+            else:
+                pages[old][:] = mem[base : base + 4096]
+            mem[base : base + 4096] = pages[value]
+            win[w] = value
+
+        machine.set_output_callback(out)
+        machine.set_memory_block(0xC200, bytes((0x3E, 0xAB)) + bytes.fromhex("ed47 ed5e fb cd0020 f3"))
+        machine.pc, machine.sp = 0xC200, 0xFDF0
+        machine.set_breakpoint(0xC20B)
+        stop = cycles - 5 * self.frame_t
+        elapsed = 0
+        machine.set_input_callback(
+            lambda port: 254 if (elapsed >= stop or (port >> 8) in self.keys) else 255
+        )
+        mem[0x2010:0x2053] = position
+        limit = struct.unpack_from("<H", mem, 0x2006)[0]
+        frames = min(limit, cycles // self.frame_t - 5)
+        struct.pack_into("<H", mem, 0x2006, frames)
+        depths = mem[0x2009]
+        if depth is not None:
+            mem[0x2009] = depth
+        struct.pack_into("<H", mem, 0x5C78, start)
+        tick = self.frame_t
+        while machine.pc != 0xC20B:
+            before = machine.frame_tick
+            machine.ticks_to_stop = max(1, min(90000, tick - elapsed))
+            machine.run()
+            elapsed += (machine.frame_tick - before) % 100000
+            if elapsed >= tick:
+                steps = 0
+                while elapsed < tick + 32 and machine.pc != 0xC20B:
+                    steps += 1
+                    assert steps < 64
+                    before = machine.frame_tick
+                    accepted = machine.on_handle_active_int()
+                    if not accepted:
+                        machine.ticks_to_stop = 1
+                        machine.run()
+                    elapsed += (machine.frame_tick - before) % 100000
+                    if accepted:
+                        assert machine.pc == 0x6E6E, hex(machine.pc)
+                        break
+                tick += self.frame_t
+            if elapsed > cycles:
+                raise TimeoutError(f"CX Spectranext at {machine.pc:#06x} after {elapsed} T")
+        assert machine.sp == 0xFDF0 and bytes(mem[0x2010:0x2053]) == position
+        assert win["a"] == eng_p1 and win["b"] == eng_p0, win
+        assert mem[SPXN_WIN_A] == eng_p1 and mem[SPXN_WIN_A + 1] == eng_p0
+        struct.pack_into("<H", mem, 0x2006, limit)
+        mem[0x2009] = depths
+        self.spans = [(a, bytes(mem[a : a + len(data)])) for a, data in self.spans]
+        self.elapsed = elapsed
+        self.frames = (struct.unpack_from("<H", mem, 0x5C78)[0] - start) & 65535
+        self.depth, self.status, self.nodes = struct.unpack_from("<BBI", mem, 0x200A)
+        self.score = struct.unpack_from("<h", mem, 0x2059)[0]
+        self.move = bytes(mem[0x2053:0x2059]).split(b"\0")[0].decode("ascii")
+        return self.move, elapsed
+
+    def choose(self, board, cycles):
+        return self.execute(snapshot(board), cycles)
 
 
 def typed(text):
@@ -513,18 +847,28 @@ class Classic:
 
 
 class Spectranext:
-    """Every cartridge page the firmware can map, and the ROM entry points."""
+    """20-page cartridge SRAM pool ($C4..$D7), real ROM SETPAGEA/B, RESERVEPAGE/FREEPAGE, and slot-0 XFS."""
 
     folder, overlay_base, sp, swapped = "spectranext", 0x2000, 0xFFFE, (0x9000, 0xB000)
+    net = None  # 6x32 KiB SHATRANJ.NET bytes, or None when absent on slot 0
+    net_copy = 12 * FRAME  # 8 x 4 KiB LDIR (~10 frames) + XFS overhead
+    extra_free_pages = 3  # free dynamic SRAM pages beyond 17 OVL pages ($D5..$D7)
+    ovl_override = None  # override 0:SHATRANJ.OVL bytes (or False for missing)
+    xfs_fault = None  # optional (op, filename, nth) or callable(op, name, count) -> bool
 
-    def __init__(self, cpu, sym, release):
+    def __init__(self, cpu, sym, release, *, extra_free_pages=None, slot0_files=None,
+                 launch_slot=0, remote_files=None):
         self.cpu, self.mem, self.sym = cpu, cpu.memory, sym
         self.dat = (release / "Spectranext/SHATRANJ.DAT").read_bytes()
         think = parse_map(ROOT_BUILD / "spectranext/think_spxn_page.map")
         sym.update((name, think[name]) for name in (
-            "slice", "computer_level_store", "computer_ring", "COMPUTER_RING_LEN"))
+            "slice", "computer_level_store", "computer_ring", "COMPUTER_RING_LEN",
+            "spxn_cur_l9", "spxn_net_pages", "spxn_win_a", "spxn_win_b",
+            "spxn_eng_p0", "spxn_eng_p1",
+        ))
         self.book_valid = think["book_valid"]
         atlas = (release / "Spectranext/SHATRANJ.OVL").read_bytes()
+        self.ovl = atlas
         assert atlas[:5] == b"NZOA\x02"
         page_count = atlas[8]
         all_sizes = struct.unpack_from(f"<{page_count}H", atlas, PAGE_LEN_OFFSET)
@@ -541,7 +885,24 @@ class Spectranext:
         for size in all_sizes[COMPUTER_PAGES:]:
             raw_pages.append(atlas[at : at + size])
             at += size
-        self.pages = {0xC3 + i: bytearray(p.ljust(PAGE_SIZE, b"\0")) for i, p in enumerate(raw_pages)}
+        self.raw_pages = raw_pages
+        self.page_count = page_count
+        self.base_page = 0xC4
+        self.eng_p0 = self.base_page
+        self.eng_p1 = self.base_page + 1
+        self.think_page = self.base_page + 4
+        self.cache_page = self.base_page + 9
+        self.cx12_ovl_pages = tuple(self.base_page + p for p in range(5, 11))
+        self.pages = {
+            self.base_page + i: bytearray(p.ljust(PAGE_SIZE, b"\0"))
+            for i, p in enumerate(raw_pages)
+        }
+        # Page 0 is read-only ROM page 0 (transiently selected by PUSHPAGEA with A=0).
+        self.rom_page0 = bytes((i * 19 + 3) & 255 for i in range(PAGE_SIZE))
+        self.pages[0] = bytearray(self.rom_page0)
+        n_dyn = self.extra_free_pages if extra_free_pages is None else extra_free_pages
+        self.free_dyn_pool = [self.base_page + page_count + i for i in range(n_dyn)]
+        self.reserved_dyn = []
         self.windows = {"a": 1, "b": 2}
         for page, factor in ((1, 7), (2, 13)):
             self.pages[page] = bytearray(
@@ -552,62 +913,262 @@ class Spectranext:
             0x6E00,
             (ROOT_BUILD / "spectranext/SHATRANJ_spxn_overlay_backend.bin").read_bytes(),
         )
-        # The boot has STUDY copy the bridge over the overlay loader.
+        # The boot has STUDY copy the bridge (and optional cold-boot probe) into RAM.
         study = parse_map(ROOT_BUILD / "spectranext/ovl/STUDY/SHATRANJ_STUDY.map")
-        bridge = (ROOT_BUILD / "spectranext/SHATRANJ_STUDY.OVL").read_bytes()[
+        study_ovl = (ROOT_BUILD / "spectranext/SHATRANJ_STUDY.OVL").read_bytes()
+        bridge = study_ovl[
             study["computer_image"] - 0x2000 : study["computer_image_end"] - 0x2000
         ]
         assert study["computer_load"] == sym["computer_stage"]
         assert study["computer_unload"] == sym["computer_stage"] + 3
         cpu.set_memory_block(sym["computer_stage"], bridge)
+        if "computer_probe_image" in study:
+            probe_img = study_ovl[
+                study["computer_probe_image"] - 0x2000 : study["computer_probe_image_end"] - 0x2000
+            ]
+            cpu.set_memory_block(study["computer_probe_stage"], probe_img)
         table = sym["_spxn_overlay_page_table"]
         self.mem[table : table + page_count] = bytes(
-            range(0xC3, 0xC3 + page_count)
+            range(self.base_page, self.base_page + page_count)
         )
-        relac_slot = sym["spxn_relac_page_slot"] - table
-        self.relac_page = 0xC3 + relac_slot
-        self.relac_prefix = raw_pages[relac_slot]
+        self.relac_slot = sym["spxn_relac_page_slot"] - table
+        self.relac_page = self.base_page + self.relac_slot
+        self.relac_prefix = raw_pages[self.relac_slot]
         self.rom = False
+        # Real ROM SETPAGEA/B stubs (93 T each) driving ports 0x003B / 0x013B + sysvars 0x3F06/0x3F07.
+        cpu.set_memory_block(0x3E33, SPXN_ROM_SETPAGEA_VEC)
+        cpu.set_memory_block(0x3E36, SPXN_ROM_SETPAGEB_VEC)
+        cpu.set_memory_block(0x0F5A, SPXN_ROM_SETPAGEA_BODY)
+        cpu.set_memory_block(0x0F65, SPXN_ROM_SETPAGEB_BODY)
+        cpu.set_output_callback(self.out)
         # IM1 uses a minimal FRAMES ISR.
         cpu.set_memory_block(0x38, bytes.fromhex("e5 2a785c 23 22785c e1 fb ed4d"))
         self.mode = bytes.fromhex("3e3f ed47 ed56")
+        # Slot-0 XFS state (4 concurrent ROM handle limit) + launch slot ($3F6F).
+        self.mount = launch_slot
+        self.mem[0x3F6F] = launch_slot
+        self.remote_files = dict(remote_files or {})
+        self.files = {}
+        if slot0_files is not None:
+            for k, v in slot0_files.items():
+                if v is not None:
+                    self.files[k] = v
+        else:
+            if self.ovl_override is False:
+                pass
+            elif self.ovl_override is not None:
+                self.files["SHATRANJ.OVL"] = self.ovl_override
+            else:
+                self.files["SHATRANJ.OVL"] = self.ovl
+            if self.net is not None:
+                self.files["SHATRANJ.NET"] = self.net
+        self.handles = {}
+        self.xfs_log = []
+        self.xfs_counts = {}
+        self.xfs_fault = type(self).xfs_fault
         self.traps = {
             0x3FF9: self.pagein,
             0x007C: self.pageout,
-            0x3E33: lambda: self.show("a", cpu.a),
             0x3E81: lambda: self.push("a"),
             0x3E84: lambda: self.pop("a"),
             0x3E87: lambda: self.push("b"),
             0x3E8A: lambda: self.pop("b"),
+            0x3E9F: self.reserve_page,
+            0x3EA2: self.free_page,
+            sym["_spxn_rom_hlcall"]: self.rom_call,
+            sym["_spxn_rom_ixcall"]: self.rom_call,
+        }
+
+    def net_pages_set(self):
+        return set(self.reserved_dyn) | {
+            self.base_page + p for p in (5, 6, 7, 8, 10)
         }
 
     def engine_mapped(self):
-        return self.windows["b"] == 0xC3
+        return self.rom and self.windows["a"] != 1 and self.windows["b"] != 2
 
     def think_mapped(self):
-        return self.windows["a"] == 0xC7
+        return self.rom and self.windows["a"] == self.think_page
+
+    def out(self, port, value):
+        if port == 0x003B:
+            self.show("a", value, allow_ei=True)
+        elif port == 0x013B:
+            self.show("b", value, allow_ei=True)
+        elif (port & 0xFF) == 0xFE:
+            return
+        else:
+            raise AssertionError(f"Unexpected Spectranext OUT port={port:#06x} val={value:#04x}")
 
     def pagein(self):
+        # Hardware M1 trap at $3FF9 executes a 1-byte RET ($C9), preserving all registers.
         assert not self.rom and not self.cpu.iff1
         self.rom = True
-        self.cpu.ix = self.cpu.iy = self.cpu.hl = self.cpu.de = self.cpu.bc = 0xDEAD
 
     def pageout(self):
         assert self.rom and not self.cpu.iff1 and self.windows == {"a": 1, "b": 2}
         self.rom = False
 
-    def show(self, window, page):
-        assert self.rom and not self.cpu.iff1 and page in self.pages
-        if window == "a" and page == self.relac_page:
-            assert self.cpu.pc == 0x3E33, hex(self.cpu.pc)
-            (ret,) = struct.unpack_from("<H", self.mem, self.cpu.sp - 2)
-            if self.sym["spxn_set_engine_a"] <= ret < self.sym["spxn_enter_think"]:
-                assert self.windows["a"] == 0xC7, hex(self.windows["a"])
+    def reserve_page(self):
+        assert self.rom and not self.cpu.iff1
+        assert self.cpu.a != 0, "RESERVEPAGE requires non-zero owner tag in A"
+        self.cpu.hl = self.cpu.de = self.cpu.bc = 0xDEAD
+        if not self.free_dyn_pool:
+            self.cpu.a = 0xFD
+            self.cpu.f |= 1
+            return
+        page = self.free_dyn_pool.pop(0)
+        self.reserved_dyn.append(page)
+        self.pages[page] = bytearray(b"\x5a" * PAGE_SIZE)
+        self.cpu.a = page
+        self.cpu.f &= 254
+
+    def free_page(self):
+        assert self.rom and not self.cpu.iff1
+        page = self.cpu.a
+        assert page in self.reserved_dyn, (hex(page), [hex(p) for p in self.reserved_dyn])
+        assert self.windows["a"] != page and self.windows["b"] != page, (hex(page), self.windows)
+        self.reserved_dyn.remove(page)
+        del self.pages[page]
+        self.free_dyn_pool.append(page)
+        self.free_dyn_pool.sort()
+        self.cpu.hl = self.cpu.de = self.cpu.bc = 0xDEAD
+        self.cpu.f &= 254
+
+    def _xfs_should_fail(self, op, name):
+        key = (op, name)
+        cnt = self.xfs_counts.get(key, 0) + 1
+        self.xfs_counts[key] = cnt
+        flt = self.xfs_fault
+        if flt is None:
+            return False
+        if callable(flt):
+            return bool(flt(op, name, cnt))
+        return flt == (op, name, cnt)
+
+    def rom_call(self):
+        assert not self.rom, f"ROM XFS call {self.cpu.hl:#06x} while cartridge already paged in"
+        cpu, mem = self.cpu, self.mem
+        regs = self.sym["_spxn_regs"]
+        vec = cpu.hl
+        a = mem[regs]
+        bc, de, hl = struct.unpack_from("<HHH", mem, regs + 1)
+
+        def finish(carry, ra=a, rbc=bc, rde=de, rhl=hl):
+            struct.pack_into("<BHHH", mem, regs, ra & 0xFF, rbc & 0xFFFF, rde & 0xFFFF, rhl & 0xFFFF)
+            if carry:
+                mem[self.sym["_spxn_rom_last_error"]] = ra & 0xFF
+            cpu.a = ra & 0xFF
+            cpu.f = (cpu.f & 0xFE) | (1 if carry else 0)
+            cpu.hl = 1 if carry else 0
+
+        if vec == 0x3EE7:  # ROM_SETMOUNTPOINT
+            self.mount = a
+            mem[0x3F6F] = a
+            finish(False)
+        elif vec == 0x3EB1:  # ROM_OPEN
+            end = hl
+            while end < hl + 64 and mem[end] != 0:
+                end += 1
+            name = bytes(mem[hl:end]).decode("ascii", errors="replace")
+            assert self.mount == 0, (self.mount, name)
+            if self._xfs_should_fail("OPEN", name) or name not in self.files or len(self.handles) >= 4:
+                self.xfs_log.append(("OPEN_ERR", name, None))
+                finish(True, ra=0x05)
             else:
-                assert 0xE500 <= self.cpu.sp < 0xF500, hex(self.cpu.sp)
+                fd = next(i for i in range(4) if i not in self.handles)
+                self.handles[fd] = {"name": name, "data": self.files[name], "pos": 0}
+                self.xfs_log.append(("OPEN", name, fd))
+                finish(False, ra=fd)
+        elif vec == 0x3EC9:  # ROM_READ
+            fd, dst, cnt = a, de, bc
+            assert fd in self.handles, (fd, self.handles)
+            h = self.handles[fd]
+            name = h["name"]
+            if self._xfs_should_fail("READ", name):
+                self.xfs_log.append(("READ_ERR", name, cnt))
+                finish(True, ra=0x05)
+            else:
+                chunk = h["data"][h["pos"] : h["pos"] + cnt]
+                mem[dst : dst + len(chunk)] = chunk
+                h["pos"] += len(chunk)
+                self.xfs_log.append(("READ", name, len(chunk)))
+                finish(False, rbc=len(chunk))
+        elif vec == 0x3ECF:  # ROM_LSEEK
+            fd = a
+            whence = bc & 0xFF
+            offset = struct.unpack("<i", struct.pack("<HH", hl, de))[0]
+            assert fd in self.handles, (fd, self.handles)
+            h = self.handles[fd]
+            name = h["name"]
+            if whence == 0:
+                new_pos = offset
+            elif whence == 1:
+                new_pos = h["pos"] + offset
+            elif whence == 2:
+                new_pos = len(h["data"]) + offset
+            else:
+                raise AssertionError(f"Unsupported LSEEK whence={whence}")
+            if self._xfs_should_fail("LSEEK", name) or new_pos < 0:
+                self.xfs_log.append(("LSEEK_ERR", name, (whence, offset)))
+                finish(True, ra=0x05)
+            else:
+                h["pos"] = new_pos
+                self.xfs_log.append(("LSEEK", name, new_pos))
+                finish(False, rde=(new_pos >> 16) & 0xFFFF, rhl=new_pos & 0xFFFF)
+        elif vec == 0x3ED2:  # ROM_VCLOSE
+            fd = a
+            assert fd in self.handles, (fd, self.handles)
+            name = self.handles.pop(fd)["name"]
+            self.xfs_log.append(("CLOSE", name, fd))
+            finish(False)
+        elif vec == 0x3EF0:  # ROM_SPECTRANEXT
+            if a == 6:  # CONTROLLER_ENGINE ("cp")
+                def cstr(ptr):
+                    end = ptr
+                    while end < ptr + 64 and mem[end] != 0:
+                        end += 1
+                    return bytes(mem[ptr:end]).decode("ascii", errors="replace")
+                op, src, dst = cstr(bc), cstr(hl), cstr(de)
+                if op == "cp":
+                    pool = self.remote_files.get(self.mount, {}) if self.mount != 0 else self.files
+                    if self._xfs_should_fail("CP", src) or src not in pool:
+                        self.xfs_log.append(("CP_ERR", (self.mount, src, dst), None))
+                        finish(True, ra=0x03)
+                    else:
+                        self.files[dst] = pool[src]
+                        self.xfs_log.append(("CP", (self.mount, src, dst), len(pool[src])))
+                        finish(False)
+                else:
+                    finish(True, ra=0xFF)
+            else:
+                finish(False)
+        else:
+            raise AssertionError(f"Unhandled Spectranext ROM vector {vec:#06x}")
+
+    def show(self, window, page, *, allow_ei=False):
+        assert self.rom and page in self.pages, (self.rom, window, hex(page))
+        if not allow_ei:
+            assert not self.cpu.iff1, (window, hex(page), hex(self.cpu.pc))
+        elif self.cpu.iff1:
+            im = self.cpu._Z80State__int_mode[0]
+            assert im == 2 and self.cpu.i == SPXN_VECTORS, (
+                f"EI active during SETPAGE{window.upper()} without IM2 (IM={im} I={self.cpu.i:#04x})"
+            )
+        if window == "a" and page == self.relac_page:
+            assert self.cpu.pc == 0x0F63, hex(self.cpu.pc)
+            (ret,) = struct.unpack_from("<H", self.mem, self.cpu.sp + 2)
+            if self.sym["spxn_set_engine_a"] <= ret < self.sym["spxn_enter_think"]:
+                assert self.windows["a"] == self.think_page, hex(self.windows["a"])
+            else:
+                assert SPXN_WORKSPACE <= self.cpu.sp < 0xFB00, hex(self.cpu.sp)
                 assert 0x9000 <= ret < 0xB000, hex(ret)
         base = 0x1000 if window == "a" else 0x2000
-        self.pages[self.windows[window]][:] = self.mem[base : base + PAGE_SIZE]
+        old = self.windows[window]
+        if old == 0:
+            assert bytes(self.mem[base : base + PAGE_SIZE]) == self.rom_page0, "ROM page 0 modified"
+        else:
+            self.pages[old][:] = self.mem[base : base + PAGE_SIZE]
         self.mem[base : base + PAGE_SIZE] = self.pages[page]
         self.windows[window] = page
 
@@ -627,14 +1188,21 @@ class Spectranext:
         assert not self.rom and self.windows == {"a": 1, "b": 2}
 
     def left(self):
-        for page, data in enumerate(self.atlas):
-            assert bytes(self.pages[0xC3 + page]) == data, f"overlay page {page}"
-        assert bytes(self.pages[self.relac_page][: len(self.relac_prefix)]) == self.relac_prefix, (
-            f"OVL relac page {self.relac_page:#x} overlay prefix modified"
-        )
+        assert not self.reserved_dyn, f"leaked RESERVEPAGE pages: {[hex(p) for p in self.reserved_dyn]}"
+        assert not self.handles, f"leaked XFS handles: {self.handles}"
+        for page, raw in enumerate(self.raw_pages):
+            pid = self.base_page + page
+            if page < COMPUTER_PAGES:
+                assert bytes(self.pages[pid]) == raw, f"overlay page {page}"
+            else:
+                assert bytes(self.pages[pid][: len(raw)]) == raw, f"overlay page {page}"
+                if page not in range(5, 11) and page != self.relac_slot:
+                    assert bytes(self.pages[pid]) == raw.ljust(PAGE_SIZE, b"\0"), (
+                        f"untouched overlay page {page} modified"
+                    )
 
     def disable_book(self):
-        self.pages[0xC7][self.book_valid - 0x1000] = 0
+        self.mem[self.book_valid] = 0
 
 
 class Next:
@@ -838,7 +1406,10 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
     mem = cpu.memory
     cpu.set_memory_block(sym["__CODE_head"], (build / "SHATRANJ_CODE.bin").read_bytes())
     paging = target(cpu, sym, release)
-    guard_writes(cpu, target.__name__, paging.engine_mapped, sym["_app_workspace"])
+    if target is Spectranext:
+        spxn_guard_writes(cpu, paging, sym["_app_workspace"])
+    else:
+        guard_writes(cpu, target.__name__, paging.engine_mapped, sym["_app_workspace"])
     cpu.sp, cpu.iy, cpu.pc = paging.sp, 0x5C3A, 0x4000
     mem[sym["_spectrum_overlay_loaded_id"]] = 0xFF
     session, timer = sym["_netchesszx_session_state"], sym["_spectrum_time_state"]
@@ -848,12 +1419,18 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
     setup_keys = [(0, SPACE), (5, SPACE), (10, RIGHT), (10, SPACE)]
     if level is None:
         level = 0 if ending else 4 if think or script else 5
-    budget = 484 if level < 5 else (CLASSIC_FRAMES if target is Classic else TIMED_FRAMES)[level - 5]
+    budget = 484 if level < 5 else (
+        CLASSIC_FRAMES if target is Classic
+        else SPXN_FALLBACK_FRAMES if target is Spectranext
+        else TIMED_FRAMES
+    )[level - 5]
     if target is Next and Next.refresh:
         budget += budget // 5
     max_budget = (
         max(budget, *(row[level - 5] for row in CLASSIC_PHASE_FRAMES))
         if target is Classic and level >= 5
+        else max(budget, *(row[level - 5] for row in SPXN_PHASE_FRAMES))
+        if target is Spectranext and level >= 5
         else budget
     )
     setup_keys[1:1] = [(13, SPACE)] * ((level - 5) % 10)
@@ -926,7 +1503,12 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         if port == 0x253B:
             return paging.registers[paging.select]
         # Hold CAPS SHIFT + SPACE from the first engine node through the next scan.
-        held = break_held and started is not None and port in (0xFEFE, 0x7FFE)
+        held = (
+            break_held
+            and started is not None
+            and (target is not Spectranext or paging.engine_mapped())
+            and port in (0xFEFE, 0x7FFE)
+        )
         return 254 if held else 255
 
     cpu.set_input_callback(read)
@@ -1215,7 +1797,7 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                     assert paging.pages[14][:3] == paging.pages[88][:3]
                 raw_engine = (
                     paging.pages[14] if target is Next
-                    else paging.pages[0xC3] if target is Spectranext
+                    else paging.pages[paging.eng_p0] if target is Spectranext
                     else paging.banks[14]
                 )
                 frames = struct.unpack_from("<H", raw_engine, 6)[0]
@@ -1225,6 +1807,13 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                         CLASSIC_PHASE_FRAMES[net_ph][level - 5]
                         if net_ph < 7
                         else CLASSIC_FRAMES[level - 5]
+                    )
+                elif target is Spectranext and level >= 5:
+                    net_ph = mem[sym["computer_net_phase"]]
+                    nom = (
+                        SPXN_PHASE_FRAMES[net_ph][level - 5]
+                        if net_ph < 7
+                        else SPXN_FALLBACK_FRAMES[level - 5]
                     )
                 else:
                     nom = budget
@@ -1573,6 +2162,14 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
                         cpu.run()
                 elapsed += (cpu.frame_tick - before) % 100000 / speed
                 if taken:
+                    if target is Spectranext:
+                        im = cpu._Z80State__int_mode[0]
+                        if paging.rom:
+                            assert im == 2 and cpu.pc == sym["computer_stage"] + 0x6E, (
+                                f"Spectranext ROM-in INT jumped to {cpu.pc:#06x} (IM={im})"
+                            )
+                        else:
+                            assert cpu.pc == 0x0038, f"Spectranext ROM-out INT jumped to {cpu.pc:#06x}"
                     break
             tick += FRAME
     if nmi:
@@ -1599,7 +2196,12 @@ def play(target, release, black, ending=False, interrupt=False, think=None, scri
         assert (events.index("connection_preflight_run")
                 < events.index("spectrum_net_sync_time")
                 < events.index("spectrum_setup_open"))
-    instant = 2 * FRAME + (Classic.net_copy if target is Classic and Classic.net else 0)
+    net_copy = (
+        Classic.net_copy if target is Classic and Classic.net
+        else Spectranext.net_copy if target is Spectranext and Spectranext.net
+        else 0
+    )
+    instant = 2 * FRAME + net_copy
     if level == 5 and not interrupt and not book_think and any(s >= instant for s in searches):
         assert len(traces) > 1, "CX5 did not update its analysis"
     if think:
@@ -1668,6 +2270,7 @@ def check_borrowed_pages(release):
     """A failed RESET on the cartridge still gives the overlays their pages."""
     build = ROOT_BUILD / Spectranext.folder
     sym = parse_map(build / "SHATRANJ.map")
+    sym.setdefault("spxn_net_avail", parse_map(build / "think_spxn_page.map")["spxn_net_avail"])
     study = parse_map(build / "ovl/STUDY/SHATRANJ_STUDY.map")
     load, unload = sym["_computer_load"], sym["_computer_unload"]
     done = 0x4000
@@ -1681,6 +2284,7 @@ def check_borrowed_pages(release):
         cold_ram = bytes(mem[0x9000:0xB000])
         mem[study["computer_block"]] = 0
         mem[study["computer_ram_swapped"]] = 0
+        mem[sym["spxn_net_avail"]] = 0
         paging = Spectranext(cpu, sym, release)
         if im1:
             cpu.im = 1
@@ -1776,9 +2380,10 @@ def check_borrowed_pages(release):
         cpu.set_input_callback(space_port)
         if rom_held:
             paging.rom = True
-            paging.windows["b"] = 0xC5
+            paging.windows["b"] = paging.eng_p1
+            mem[0x2000:0x3000] = paging.pages[paging.eng_p1]
             mem[sym["_spxn_rom_held"]] = 1
-            mem[sym["ovl_spxn_current_page"]] = 0xC5
+            mem[sym["ovl_spxn_current_page"]] = paging.eng_p1
         else:
             mem[sym["_spxn_rom_held"]] = 0
 
@@ -1810,7 +2415,6 @@ def check_borrowed_pages(release):
         dat_traps = {
             **paging.traps,
             0x007C: pageout_trap,
-            0x3E36: lambda: paging.show("b", cpu.a),
             sym["_spxn_dat_bind"]: bind_trap,
             sym["_esx_fread"]: fread_trap,
             sym["_esx_fclose"]: fclose_trap,
@@ -1842,7 +2446,7 @@ def check_borrowed_pages(release):
         assert bytes(mem[0x6820 : 0x6820 + 1024]) == paging.dat[0x2A00 : 0x2A00 + 1024]
         assert rom_out_at_halt == [True]
         if rom_held:
-            assert paging.rom and paging.windows["b"] == 0xC5
+            assert paging.rom and paging.windows["b"] == paging.eng_p1
             assert mem[sym["_spxn_rom_held"]] == 1
         else:
             paging.idle()
@@ -2377,7 +2981,13 @@ def run(scratch):
     for name in args.targets:
         target = targets[name]
         print(target.__name__, flush=True)
-        _, target_text = classic() if target is Classic else assemble(addresses[name], candidate=args.candidate)
+        spxn_expected_net = None
+        if target is Classic:
+            _, target_text = classic()
+        elif target is Spectranext:
+            _, spxn_expected_net, target_text = shatranj_spectranext_net()
+        else:
+            _, target_text = assemble(addresses[name], candidate=args.candidate)
         symbols = map_symbols(target_text)
         bridge = check_bridge(name, symbols)
         packed = engine_image(target, release)
@@ -2394,8 +3004,17 @@ def run(scratch):
             expected = spectranext_think(
                 expected, (ROOT_BUILD / "spectranext/think_spxn_page.bin").read_bytes()
             )
+            cpu_io_path = ROOT_BUILD / "spectranext/spxn_cpu_io.bin"
+            if cpu_io_path.is_file():
+                cpu_io = cpu_io_path.read_bytes()
+                io_off = len(expected) - SPXN_ROWS_SIZE + SPXN_CPU_IO_AT
+                expected = expected[:io_off] + cpu_io + expected[io_off + len(cpu_io) :]
             atlas = (release / "Spectranext/SHATRANJ.OVL").read_bytes()
             expected = expected[:-4] + atlas[FINGERPRINT_OFFSET:HEADER_LEN]
+            spxn_net_file = (release / "Spectranext/SHATRANJ.NET").read_bytes()
+            assert spxn_net_file == spxn_expected_net, (
+                f"spectranext: stale SHATRANJ.NET ({len(spxn_net_file)} vs {len(spxn_expected_net)})"
+            )
         if target is Classic:
             classic_dat = classic_dat_bytes(release)
             assert classic_dat[9216:12288] == (ROOT_BUILD / "help_pack.bin").read_bytes()
@@ -2414,8 +3033,16 @@ def run(scratch):
             assert classic_dat[0xA800 : 0xA800 + 512] == classic_net_cfg
         assert packed == expected, f"{name}: stale CX5 image, run make engine-check SPXN_DIR=..."
         scratch.write_bytes(packed)
-        # Classic's banks 5..10 are blank without embedded nets.
-        engine = Z80Engine(scratch, guard=True, kpk=kpk, nn32=nn32, net=bytes(49152) if target is Classic else None)
+        if target is Spectranext:
+            Spectranext.net = spxn_expected_net
+            engine = SpxnNetEngine(packed, guard=True, net=None, bridge=bridge)
+            spxn_netted = SpxnNetEngine(packed, guard=True, net=Spectranext.net, bridge=bridge)
+            spxn_netted_p5 = SpxnNetEngine(
+                patch_spxn_params(packed, bridge, 5), guard=True, net=Spectranext.net, bridge=bridge
+            )
+        else:
+            # Classic's banks 5..10 are blank without embedded nets.
+            engine = Z80Engine(scratch, guard=True, kpk=kpk, nn32=nn32, net=bytes(49152) if target is Classic else None)
         check_raise(engine, symbols)
         if target in (Classic, Next):
             check_early_hit(target, engine, symbols, bridge)
@@ -2432,7 +3059,9 @@ def run(scratch):
             check_engine(netted, reference, skip_eval_parity=True)
             check_nets(release, netted, engine)
         else:
-            check_engine(engine, reference)
+            check_engine(engine, reference, skip_eval_parity=True)
+            check_engine(spxn_netted, reference, skip_eval_parity=True)
+            check_spectranext_cx12(release, bridge, symbols, packed, Spectranext.net, engine)
         check_opening_book(target, release)
         for ending in (False, True):
             for black in (False, True):
@@ -2444,12 +3073,22 @@ def run(scratch):
             check_think(target, release, engine)
             play(target, release, True, no_book=True)
             Classic.tap, Classic.net = saved_tap, nets
+        elif target is Spectranext:  # without SHATRANJ.NET on slot 0, with THINK too
+            saved_spxn_net = Spectranext.net
+            Spectranext.net = None
+            check_think(target, release, engine)
+            play(target, release, True, no_book=True)
+            Spectranext.net = saved_spxn_net
     if "spectranext" in args.targets:
         check_borrowed_pages(release)
     for name in args.targets:
         target = targets[name]
         print(f"{target.__name__} THINK", flush=True)
-        judge = {Next: True, Classic: netted_p5 if target is Classic else None}.get(target, reference)
+        judge = {
+            Next: True,
+            Classic: netted_p5 if target is Classic else None,
+            Spectranext: spxn_netted_p5 if target is Spectranext else None,
+        }.get(target, reference)
         play(target, release, True, think=True, level=5, book_think=True)
         play(target, release, True, think=judge, restart=True)
         if target is Classic:
@@ -2660,10 +3299,696 @@ def check_nets(release, netted, tables):
     print(f"[OK] Classic CX1.2 nets, 7-slot clock & 20-site params: {len(roots)} roots, changes, slot-6 skip, lost banks, bad files and active-phase revert")
 
 
+def check_spectranext_cx12(release, bridge, symbols, packed, spxn_nets, tables):
+    """Linked Spectranext CX1.2 verification: parity vs Classic, 5-case fallback, IM2/SETPAGE stress, and OVL restore."""
+    build = ROOT_BUILD / Spectranext.folder
+    sym = parse_map(build / "SHATRANJ.map")
+    sym.setdefault("spxn_net_avail", bridge["spxn_net_avail"])
+    sym.setdefault("spxn_direct_staged", sym["spxn_net_avail"] + 1)
+    sites = spxn_param_sites(bridge)
+    done = 0x4000
+    real_ovl = (release / "Spectranext/SHATRANJ.OVL").read_bytes()
+
+    # Confirm base Spectranext CX1.2 image holds exact row-7 defaults at all 20 SPSA patch sites.
+    for addr, col, fn in sites:
+        if 0x2000 <= addr < 0x3000:
+            off = addr - 0x2000
+        elif 0x1000 <= addr < 0x2000:
+            off = 4096 + addr - 0x1000
+        else:
+            off = 8192 + addr - 0x9000
+        want = fn(CLASSIC_PHASE_PARAMS[7][col])
+        assert packed[off] == want, (hex(addr), packed[off], want)
+
+    # Confirm Z80 computer_set_level matches SPXN_PHASE_FRAMES / SPXN_FALLBACK_FRAMES for all 8x5 (slot, level) pairs.
+    think_bin = (ROOT_BUILD / "spectranext/think_spxn_page.bin").read_bytes()
+    lvl_cpu = z80.Z80Machine()
+    lvl_cpu.set_memory_block(0x1000, think_bin)
+    lvl_cpu.set_memory_block(0x2000, packed[:4096])
+    lvl_cpu.memory[bridge["computer_keys"]] = 0
+    lvl_cpu.set_breakpoint(done)
+    for row, l9_div5 in enumerate(SPXN_L9_DIV5):
+        want_row = SPXN_PHASE_FRAMES[row] if row < 7 else SPXN_FALLBACK_FRAMES
+        lvl_cpu.memory[bridge["spxn_cur_l9"]] = l9_div5
+        for idx, want_frames in enumerate(want_row):
+            lvl_cpu.memory[bridge["_netchesszx_cpu_level"]] = idx
+            lvl_cpu.sp = 0xFDF0
+            struct.pack_into("<H", lvl_cpu.memory, lvl_cpu.sp, done)
+            lvl_cpu.pc = bridge["computer_set_level"]
+            lvl_cpu.ticks_to_stop = 5000
+            lvl_cpu.run()
+            assert lvl_cpu.pc == done, (row, idx, hex(lvl_cpu.pc))
+            got_frames = struct.unpack_from("<H", lvl_cpu.memory, 0x2006)[0]
+            assert got_frames == want_frames, (row, idx + 5, got_frames, want_frames)
+
+    def assert_params(cpu, paging, row):
+        vals = CLASSIC_PHASE_PARAMS[row]
+        for addr, col, fn in sites:
+            if 0x2000 <= addr < 0x3000:
+                got = paging.pages[paging.eng_p0][addr - 0x2000]
+            elif 0x1000 <= addr < 0x2000:
+                got = paging.pages[paging.eng_p1][addr - 0x1000]
+            else:
+                got = cpu.memory[addr]
+            want = fn(vals[col])
+            assert got == want, (row, hex(addr), got, want)
+
+    def start(extra_free_pages=3, slot0_files=None, *, noise_off=True, level_byte=9,
+              enable_im2=False, inject_im2=False, stub_think=False,
+              launch_slot=0, remote_files=None):
+        cpu = z80.Z80Machine()
+        mem = cpu.memory
+        cpu.set_memory_block(sym["__CODE_head"], (build / "SHATRANJ_CODE.bin").read_bytes())
+        cold_ram = bytes(mem[0x9000:0xB000])
+        paging = Spectranext(
+            cpu, sym, release, extra_free_pages=extra_free_pages, slot0_files=slot0_files,
+            launch_slot=launch_slot, remote_files=remote_files,
+        )
+        spxn_guard_writes(cpu, paging, sym["_app_workspace"])
+        mem[sym["ovl_spxn_pages_ready"]] = 1
+        mem[sym["_netchesszx_cpu_level"]] = level_byte
+        if stub_think:
+            for stub_name in (
+                "_spectrum_net_runtime_wait_frame_plain",
+                "spectrum_spxn_frame_woke",
+                "_spectrum_gui_tick",
+            ):
+                if stub_name in sym:
+                    mem[sym[stub_name]] = 0xC9
+        traps = {**paging.traps, sym["ovl_dat_read"]: "dat"}
+        if noise_off:
+            traps[sym["computer_level_store"]] = "noise_off"
+        # Optional deliberate IM2 breakpoints at SETPAGEA/B OUT and nnc_bank.inc.
+        im2_stats = {
+            "rom_in": 0,
+            "rom_out": 0,
+            "setpage_a": 0,
+            "setpage_b": 0,
+            "nnc_bank": 0,
+        }
+        inj_pcs = {}
+        if inject_im2:
+            inj_pcs = {
+                "a": (0x0F61, "inj_setpage_a"),  # OUT ($003B),A right after LD ($3F06),A
+                "b": (0x0F6C, "inj_setpage_b"),  # OUT ($013B),A right after LD ($3F07),A
+                "nnc": (symbols["nnc_quiet"], "inj_nnc_bank"),  # hot nnc_bank.inc loop in Page B
+            }
+        for addr in (done, *traps):
+            cpu.set_breakpoint(addr)
+        keys_held = {"break": False}
+
+        def read_port(port):
+            if keys_held["break"] and paging.engine_mapped() and port in (0xFEFE, 0x7FFE):
+                return 254
+            return 255
+
+        cpu.set_input_callback(read_port)
+        cpu._Z80State__int_mode[0] = 1
+        cpu.iff1 = True
+        cpu.iy = 0x5C3A
+
+        def deliver_int():
+            before_rom = paging.rom
+            im = cpu._Z80State__int_mode[0]
+            taken = cpu.on_handle_active_int()
+            if taken:
+                if before_rom:
+                    assert im == 2 and cpu.pc == sym["computer_stage"] + 0x6E, (
+                        f"ROM-in INT jumped to {cpu.pc:#06x} (IM={im})"
+                    )
+                    im2_stats["rom_in"] += 1
+                else:
+                    assert cpu.pc == 0x0038, f"ROM-out INT jumped to {cpu.pc:#06x}"
+                    im2_stats["rom_out"] += 1
+            return taken
+
+        def call(addr_or_name, hl=0, *, max_frames=8000, extra_traps=None, check_regs=True,
+                 inj_budget=None):
+            addr = sym[addr_or_name] if isinstance(addr_or_name, str) else addr_or_name
+            added = []
+            if extra_traps:
+                for t_addr, fn in extra_traps.items():
+                    if t_addr not in traps:
+                        cpu.set_breakpoint(t_addr)
+                        added.append(t_addr)
+            if inj_budget is None:
+                inj_rem = {"a": 4, "b": 4, "nnc": 4} if inject_im2 else {"a": 0, "b": 0, "nnc": 0}
+            else:
+                inj_rem = dict(inj_budget)
+            active_inj = {}
+            for key, (ipc, iname) in inj_pcs.items():
+                if inj_rem.get(key, 0) > 0:
+                    active_inj[ipc] = (key, iname)
+                    cpu.set_breakpoint(ipc)
+            cpu.sp, cpu.pc, cpu.hl = 0xFDF0, addr, hl
+            cpu.ix, cpu.iy = 0x1234, 0x5C3A
+            struct.pack_into("<H", mem, cpu.sp, done)
+            paging.xfs_log.clear()
+            elapsed = 0
+            tick = FRAME
+            limit_t = max_frames * FRAME
+            try:
+                while elapsed < limit_t:
+                    before = cpu.frame_tick
+                    cpu.ticks_to_stop = max(1, min(FRAME, tick - elapsed)) if enable_im2 else FRAME
+                    cpu.run()
+                    elapsed += (cpu.frame_tick - before) % 100000
+                    if cpu.pc == done:
+                        break
+                    if extra_traps and cpu.pc in extra_traps:
+                        (ret,) = struct.unpack_from("<H", mem, cpu.sp)
+                        cpu.sp += 2
+                        extra_traps[cpu.pc]()
+                        cpu.pc = ret
+                        continue
+                    if cpu.pc in active_inj:
+                        key, iname = active_inj[cpu.pc]
+                        ok_cond = paging.rom and cpu.iff1 and (
+                            key != "nnc" or paging.windows["b"] in paging.net_pages_set()
+                        )
+                        if ok_cond and inj_rem[key] > 0:
+                            inj_rem[key] -= 1
+                            assert deliver_int(), f"expected IM2 at {iname}"
+                            stat_key = {"a": "setpage_a", "b": "setpage_b", "nnc": "nnc_bank"}[key]
+                            im2_stats[stat_key] += 1
+                            if inj_rem[key] == 0:
+                                ipc = inj_pcs[key][0]
+                                del active_inj[ipc]
+                                cpu.clear_breakpoint(ipc)
+                        else:
+                            cpu.step_over_breakpoint()
+                        continue
+                    action = traps.get(cpu.pc)
+                    if action == "noise_off":
+                        if paging.think_mapped():
+                            cpu.bc &= 0xFF00
+                        cpu.step_over_breakpoint()
+                        continue
+                    if action is not None:
+                        if action == "dat" and paging.engine_mapped():
+                            cpu.step_over_breakpoint()
+                            continue
+                        (ret,) = struct.unpack_from("<H", mem, cpu.sp)
+                        cpu.sp += 2
+                        if action == "dat":
+                            data = paging.dat[cpu.hl : cpu.hl + cpu.bc]
+                            assert len(data) == cpu.bc, (hex(cpu.hl), cpu.bc)
+                            mem[cpu.de : cpu.de + cpu.bc] = data
+                            cpu.f &= 254
+                        else:
+                            action()
+                        cpu.pc = ret
+                        continue
+                    if enable_im2 and elapsed >= tick:
+                        steps = 0
+                        while elapsed < tick + 32 and cpu.pc != done and cpu.pc not in traps and cpu.pc not in active_inj:
+                            steps += 1
+                            assert steps < 128, hex(cpu.pc)
+                            b2 = cpu.frame_tick
+                            taken = deliver_int()
+                            if not taken:
+                                cpu.ticks_to_stop = 1
+                                cpu.run()
+                            elapsed += (cpu.frame_tick - b2) % 100000
+                            if taken:
+                                break
+                        tick += FRAME
+                assert cpu.pc == done, (addr_or_name, hex(cpu.pc), hex(cpu.sp))
+                if check_regs:
+                    assert (cpu.sp, cpu.iy) == (0xFDF2, 0x5C3A), (
+                        addr_or_name, hex(cpu.sp), hex(cpu.iy)
+                    )
+                paging.idle()
+                assert not paging.handles, f"leaked XFS handle after {addr_or_name}: {paging.handles}"
+                return cpu.l
+            finally:
+                for ipc in list(active_inj):
+                    cpu.clear_breakpoint(ipc)
+                for t_addr in added:
+                    cpu.clear_breakpoint(t_addr)
+
+        def search(board, *, allow_break=False):
+            at = sym["_app_workspace"]
+            mem[at : at + 67] = snapshot(board)
+            paging.disable_book()
+            assert call("_computer_search", at) == 3
+            mv = bytes(mem[at : at + 6]).split(b"\0")[0].decode("ascii")
+            sc = bytes(mem[at + 6 : at + 8])
+            if not allow_break:
+                assert board.parse_uci(mv) in board.legal_moves, (board.fen(), mv)
+            return mv, sc
+
+        return cpu, mem, cold_ram, paging, call, search, im2_stats, keys_held
+
+    def expect(engine, board):
+        engine.reset()
+        engine.execute(snapshot(board), 2_000_000_000, 3)
+        return engine.move, struct.pack("<h", engine.score)
+
+    def net_reads_for(xfs_log, filename):
+        return [ev for ev in xfs_log if ev[1] == filename]
+
+    # === SUITE A: Bit-exact Z80 search parity vs Classic CX1.2 across all 7 slots ===
+    classic_packed, classic_nets, _ = shatranj_classic_net()
+    classic_engines = {
+        k: Z80Engine(
+            patch_classic_params(classic_packed, k),
+            guard=True,
+            net=(classic_nets if k < 6 else bytes(49152)),
+        )
+        for k in range(7)
+    }
+    spxn_engines = {
+        k: SpxnNetEngine(
+            patch_spxn_params(packed, bridge, k),
+            guard=True,
+            net=(spxn_nets if k < 6 else None),
+            bridge=bridge,
+        )
+        for k in range(7)
+    }
+    roots = list(net_roots())
+    seen_slots, changed_vs_tables = set(), 0
+    for board, slot in roots:
+        cpu, mem, cold_ram, paging, call, search, _, _ = start()
+        call("_computer_probe_net")
+        assert mem[sym["spxn_net_avail"]] == 1
+        assert call("_computer_load") == 1
+        assert len(paging.reserved_dyn) == 3 and mem[sym["computer_dyn_count"]] == 3
+        assert len(set(paging.reserved_dyn)) == 3
+        assert not (set(paging.reserved_dyn) & set(range(paging.base_page, paging.base_page + paging.page_count)))
+        assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[7]
+        assert_params(cpu, paging, 7)
+        assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), "net must load lazily on first search"
+
+        got = search(board)
+        want_classic = expect(classic_engines[slot], board)
+        want_spxn = expect(spxn_engines[slot], board)
+        assert got == want_classic == want_spxn, (board.fen(), slot, got, want_classic, want_spxn)
+        assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[slot], (slot, mem[bridge["spxn_cur_l9"]])
+        assert_params(cpu, paging, slot)
+        net_evs = net_reads_for(paging.xfs_log, "SHATRANJ.NET")
+        if slot < 6:
+            assert sum(ev[2] for ev in net_evs if ev[0] == "READ") == SPXN_NET_SIZE, net_evs
+            assert net_evs[0][0] == "OPEN" and net_evs[-1][0] == "CLOSE", net_evs
+            assert mem[sym["computer_ovl_borrowed"]] == 0x3F
+            changed_vs_tables += expect(tables, board) != want_classic
+        else:
+            assert not net_evs, (slot, net_evs)
+            assert mem[sym["computer_ovl_borrowed"]] == 0
+        seen_slots.add(slot)
+
+        # Repeat same slot: 0 XFS reads of SHATRANJ.NET and bit-exact warm repeat vs Classic.
+        classic_engines[slot].execute(snapshot(board), 2_000_000_000, 3)
+        want_classic_warm = (classic_engines[slot].move, struct.pack("<h", classic_engines[slot].score))
+        assert search(board) == want_classic_warm, (board.fen(), slot)
+        assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), "repeat slot re-read SHATRANJ.NET"
+        assert call("_computer_unload") == 1
+        assert bytes(mem[0x9000:0xB000]) == cold_ram
+        paging.left()
+    assert seen_slots == set(range(7)) and changed_vs_tables > sum(s < 6 for _, s in roots) // 2, (
+        seen_slots, changed_vs_tables
+    )
+
+    # Continuous multi-slot game: reads SHATRANJ.NET only on phase switch to 0..5, skips slot 6.
+    cpu, mem, cold_ram, paging, call, search, _, _ = start()
+    call("_computer_probe_net")
+    assert mem[sym["spxn_net_avail"]] == 1 and call("_computer_load") == 1
+    last_slot = None
+    for board, slot in roots:
+        search(board)
+        net_evs = net_reads_for(paging.xfs_log, "SHATRANJ.NET")
+        if slot == 6 or slot == last_slot:
+            assert not net_evs, (board.fen(), slot, last_slot, net_evs)
+        else:
+            assert sum(ev[2] for ev in net_evs if ev[0] == "READ") == SPXN_NET_SIZE, net_evs
+        assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[slot]
+        assert_params(cpu, paging, slot)
+        last_slot = slot
+    assert call("_computer_unload") == 1
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+    print(f"[OK] Spectranext CX1.2 Suite A: {len(roots)}/{len(roots)} roots bit-exact vs Classic, 20 sites, 7 clocks, lazy XFS")
+
+    # === SUITE B: Complete 5-case fallback matrix & dynamic CORE (0x5BFC) ===
+    b_net0, _ = next((b, s) for b, s in roots if s == 0)
+    b_net2, _ = next((b, s) for b, s in roots if s == 2)
+    b_net4, _ = next((b, s) for b, s in roots if s == 4)
+
+    # Build Classic "C8" (0x20) and 0x10-relocated "C8" (S8->C8) bad SHATRANJ.NET variants.
+    spxn_c8_mark = bytearray(spxn_nets)
+    for net_i in range(SPXN_NET_COUNT):
+        for bank_j in range(4):
+            off = net_i * SPXN_NET_SIZE + bank_j * 8192 + 0x1892
+            assert spxn_c8_mark[off : off + 2] == b"S8"
+            spxn_c8_mark[off : off + 2] = b"C8"
+    bad_ovl_fp = bytearray(real_ovl)
+    bad_ovl_fp[124] ^= 0xFF
+
+    # Cases 1, 2 (truncated + Classic C8 + reloc C8), 3 (missing OVL + bad OVL fingerprint).
+    probe_fail_cases = (
+        ("missing-NET", {"SHATRANJ.OVL": real_ovl}),
+        ("short-NET", {"SHATRANJ.OVL": real_ovl, "SHATRANJ.NET": spxn_nets[:-1]}),
+        ("classic-C8-NET", {"SHATRANJ.OVL": real_ovl, "SHATRANJ.NET": classic_nets}),
+        ("reloc-C8-NET", {"SHATRANJ.OVL": real_ovl, "SHATRANJ.NET": bytes(spxn_c8_mark)}),
+        ("missing-OVL", {"SHATRANJ.NET": spxn_nets}),
+        ("bad-OVL-fp", {"SHATRANJ.OVL": bytes(bad_ovl_fp), "SHATRANJ.NET": spxn_nets}),
+    )
+    for label, files in probe_fail_cases:
+        cpu, mem, cold_ram, paging, call, search, _, _ = start(slot0_files=files)
+        call("_computer_probe_net")
+        assert mem[sym["spxn_net_avail"]] == 0, label
+        if label in ("missing-OVL", "bad-OVL-fp"):
+            assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), (label, paging.xfs_log)
+        assert call("_computer_load") == 1, label
+        assert not paging.reserved_dyn and mem[sym["computer_dyn_count"]] == 0, label
+        assert mem[sym["computer_net_phase"]] == 0xFE, label
+        assert search(b_net2) == expect(tables, b_net2), label
+        assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), label
+        assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[7], label
+        assert_params(cpu, paging, 7)
+        assert mem[sym["computer_ovl_borrowed"]] == 0, label
+        assert call("_computer_unload") == 1, label
+        assert bytes(mem[0x9000:0xB000]) == cold_ram
+        paging.left()
+
+    # Case 4: <3 free RESERVEPAGE pages (2, 1, 0) at _computer_load -> clean FREEPAGE rollback, 0x5BFC=0, latched 0xFE.
+    for free_n in (2, 1, 0):
+        cpu, mem, cold_ram, paging, call, search, _, _ = start(extra_free_pages=free_n)
+        call("_computer_probe_net")
+        assert mem[sym["spxn_net_avail"]] == 1
+        assert call("_computer_load") == 1, f"load must fall back cleanly with {free_n} free pages"
+        assert not paging.reserved_dyn and mem[sym["computer_dyn_count"]] == 0, (free_n, paging.reserved_dyn)
+        assert len(paging.free_dyn_pool) == free_n, (free_n, paging.free_dyn_pool)
+        assert mem[sym["spxn_net_avail"]] == 0, free_n
+        assert mem[sym["computer_net_phase"]] == 0xFE, free_n
+        assert search(b_net2) == expect(tables, b_net2), free_n
+        assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), free_n
+        assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[7], free_n
+        assert_params(cpu, paging, 7)
+        assert call("_computer_unload") == 1
+        assert bytes(mem[0x9000:0xB000]) == cold_ram
+        paging.left()
+
+    # Case 5: Mid-game XFS READ error during phase switch (net 2 -> net 0) flips 0x5BFC 1->0, restores row 7 + 510, latches 0xFE.
+    cpu, mem, cold_ram, paging, call, search, _, _ = start()
+    call("_computer_probe_net")
+    assert mem[sym["spxn_net_avail"]] == 1 and call("_computer_load") == 1
+    assert search(b_net2) == expect(classic_engines[2], b_net2)
+    assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[2]
+    assert_params(cpu, paging, 2)
+    paging.xfs_counts.clear()
+    paging.xfs_fault = ("READ", "SHATRANJ.NET", 3)
+    assert search(b_net0) == expect(tables, b_net0), "phase-switch XFS READ error must fall back to tables"
+    assert mem[sym["spxn_net_avail"]] == 0, "0x5BFC did not flip 1 -> 0 on read error"
+    assert mem[sym["computer_net_phase"]] == 0xFE
+    assert mem[bridge["spxn_cur_l9"]] == SPXN_L9_DIV5[7]
+    assert_params(cpu, paging, 7)
+    paging.xfs_fault = None
+    assert search(b_net4) == expect(tables, b_net4)
+    assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), "latched 0xFE must not re-read SHATRANJ.NET"
+    assert call("_computer_unload") == 1
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+    print("[OK] Spectranext CX1.2 Suite B: 5-case fallback matrix (missing/short/C8/OVL/<3-pages/mid-game-err) + 0x5BFC ok")
+
+    # === SUITE C: Active 50 Hz IM2 during SETPAGEA/SETPAGEB & nnc_bank.inc in search & THINK ===
+    cpu, mem, cold_ram, paging, call, search, im2_stats, _ = start(
+        enable_im2=True, inject_im2=True, stub_think=True, level_byte=9
+    )
+    call("_computer_probe_net")
+    assert mem[sym["spxn_net_avail"]] == 1 and call("_computer_load") == 1
+    board_c = chess.Board(vectors.AFTER_E4)
+    mv0, sc0 = search(board_c)
+    assert (mv0, sc0) == expect(classic_engines[5], board_c), (mv0, sc0)
+    assert mem[symbols["nnc_di"]] == 0, mem[symbols["nnc_di"]]
+    assert im2_stats["setpage_a"] > 0 and im2_stats["setpage_b"] > 0 and im2_stats["nnc_bank"] > 0, im2_stats
+    assert im2_stats["rom_in"] >= 3, im2_stats
+
+    # Now drive THINK (_computer_think -> _computer_wait_frame slices -> _computer_search hit) with mid-SETPAGE IM2!
+    board_c.push_uci(mv0)
+    saved_snap = snapshot(board_c)
+
+    def sync_board(b):
+        snap = snapshot(b)
+        mem[bridge["NETCHESSZX_CHESS_BOARD"] : bridge["NETCHESSZX_CHESS_BOARD"] + 64] = snap[:64]
+        mem[bridge["_side_to_move"]] = snap[64]
+        mem[bridge["_castle_rights"]] = snap[65]
+        mem[bridge["_ep_square"]] = snap[66]
+
+    sync_board(board_c)
+    undo_stack = []
+
+    def trap_apply():
+        # cdecl right-to-left: push hl (undo); push de (move); call -> ret popped, so move is at sp+0.
+        mv_ptr = struct.unpack_from("<H", mem, cpu.sp)[0]
+        assert mv_ptr == bridge["ponder_move"], hex(mv_ptr)
+        mv_str = bytes(mem[mv_ptr : mv_ptr + 6]).split(b"\0")[0].decode("ascii")
+        undo_stack.append(board_c.copy())
+        board_c.push_uci(mv_str)
+        sync_board(board_c)
+        cpu.hl = 1
+
+    def trap_undo():
+        prev = undo_stack.pop()
+        board_c.set_fen(prev.fen())
+        sync_board(board_c)
+
+    think_traps = {
+        sym["_spectrum_board_apply_trusted_move_with_undo"]: trap_apply,
+        sym["_spectrum_board_undo_restore"]: trap_undo,
+    }
+    before_think_stats = dict(im2_stats)
+    # Run THINK slices: finish any 2-ply guess, then inject deliberate IM2 mid-SETPAGEA/B & nnc_quiet during reply!
+    think_inj = {"a": 2, "b": 2, "nnc": 2}
+    no_inj = {"a": 0, "b": 0, "nnc": 0}
+    for _ in range(120):
+        call("_computer_think", extra_traps=think_traps, inj_budget=no_inj)
+        st = mem[sym["ponder_state"]]
+        if st in (1, 3):
+            # Inject one targeted micro-race per slice during reply (state 3), then let 50 Hz frames progress.
+            if st == 3 and think_inj["a"] > 0:
+                slice_inj = {"a": 1, "b": 0, "nnc": 0}
+            elif st == 3 and think_inj["b"] > 0:
+                slice_inj = {"a": 0, "b": 1, "nnc": 0}
+            elif st == 3 and think_inj["nnc"] > 0:
+                slice_inj = {"a": 0, "b": 0, "nnc": 1}
+            else:
+                slice_inj = no_inj
+            before_slice = dict(im2_stats)
+            call("_computer_wait_frame", extra_traps=think_traps, inj_budget=slice_inj)
+            if im2_stats["setpage_a"] > before_slice["setpage_a"]:
+                think_inj["a"] -= 1
+            if im2_stats["setpage_b"] > before_slice["setpage_b"]:
+                think_inj["b"] -= 1
+            if im2_stats["nnc_bank"] > before_slice["nnc_bank"]:
+                think_inj["nnc"] -= 1
+            assert mem[symbols["nnc_di"]] == 0
+        if mem[sym["ponder_state"]] == 4:
+            break
+    assert mem[sym["ponder_state"]] == 4, mem[sym["ponder_state"]]
+    assert im2_stats["setpage_a"] >= before_think_stats["setpage_a"] + 2, (im2_stats, before_think_stats)
+    assert im2_stats["setpage_b"] >= before_think_stats["setpage_b"] + 2, (im2_stats, before_think_stats)
+    assert im2_stats["nnc_bank"] >= before_think_stats["nnc_bank"] + 2, (im2_stats, before_think_stats)
+
+    # Play the predicted move (ponder_move) and verify THINK hit returns bit-exact Classic CX1.2 answer.
+    guessed = bytes(mem[bridge["ponder_move"] : bridge["ponder_move"] + 6]).split(b"\0")[0].decode("ascii")
+    board_c.push_uci(guessed)
+    sync_board(board_c)
+    mv1, sc1 = search(board_c)
+    assert (mv1, sc1) == expect(classic_engines[5], board_c), (guessed, mv1, sc1)
+    assert mem[symbols["nnc_di"]] == 0
+    assert call("_computer_unload") == 1
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+    print(f"[OK] Spectranext CX1.2 Suite C: live IM2 inside SETPAGEA({im2_stats['setpage_a']})/SETPAGEB({im2_stats['setpage_b']})/nnc_bank({im2_stats['nnc_bank']}), {im2_stats['rom_in']} ROM-in 0x6E6E ticks, THINK hit {guessed}->{mv1}")
+
+    # === SUITE D: Full overlay restoration & lazy swap-in (P0..P16 byte-exact + 0 leaked RESERVEPAGE) ===
+    # D1: Multi-phase game (slots 5 -> 2 -> 0 -> 6) + THINK active -> _computer_unload -> P0..P16 byte-exact.
+    cpu, mem, cold_ram, paging, call, search, _, keys_held = start(enable_im2=True, stub_think=True, level_byte=9)
+    call("_computer_probe_net")
+    assert call("_computer_load") == 1
+    b_slot5 = chess.Board()
+    b_slot6, _ = next((b, s) for b, s in roots if s == 6)
+    for b, s in ((b_slot5, 5), (b_net2, 2), (b_net0, 0), (b_slot6, 6)):
+        assert search(b) == expect(classic_engines[s], b), s
+    assert call("_computer_unload") == 1
+    assert mem[sym["computer_ovl_borrowed"]] == 0
+    assert mem[sym["computer_dyn_count"]] == 0
+    assert mem[sym["computer_ram_swapped"]] == 0
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+
+    # D2: BREAK during active CX1.2 search (with P5..P10 borrowed) -> clean exit & full _computer_unload.
+    cpu, mem, cold_ram, paging, call, search, _, keys_held = start(enable_im2=True, level_byte=0)  # LEVEL 5 timed
+    call("_computer_probe_net")
+    assert call("_computer_load") == 1
+    keys_held["break"] = True
+    mv_brk, _ = search(chess.Board(vectors.AFTER_E4), allow_break=True)
+    keys_held["break"] = False
+    assert mem[sym["computer_ovl_borrowed"]] == 0x3F
+    assert call("_computer_unload") == 1
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+
+    # D3 & D4: Unmocked ovl_ensure_loaded lazy swap-in of P9 (ABOUT=12, STATUS=7) and P7/P8/P10 (19, 13, 11).
+    cpu, mem, cold_ram, paging, call, search, _, _ = start()
+    call("_computer_probe_net")
+    assert call("_computer_load") == 1
+    want_start = expect(classic_engines[5], b_slot5)
+    assert search(b_slot5) == want_start
+    assert mem[sym["computer_ovl_borrowed"]] == 0x3F and mem[sym["computer_net_phase"]] == 5
+
+    # D3: P9 cache eviction via ABOUT (12) and STATUS (7) preserves net phase & reloads with 0 SHATRANJ.NET reads!
+    for ovl_id, label in ((12, "ABOUT"), (7, "STATUS")):
+        assert mem[sym["ovl_atlas_page_of"] + ovl_id] == 9, (label, ovl_id)
+        mem[sym["ovl_id"]] = ovl_id
+        call("ovl_ensure_loaded")
+        assert not (cpu.f & 1), label
+        p9_raw = paging.raw_pages[9]
+        assert bytes(paging.pages[paging.base_page + 9][: len(p9_raw)]) == p9_raw, f"{label} P9 not restored"
+        assert mem[sym["computer_ovl_borrowed"]] == 0x2F, (label, hex(mem[sym["computer_ovl_borrowed"]]))
+        assert mem[sym["computer_net_phase"]] == 5, (label, mem[sym["computer_net_phase"]])
+        assert mem[bridge["spxn_net_pages"] + 1] == paging.eng_p0, label
+        # Next search reclaims P9 in-place with ZERO SHATRANJ.NET XFS reads and exact net-5 reply.
+        assert search(b_slot5) == want_start, label
+        assert not net_reads_for(paging.xfs_log, "SHATRANJ.NET"), f"{label} P9 eviction caused net reload"
+        assert mem[sym["computer_ovl_borrowed"]] == 0x3F
+
+    # D4: Net page eviction via RECOVERY (19 -> P7), FILEUI (13 -> P8), RESTORE (11 -> P10).
+    for ovl_id, page_idx, bit, label in (
+        (19, 7, 2, "RECOVERY"),
+        (13, 8, 3, "FILEUI"),
+        (11, 10, 5, "RESTORE"),
+    ):
+        assert mem[sym["ovl_atlas_page_of"] + ovl_id] == page_idx, (label, ovl_id)
+        mem[sym["ovl_id"]] = ovl_id
+        call("ovl_ensure_loaded")
+        assert not (cpu.f & 1), label
+        p_raw = paging.raw_pages[page_idx]
+        assert bytes(paging.pages[paging.base_page + page_idx][: len(p_raw)]) == p_raw, f"{label} P{page_idx} not restored"
+        assert mem[sym["computer_ovl_borrowed"]] == (0x3F & ~(1 << bit)), (
+            label, hex(mem[sym["computer_ovl_borrowed"]])
+        )
+        assert mem[sym["computer_net_phase"]] == 0xFF, (label, mem[sym["computer_net_phase"]])
+        assert mem[bridge["spxn_net_pages"] + 1] == paging.eng_p0, label
+        # Next search reloads net 5 cleanly from 0:SHATRANJ.NET and returns exact net-5 reply.
+        assert search(b_slot5) == want_start, label
+        net_evs = net_reads_for(paging.xfs_log, "SHATRANJ.NET")
+        assert sum(ev[2] for ev in net_evs if ev[0] == "READ") == SPXN_NET_SIZE, (label, net_evs)
+        assert mem[sym["computer_ovl_borrowed"]] == 0x3F and mem[sym["computer_net_phase"]] == 5
+
+    # D5: Fail-closed _computer_unload on 3rd page (P7) READ error -> retry reads only remaining P7..P10.
+    paging.xfs_counts.clear()
+    # Each page restore does 2 READs on SHATRANJ.OVL (4 B fingerprint + page payload): P5=#1,#2; P6=#3,#4; P7=#5,#6.
+    paging.xfs_fault = ("READ", "SHATRANJ.OVL", 6)
+    assert call("_computer_unload") == 0, "unload must fail closed on P7 READ error"
+    assert mem[sym["computer_ovl_borrowed"]] == 0x3C, hex(mem[sym["computer_ovl_borrowed"]])
+    assert mem[sym["computer_ram_swapped"]] == 1, "must not unswap cold RAM on failed unload"
+    assert mem[sym["computer_dyn_count"]] == 3, "must not free dyn pages before OVL restore completes"
+    for p in (5, 6):
+        assert bytes(paging.pages[paging.base_page + p][: len(paging.raw_pages[p])]) == paging.raw_pages[p]
+    paging.xfs_fault = None
+    assert call("_computer_unload") == 1, "retry unload must succeed"
+    ovl_opens = [ev for ev in paging.xfs_log if ev[0] == "OPEN" and ev[1] == "SHATRANJ.OVL"]
+    assert len(ovl_opens) == 4, f"retry must restore only remaining 4 pages P7..P10, got {len(ovl_opens)} opens"
+    assert mem[sym["computer_ovl_borrowed"]] == 0
+    assert mem[sym["computer_ram_swapped"]] == 0
+    assert mem[sym["computer_dyn_count"]] == 0
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+
+    # D6: Direct HTTPS launch (launch_slot=2) ALWAYS stages /SNXOVL.TMP + /SNXNET.TMP
+    # via controller cp ($3EF0 op 6) and NEVER reuses local flash 0:SHATRANJ.OVL or
+    # 0:SHATRANJ.NET (even when an identical install exists on slot 0). Also verifies
+    # lazy P9/P8 restore from /SNXOVL.TMP persists across a mid-game CX1.0 fallback.
+    atlas = (release / "Spectranext/SHATRANJ.OVL").read_bytes()
+    stale_ovl = bytearray(atlas)
+    stale_ovl[FINGERPRINT_OFFSET] ^= 0xFF
+    for label, s0 in (
+        ("empty slot 0", {}),
+        ("stale local OVL preserved", {"SHATRANJ.OVL": bytes(stale_ovl)}),
+        ("matching local install ignored", {"SHATRANJ.OVL": atlas, "SHATRANJ.NET": spxn_nets}),
+    ):
+        cpu, mem, cold_ram, paging, call, search, _, _ = start(
+            slot0_files=s0,
+            launch_slot=2,
+            remote_files={2: {"SHATRANJ.OVL": atlas, "SHATRANJ.NET": spxn_nets}},
+        )
+        call("_computer_probe_net")
+        assert mem[sym["spxn_net_avail"]] == 1, (label, mem[sym["spxn_net_avail"]])
+        assert mem[sym["spxn_direct_staged"]] == 1, (label, mem[sym["spxn_direct_staged"]])
+        cp_evs = [ev for ev in paging.xfs_log if ev[0] == "CP"]
+        assert [(ev[1], ev[2]) for ev in cp_evs] == [
+            ((2, "SHATRANJ.OVL", "/SNXOVL.TMP"), len(atlas)),
+            ((2, "SHATRANJ.NET", "/SNXNET.TMP"), len(spxn_nets)),
+        ], (label, cp_evs)
+        if "SHATRANJ.OVL" in s0:
+            assert paging.files["SHATRANJ.OVL"] == s0["SHATRANJ.OVL"], "must not overwrite local flash OVL"
+        assert call("_computer_load") == 1
+        assert search(b_slot5) == want_start, label
+        assert sum(ev[2] for ev in net_reads_for(paging.xfs_log, "/SNXNET.TMP") if ev[0] == "READ") == SPXN_NET_SIZE
+        # Must NEVER open local flash SHATRANJ.NET or SHATRANJ.OVL on Direct HTTPS.
+        assert not any(ev[0] == "OPEN" and ev[1] in ("SHATRANJ.OVL", "SHATRANJ.NET") for ev in paging.xfs_log), (label, paging.xfs_log)
+        # Lazy restore of P9 (ABOUT=12) and P8 (FILEUI=13) reads /SNXOVL.TMP, not SHATRANJ.OVL.
+        for ovl_id in (12, 13):
+            mem[sym["ovl_id"]] = ovl_id
+            call("ovl_ensure_loaded")
+            assert not (cpu.f & 1), (label, ovl_id)
+            assert any(ev[0] == "OPEN" and ev[1] == "/SNXOVL.TMP" for ev in paging.xfs_log), paging.xfs_log
+        assert search(b_slot5) == want_start, label
+        assert call("_computer_unload") == 1
+        assert bytes(mem[0x9000:0xB000]) == cold_ram
+        paging.left()
+
+    # Mid-game /SNXNET.TMP failure on Direct HTTPS (empty slot 0): spxn_net_avail flips
+    # 1 -> 0, but spxn_direct_staged stays 1 so P5..P10 restore still reads /SNXOVL.TMP.
+    cpu, mem, cold_ram, paging, call, search, _, _ = start(
+        slot0_files={},
+        launch_slot=2,
+        remote_files={2: {"SHATRANJ.OVL": atlas, "SHATRANJ.NET": spxn_nets}},
+    )
+    call("_computer_probe_net")
+    assert mem[sym["spxn_net_avail"]] == 1 and mem[sym["spxn_direct_staged"]] == 1
+    assert call("_computer_load") == 1
+    assert search(b_slot5) == want_start
+    paging.files.pop("/SNXNET.TMP", None)
+    assert search(b_net0) == expect(tables, b_net0)
+    assert mem[sym["spxn_net_avail"]] == 0
+    assert mem[sym["spxn_direct_staged"]] == 1
+    mem[sym["ovl_id"]] = 12
+    call("ovl_ensure_loaded")
+    assert not (cpu.f & 1)
+    assert call("_computer_unload") == 1
+    assert bytes(mem[0x9000:0xB000]) == cold_ram
+    paging.left()
+
+    # Direct HTTPS without SHATRANJ.NET on remote -> cp fails cleanly -> CX1.0 fallback,
+    # even when a matching local flash install exists on slot 0.
+    cpu, mem, cold_ram, paging, call, search, _, _ = start(
+        slot0_files={"SHATRANJ.OVL": atlas, "SHATRANJ.NET": spxn_nets},
+        launch_slot=2,
+        remote_files={2: {"SHATRANJ.OVL": atlas}},
+    )
+    call("_computer_probe_net")
+    assert mem[sym["spxn_net_avail"]] == 0
+    assert mem[sym["spxn_direct_staged"]] == 0
+    assert call("_computer_load") == 1
+    assert search(b_slot5) == expect(tables, b_slot5)
+    assert call("_computer_unload") == 1
+    paging.left()
+    print("[OK] Spectranext CX1.2 Suite D: multi-phase+BREAK unload, lazy P9/P7/P8/P10 swap-in, fail-closed P7 retry, isolated Direct HTTPS cp staging (P0..P16 + 0 leaks)")
+
+
 def check_opening_book(target, release):
     """Live opening book hits instantly on LEVEL 5, varies by FRAMES, and cancels THINK cleanly."""
     white_moves, black_moves = set(), set()
-    instant = 2 * FRAME + (Classic.net_copy if target is Classic and Classic.net else 0)
+    net_copy = (
+        Classic.net_copy if target is Classic and Classic.net
+        else Spectranext.net_copy if target is Spectranext and Spectranext.net
+        else 0
+    )
+    instant = 2 * FRAME + net_copy
     for fr in range(8):
         moves_w, _, _, _, searches_w = play(
             target, release, True, script=["e7e5", "g8f6"], level=5, start_frames=fr
@@ -2676,15 +4001,21 @@ def check_opening_book(target, release):
     for fr in range(8):
         build = ROOT_BUILD / target.folder
         sym = parse_map(build / "SHATRANJ.map")
+        if target is Spectranext:
+            sym.setdefault("spxn_net_avail", parse_map(build / "think_spxn_page.map")["spxn_net_avail"])
         cpu = z80.Z80Machine()
         mem = cpu.memory
         cpu.set_memory_block(sym["__CODE_head"], (build / "SHATRANJ_CODE.bin").read_bytes())
         paging = target(cpu, sym, release)
-        guard_writes(cpu, target.__name__, paging.engine_mapped, sym["_app_workspace"])
-        if target is Next:
-            cpu.set_input_callback(
-                lambda port: paging.registers[paging.select] if port == 0x253B else 255
-            )
+        if target is Spectranext:
+            spxn_guard_writes(cpu, paging, sym["_app_workspace"])
+            cpu.set_input_callback(lambda port: 255)
+        else:
+            guard_writes(cpu, target.__name__, paging.engine_mapped, sym["_app_workspace"])
+            if target is Next:
+                cpu.set_input_callback(
+                    lambda port: paging.registers[paging.select] if port == 0x253B else 255
+                )
         # Load via _computer_load, then call _computer_search on 1.e4 directly.
         done = 0x4000
         cpu.sp, cpu.iy = paging.sp, 0x5C3A
@@ -2731,6 +4062,9 @@ def check_opening_book(target, release):
                     cpu.pc = ret
             return cpu.l, ticks
 
+        if target is Spectranext:
+            call_fn(sym["_computer_probe_net"])
+            assert mem[sym["spxn_net_avail"]] == (1 if Spectranext.net else 0)
         assert call_fn(sym["_computer_load"])[0] == 1
         board = chess.Board()
         board.push_uci("e2e4")
@@ -2746,16 +4080,18 @@ def check_opening_book(target, release):
         black_moves.add(mv)
         if target is not Next:
             assert call_fn(sym["_computer_unload"])[0] == 1
+        if target is Spectranext:
+            paging.left()
     assert black_moves == {"e7e5", "c7c5", "c7c6", "e7e6"}, black_moves
     print(f"[OK] {target.__name__} opening book: White={sorted(white_moves)} Black(1.e4)={sorted(black_moves)} (<{instant / FRAME:.0f} frames)")
 
 
 def steady(target, ahead):
-    """Three polls come late after a move on the board. On Classic, three more
-    when it picks the net of THINK's reply; on Next CX+2.0 (H=128), up to two
-    more when an IM2 tick defers until root accumulator init (~237k T @ 28 MHz,
-    <= 0.43 frame) finishes for THINK's guess and reply."""
-    if target is Classic:
+    """Three polls come late after a move on the board. On Classic and Spectranext
+    CX1.2, three more come when nnc_root builds root accumulators for THINK's reply;
+    on Next CX+2.0 (H=128), up to two more when an IM2 tick defers until root
+    accumulator init (~237k T @ 28 MHz, <= 0.43 frame) finishes for THINK's guess and reply."""
+    if target in (Classic, Spectranext):
         return ahead[-7] < FRAME // 4 and ahead[-4] < FRAME * 3 // 10
     if target is Next:
         return ahead[-6] < FRAME // 4 and ahead[-4] < FRAME // 2
@@ -2772,7 +4108,7 @@ def check_think_timed(target, release):
     if plain_moves == moves:
         assert plain_ring == ring, "THINK changed the history of repeated positions"
     else:
-        assert target in (Classic, Next) and moves[:2] == plain_moves[:2], (target.__name__, moves, plain_moves)
+        assert moves[:2] == plain_moves[:2], (target.__name__, moves, plain_moves)
         assert ring[9:18] == plain_ring[9:18], "THINK corrupted pre-divergence cx_ring history"
         assert ring[18:] == b"\x00" * (len(ring) - 18), "THINK leaked extra cx_ring entries"
         assert all(ring[i : i + 3] != b"\x00\x00\x00" for i in range(0, 18, 3)), ring[:18].hex()
@@ -2802,7 +4138,7 @@ def check_think(target, release, reference):
     if target is Next:
         assert ahead[-1] < FRAME // 4, (ahead[-8:], idle[-8:])
     else:
-        most = FRAME * 3 // 5 if target is Classic else FRAME // 2
+        most = FRAME * 3 // 5 if target is Classic else FRAME * 2 // 3
         assert steady(target, ahead) and ahead[-1] < most, (ahead[-8:], idle[-8:])
         assert ahead[-1] - idle[-1] < FRAME // 4, (ahead[-8:], idle[-8:])
     # A search that ends right before the interrupt must not lose it.

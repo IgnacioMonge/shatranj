@@ -6,7 +6,9 @@
 /* Host declarations shared by the SDK mocks and independent overlay checks. */
 #define SPXN_OK          0
 #define SPXN_EROM       -1
+#define SPXN_EPOLLIN    -5
 #define SPXN_EINVAL     -6
+#define SPXN_EPROTO     -7
 #define SPXN_ESENDSTALL -8
 #define SPXN_POLLCON     1
 #define SPXN_POLLHUP     2
@@ -45,6 +47,8 @@ struct spxudp_socket {
     uint8_t fd;
     uint8_t open;
     uint8_t poll_in;
+    uint8_t unread;
+    uint16_t left;
 };
 
 #define SPXTIME_SNTP_PACKET_SIZE 48u
@@ -92,6 +96,7 @@ int16_t spxn_connect(const uint8_t *ip4be, uint16_t port);
 void spxn_close(void);
 int16_t spxn_send_all(const void *buffer, uint16_t length,
                       uint16_t zero_budget);
+void spxtime_idle(void);
 int16_t spxtime_sntp(const struct spxtime_request *request);
 int16_t spxtime_parse_sntp(const uint8_t *packet, uint16_t length,
                            struct spxtime_result *out);

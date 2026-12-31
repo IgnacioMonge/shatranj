@@ -24,9 +24,16 @@ ENDIF
 IFNDEF NNC_NETS
 NNC_NETS    EQU 1                           ; 3: a net of its own for up to 16 pieces at the root, 17 to 24, and more
 ENDIF
+IFNDEF NNC_CACHE_4K
+NNC_CACHE_4K EQU 0                          ; 1: single 4 KiB cache page at NNC_WIN+0x1000..+0x1FFF (1,016 slots)
+ENDIF
+IFNDEF NNC_MARK
+NNC_MARK    EQU 0x3843                      ; "C8": bank code/ABI version at NNC_INFO+2 (0x3853 "S8" on Spectranext)
+ENDIF
 ASSERT NNC_BASE == 0x20 || NNC_BASE == 0x10
 ASSERT NNC_NETS == 1 || NNC_NETS == 3 && NNC_WIDE == 2
-ASSERT NNC_CACHE == 0 || (NNC_NETS == 1 && NNC_BANK + NNC_WIDE <= NNC_CACHE_FIRST && (NNC_CACHE_FIRST & 1) == 1)
+ASSERT NNC_CACHE == 0 || (NNC_NETS == 1 && NNC_BANK + NNC_WIDE <= NNC_CACHE_FIRST && (NNC_CACHE_4K || (NNC_CACHE_FIRST & 1) == 1))
+ASSERT NNC_CACHE_4K == 0 || NNC_CACHE == 1
 NNC_END     EQU NNC_SLOT_BASE + NNC_WIDE
 NNC_WIN     EQU NNC_BASE * 256
 NNC_WIN_END EQU NNC_WIN + 8192
@@ -148,8 +155,20 @@ ENDIF
 IF NNC_CACHE == 3
     jr nc,nc_bypass               ; QS (S_LEFT <= 0): skip cache
 ENDIF
-    ; Direct-mapped 4-byte cache in two 8 KiB banks (NNC_STAMP..NNC_STAMP+3 reserved for header/stamp).
+    ; Direct-mapped 4-byte cache (two 8 KiB banks, or single 4 KiB page at NNC_WIN+0x1000 when NNC_CACHE_4K=1).
     ; Slot: [0]=tag_hi (!=0), [1]=tag_lo, [2]=score_lo, [3]=score_hi. Clear [0]=0 first, commit [0]=tag_hi last.
+IF NNC_CACHE_4K
+    ld a,(ix+S_ZK+1)
+    and 0x0f
+    or NNC_BASE + 0x10            ; upper 4 KiB half of NNC_WIN
+    ld h,a
+    ld a,(ix+S_ZK)
+    and 0xfc
+    cp 0xf8
+    jr nz,nc_nh
+    res 3,h                       ; avoid NNC_STAMP..NNC_STAMP+3 (1,016 reachable entries)
+nc_nh:
+ELSE
     ld a,(ix+S_ZK+1)
     and 0x1f
 IF (NNC_BASE & 0x1f) == 0
@@ -169,6 +188,7 @@ ELSE
     res 3,h                       ; avoid NNC_STAMP..NNC_STAMP+3 when NNC_BASE is not 8 KiB-aligned
 ENDIF
 nc_nh:
+ENDIF
     ld l,a
     ld e,(ix+S_ZK+2)
     ld a,(ix+S_ZK+3)
@@ -177,10 +197,14 @@ nc_nh:
     inc a                         ; non-zero tag_hi so zeroed empty slots never hit
 nc_nz:
     ld d,a
+IF NNC_CACHE_4K
+    CX_HAL_NET_CACHE_MAP
+ELSE
     ld a,c
     and 1
     CX_HAL_NET_CACHE_MAP
     ld c,a
+ENDIF
     ld a,(hl)
     cp d
     jr nz,nc_miss
@@ -200,6 +224,15 @@ nc_m1:
     dec l
 nc_miss:
 IF NNC_CACHE == 1
+IF NNC_CACHE_4K
+    push hl
+    push de
+    call nnc_net                  ; BC' = net, or minus the net if NNC_WIDE is even
+    exx                           ; active BC = net score (cache hit already leaves it in BC)
+    pop de
+    pop hl
+    CX_HAL_NET_CACHE_MAP
+ELSE
     ld a,c
     push af
     push hl
@@ -210,6 +243,7 @@ IF NNC_CACHE == 1
     pop hl
     pop af
     CX_HAL_NET_MAP
+ENDIF
     ld (hl),0                     ; invalidate before writing payload (safe if THINK cancels mid-store)
     inc l
     ld (hl),e
@@ -973,7 +1007,7 @@ ENDIF
 nr_bank:
     CX_HAL_NET_MAP
     ld hl,(NNC_INFO + 2)
-    ld de,0x3843                  ; "C8": also the version of the code in the bank
+    ld de,NNC_MARK                ; "C8" (Classic) / "S8" (Spectranext): bank code/ABI version
     or a
     sbc hl,de
     jp nz,nr_absent
@@ -1029,9 +1063,15 @@ nc_wipe:
     dec c
     ld (NNC_STAMP),bc             ; no magic while it is wiped, and the bank's number where an NMI looks for it
     exx
+IF NNC_CACHE_4K
+    ld hl,NNC_WIN + 0x1000
+    ld de,NNC_WIN + 0x1001
+    ld bc,NNC_STAMP - (NNC_WIN + 0x1000) - 1
+ELSE
     ld hl,NNC_WIN
     ld de,NNC_WIN + 1
     ld bc,NNC_STAMP - NNC_WIN - 1
+ENDIF
     ld (hl),l
     ldir
     ld l,(NNC_STAMP + 4) & 255    ; the header at NNC_STAMP..NNC_STAMP+3 stays
@@ -1044,9 +1084,11 @@ nc_wipe:
     ld (NNC_CRC),de               ; 16-bit (net, mir_w, mir_b) stamp at NNC_CRC
     ld (NNC_STAMP),bc             ; and last, 'C' at NNC_STAMP, with bank shadow at NNC_STAMP+1
 nc_b_ok:
+IF NNC_CACHE_4K == 0
     inc b
     bit 0,b                       ; first->second (bit 0 = 0, loop); second->done (bit 0 = 1)
     jr z,nc_chk_b
+ENDIF
 ENDIF
     ld a,0x3e                     ; LD A,n
     ld (nnc_gate),a

@@ -311,6 +311,7 @@ int main(void)
 #define EXPECTED_ENGINE "CX+2.0"
 #elif defined(NETCHESSZX_SPECTRANEXT)
 #define EXPECTED_ENGINE "CX1.0"
+    netchesszx_spxn_net_avail_host = 0u;
 #else
 #define EXPECTED_ENGINE "CX1.2"
 #endif
@@ -329,6 +330,19 @@ int main(void)
                   SPECTRUM_STATUS_PLATFORM_COMPUTER,
                   "SHATRANJ (" EXPECTED_ENGINE " LEVEL 9) VS ABCDEFGHIJ",
                   "computer, highest level");
+#ifdef NETCHESSZX_SPECTRANEXT
+    netchesszx_spxn_net_avail_host = 1u;
+    expect_status(STATUS_PHASE_GAME,
+                  SPECTRUM_STATUS_PLATFORM_COMPUTER,
+                  "SHATRANJ (CX1.2 LEVEL 9) VS ABCDEFGHIJ",
+                  "computer, CX1.2 active when SHATRANJ.NET is available");
+    netchesszx_cpu_level = 0u;
+    expect_status(STATUS_PHASE_CONNECTION_SETUP,
+                  SPECTRUM_STATUS_PLATFORM_COMPUTER,
+                  "SHATRANJ (CX1.2 LEVEL 5) VS ABCDEFGHIJ",
+                  "computer, CX1.2 level 5");
+    netchesszx_spxn_net_avail_host = 0u;
+#endif
     expect_status(STATUS_PHASE_CONNECTION_SETUP,
                   NETCHESS_PLAT_UNKNOWN,
                   "CONNECTION SETUP",

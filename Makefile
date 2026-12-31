@@ -522,7 +522,7 @@ COMPUTER_BIN := $(BUILD_DIR)/computer.bin
 COMPUTER_INC := $(BUILD_DIR)/cx5_$(if $(filter spectranext,$(NET_BACKEND)),spxn,classic).inc
 RESIDENT_INCLUDE_DEPS += $(COMPUTER_INC) asm/spectrum/computer_level.inc
 ATLAS_BINDING_PATHS += tools/build_cx5.py $(COMPUTER_BIN)
-ATLAS_BINDING_DEPS += $(COMPUTER_BIN)
+ATLAS_BINDING_DEPS += tools/build_cx5.py $(COMPUTER_BIN)
 endif
 RESIDENT_INCLUDE_DEPS += $(AUDIO_ASM) asm/spectrum/setup_state.inc asm/spectrum/timer_roll.asm asm/spectrum/taboption.asm asm/spectrum/timer_roll_layout.inc
 RESIDENT_INCLUDE_DEPS += asm/app/overlay_layout.inc asm/esxdos/classic_bank_layout.inc asm/esxdos/classic_div_layout.inc asm/app/turn_stats_layout.inc
@@ -629,7 +629,7 @@ SPXN_RESIDENT_OBJS := $(BUILD_DIR)/spxn.o \
                       $(BUILD_DIR)/spxn_rom.o \
                       $(BUILD_DIR)/xfs_loader_spectranext.o
 SPXN_RESIDENT_LINK_OBJS := $(notdir $(SPXN_RESIDENT_OBJS))
-SPXN_CLOCK_C := $(SPXN_DIR_ABS)/spxudp.c $(SPXN_DIR_ABS)/spxtime.c
+SPXN_CLOCK_C := $(SPXN_DIR_ABS)/spxudp.c $(SPXN_DIR_ABS)/lib/spxtime/spxtime_parse_sntp.c
 SPXN_CLOCK_HEADERS := $(SPXN_DIR_ABS)/spxudp.h \
                       $(SPXN_DIR_ABS)/spxtime.h \
                       $(SPXN_DIR_ABS)/spxn_rom.h \
@@ -661,6 +661,7 @@ ATLAS_BINDING_DEPS += $(SPXN_RESIDENT_C) $(SPXN_RESIDENT_ASM) \
                       $(SPXN_DRIVER_MEMBERS) packaging/spectranext/driver.rev
 # VIEW 3D uses two pages after the overlays; CX5 relac uses free OVL page tail.
 ATLAS_TAIL_ARGS = --tail-pages 2 --tail-image $(BUILD_DIR)/$(ZX_NAME)_3D.bin --relac-reserve 2388 --borrowed-out $(BUILD_DIR)/$(ZX_NAME)_BORROWED.bin
+ZX_NET := $(RELEASE_DIR)/$(ZX_NAME).NET
 ATLAS_BINDING_PATHS += tools/gen_ula_3d_kernel.py tools/ula_3d_assets.py tools/ula_3d_sheet.py assets/spectrum/board3d
 ATLAS_BINDING_DEPS += tools/gen_ula_3d_kernel.py tools/ula_3d_assets.py tools/ula_3d_sheet.py $(wildcard assets/spectrum/board3d/*)
 ESX_COMMON_ASM :=
@@ -1678,6 +1679,9 @@ else
 tap: $(ZX_TAP)
 tap: $(ZX_OVL)
 tap: $(ZX_DAT)
+ifneq ($(ZX_NET),)
+tap: $(ZX_NET)
+endif
 endif
 
 tap-divmmc:
@@ -2082,8 +2086,8 @@ ULA3D_DEPS := tools/gen_ula_3d_kernel.py tools/ula_3d_assets.py tools/ula_3d_she
               $(wildcard assets/spectrum/board3d/*)
 ifneq ($(COMPUTER_BIN),)
 CLASSIC_RELAC_BIN := $(BUILD_DIR)/cx5_classic_relac.bin
-$(COMPUTER_BIN): $(COMPUTER_SRC) tools/gen_overlay_defs.py FORCE | $(BUILD_DIR)
-	"$(PYTHON)" tools/build_cx5.py $@ --target $(if $(filter spectranext,$(NET_BACKEND)),spectranext,classic) --include $(COMPUTER_INC) $(if $(filter spectranext,$(NET_BACKEND)),,--relac $(CLASSIC_RELAC_BIN) --net $(ZX_NET)) $(CX5_FLAGS)
+$(COMPUTER_BIN): $(COMPUTER_SRC) tools/gen_overlay_defs.py FORCE | $(BUILD_DIR) $(RELEASE_DIR)
+	"$(PYTHON)" tools/build_cx5.py $@ --target $(if $(filter spectranext,$(NET_BACKEND)),spectranext,classic) --include $(COMPUTER_INC) $(if $(filter spectranext,$(NET_BACKEND)),,--relac $(CLASSIC_RELAC_BIN)) --net $(ZX_NET) $(CX5_FLAGS)
 $(COMPUTER_INC): $(COMPUTER_BIN) ;
 $(CLASSIC_RELAC_BIN): $(COMPUTER_BIN) ;
 ifneq ($(ZX_NET),)
@@ -2137,10 +2141,16 @@ SPXN_THINK_ASM := asm/spectrum/think_spxn_page.asm
 SPXN_THINK_DEFS := $(BUILD_DIR)/spxn_think_defs.asm
 SPXN_THINK_BIN := $(BUILD_DIR)/think_spxn_page.bin
 SPXN_THINK_SYMBOLS := spxn_resume spxn_pause spxn_driver spxn_call spxn_relac_page_slot _spxn_overlay_page_table ponder_state ponder_undo ponder_move _side_to_move _castle_rights _ep_square _netchesszx_cpu_level _spectrum_gui_side_panels_visible_state
-$(ZX_DAT): $(BUILD_DAT) $(ZX_TAP) $(COMPUTER_BIN) $(ZX_OVL) $(SPXN_THINK_ASM) $(THINK_RING) $(THINK_CORE) $(OPENING_BOOK_INC) $(OPENING_BOOK_BIN) $(COMPUTER_INC) | $(RELEASE_DIR)
+SPXN_CPU_IO_ASM := asm/spectrum/spxn_cpu_io.asm
+SPXN_CPU_IO_DEFS := $(BUILD_DIR)/spxn_cpu_io_defs.asm
+SPXN_CPU_IO_BIN := $(BUILD_DIR)/spxn_cpu_io.bin
+SPXN_CPU_IO_SYMBOLS := _spxn_overlay_page_table ovl_filename ovl_atlas_cx12_offsets ovl_verify_fingerprint ovl_spxn_retry_if_space spxn_open_slot0 spxn_read_tt spxn_copy_tt_to_page _esx_fclose _spxn_xfs_fseek24
+$(ZX_DAT): $(BUILD_DAT) $(ZX_TAP) $(COMPUTER_BIN) $(ZX_OVL) $(SPXN_THINK_ASM) $(SPXN_CPU_IO_ASM) $(THINK_RING) $(THINK_CORE) $(OPENING_BOOK_INC) $(OPENING_BOOK_BIN) $(COMPUTER_INC) tools/build_cx5.py tools/gen_next_graphics_defs.py asm/spectrum/computer_level.inc asm/spectrum/computer_spxn_stage.inc | $(RELEASE_DIR)
 	"$(PYTHON)" tools/gen_next_graphics_defs.py $(BUILD_DIR)/$(ZX_NAME).map $(SPXN_THINK_SYMBOLS) > $(SPXN_THINK_DEFS)
 	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(SPXN_THINK_BIN) $(SPXN_THINK_ASM)
-	"$(PYTHON)" tools/build_cx5.py $@ --cartridge-dat $(BUILD_DAT) $(COMPUTER_BIN) $(ZX_OVL) $(SPXN_THINK_BIN) --borrowed $(BUILD_DIR)/$(ZX_NAME)_BORROWED.bin
+	"$(PYTHON)" tools/gen_next_graphics_defs.py $(BUILD_DIR)/$(ZX_NAME).map $(SPXN_CPU_IO_SYMBOLS) > $(SPXN_CPU_IO_DEFS)
+	$(ZX_Z80ASM) -b -m -I=$(BUILD_DIR) -O=$(BUILD_DIR) -o=$(SPXN_CPU_IO_BIN) $(SPXN_CPU_IO_ASM)
+	"$(PYTHON)" tools/build_cx5.py $@ --cartridge-dat $(BUILD_DAT) $(COMPUTER_BIN) $(ZX_OVL) $(SPXN_THINK_BIN) --borrowed $(BUILD_DIR)/$(ZX_NAME)_BORROWED.bin --cpu-io $(SPXN_CPU_IO_BIN)
 else
 $(ZX_DAT): $(BUILD_DAT) | $(RELEASE_DIR)
 	cp -f $(BUILD_DAT) $(ZX_DAT)

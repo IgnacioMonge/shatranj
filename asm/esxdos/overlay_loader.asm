@@ -30,6 +30,12 @@ PUBLIC _spectrum_spxn_frame_wait
 PUBLIC spectrum_spxn_frame_woke
 PUBLIC _spxn_rom_held
 PUBLIC _spxn_dat_id
+PUBLIC spxn_copy_tt_to_page
+PUBLIC spxn_read_tt
+PUBLIC ovl_spxn_wait_space_up
+PUBLIC ovl_spxn_retry_if_space
+PUBLIC ovl_spxn_page_total
+PUBLIC ovl_filename
 ENDIF
 PUBLIC _spectrum_overlay_context
 PUBLIC ovl_close_overlay_file
@@ -68,6 +74,7 @@ EXTERN _spxn_dat_bind
 EXTERN _spxn_dat_release
 EXTERN _spxn_xfs_firmware_probe
 EXTERN _spxn_xfs_init
+EXTERN _spxn_xfs_fseek24
 EXTERN _spectrum_input_frame_tick
 EXTERN _spectrum_audio_step
 EXTERN asm_z80_push_di
@@ -85,6 +92,8 @@ _overlay_code_slot EQU 0x2000
 _spxn_overlay_page_table EQU 0x6800
 spxn_pagein EQU 0x3FF9
 spxn_pageout EQU 0x007C
+spxn_push_page_a EQU 0x3E81
+spxn_pop_page_a EQU 0x3E84
 spxn_set_page_b EQU 0x3E36
 spxn_push_page_b EQU 0x3E87
 spxn_pop_page_b EQU 0x3E8A
@@ -113,6 +122,11 @@ ENDIF
 IFDEF NETCHESSZX_SPECTRANEXT
 IF ovl_atlas_page_count > 32
     ERROR "Spectranext page table holds 32 pages"
+ENDIF
+IFDEF ovl_atlas_cx12_count
+INCLUDE "asm/spectrum/computer_spxn_stage.inc"
+INCLUDE "cx5_spxn.inc"
+EXTERN _computer_cancel
 ENDIF
 IFDEF NETCHESSZX_ULA_3D
 ; The ULA 3D kernel is the atlas tail: two pages the preload reserves and
@@ -355,12 +369,13 @@ IFDEF NETCHESSZX_SPECTRANEXT
     xor a
     ld (hl), a
     ldir
-    ld (_spxn_rom_held), a
     call _spxn_xfs_init
 ENDIF
     push ix
     push iy
+IFNDEF NETCHESSZX_SPECTRANEXT
     call ovl_close_overlay_file
+ENDIF
     ld hl, asset_filename
 IFDEF NETCHESSZX_SPECTRANEXT
     ; Launch mount first (direct HTTP(S) start); an installed package lives
@@ -369,11 +384,11 @@ IFDEF NETCHESSZX_SPECTRANEXT
     jr nc, assets_dat_open
     ld a, (ovl_xfs_ready)
     dec a
-    jp nz, assets_fail
+    jr nz, assets_fail_release
     call _spxn_xfs_select_slot0
     ld hl, asset_filename
     call ovl_xfs_open_readonly
-    jp c, assets_fail
+    jr c, assets_fail_release
 assets_dat_open:
     ld a, (_esx_handle)
     ld (_spxn_dat_id), a
@@ -405,20 +420,18 @@ assets_spxn_done:
     jp _spectrum_overlay_exec_cached
 assets_fail_close:
     call ovl_close
-    jp assets_spxn_dat_retry
-assets_fail_release:
-    call _spxn_dat_release
-    jp assets_fail
-SECTION code_user
-assets_spxn_dat_retry:
     call ovl_spxn_retry_if_space
-    jp c, assets_fail_release
+    jr c, assets_fail_release
     ld hl, 0
     ld de, asset_load_addr
     ld bc, asset_load_size
     call ovl_dat_read
-    jp c, assets_fail_release
-    jp assets_spxn_preload
+    jr c, assets_fail_release
+    jr assets_spxn_preload
+assets_fail_release:
+    call _spxn_dat_release
+    jp assets_fail
+SECTION code_user
 ENDIF
 ENDIF
 assets_success:
@@ -689,8 +702,16 @@ IFDEF NETCHESSZX_SPECTRANEXT
     cp ovl_atlas_count
     jr nc, ovl_spxn_not_ready
     ld (_spectrum_overlay_loaded_id), a
+IFDEF ovl_atlas_cx12_count
+    ld e, a
+    ld a, (computer_ovl_borrowed)
+    or a
+    ret z
+    jp ovl_spxn_maybe_restore
+ELSE
     or a
     ret
+ENDIF
 ovl_spxn_not_ready:
     scf
     ret
@@ -887,9 +908,6 @@ ovl_verify_atlas:
     ld hl, _overlay_scratch_base + ovl_atlas_fingerprint_offset
     jp ovl_verify_fingerprint
 SECTION code_user
-IFDEF NETCHESSZX_SPECTRANEXT
-PUBLIC ovl_spxn_wait_space_up
-ENDIF
 PUBLIC ovl_verify_fingerprint
 ovl_verify_fingerprint:                 ; HL = four bytes, CF unless they match
     ld de, ovl_verify_atlas_expected
@@ -1240,6 +1258,113 @@ ovl_spxn_retry_if_space:
     call ovl_spxn_wait_space_up
     or a
     ret
+
+ovl_spxn_page_total:
+    DEFB ovl_atlas_page_count
+
+; Read BC bytes from active _esx_handle into TT staging (0xE500).
+; Out: CF=0 ok (BC preserved), CF=1 error. Preserves IX, IY.
+spxn_read_tt:
+    push ix
+    ld a, (_esx_handle)
+    ld ix, 0xe500
+    call ovl_read_chunked
+    pop ix
+    ret
+
+; Copy BC bytes (1..4096) from TT staging (0xE500) to cartridge SRAM page A
+; mapped in Page A (0x1000). Runs unpaged (cart OUT, IM1, EI). Preserves IX, IY.
+spxn_copy_tt_to_page:
+    push iy
+    push af
+    push bc
+    di
+    call spxn_pagein
+    pop bc
+    pop af
+    call spxn_push_page_a
+    ld hl, 0xe500
+    ld de, 0x1000
+    ldir
+    call spxn_pop_page_a
+    call spxn_pageout
+    pop iy
+    ei
+    ret
+
+IFDEF ovl_atlas_cx12_count
+PUBLIC ovl_spxn_restore_all_borrowed
+PUBLIC ovl_atlas_cx12_offsets
+ASSERT spxn_eng_p1 = spxn_eng_p0 + 1
+ASSERT ovl_atlas_cx12_lengths = ovl_atlas_cx12_offsets + ovl_atlas_cx12_count * 2
+
+; Check whether ovl_id (in E) lives in a currently borrowed CX1.2 page (P5..P10).
+; Runs in ovl_ensure_loaded before PAGEIN (cart OUT, IM1, EI, IX/IY saved by caller).
+; Calls spxn_ovl_restore_page staged in ROWS tail (0x6B59) while GAME: CPU owns it.
+ovl_spxn_maybe_restore:
+    ld d, 0
+    ld hl, ovl_atlas_page_of
+    add hl, de
+    ld a, (hl)
+    sub ovl_atlas_cx12_first
+    ccf
+    ret nc                              ; page < 5 -> CF=0
+    cp ovl_atlas_cx12_count
+    ret nc                              ; page >= 11 -> CF=0
+    ld b, a                             ; B = idx (0..5)
+    inc a
+    ld c, 0
+    scf
+osmr_sh:
+    rl c
+    dec a
+    jr nz, osmr_sh                      ; C = 1 << idx
+    ld a, (computer_ovl_borrowed)
+    and c
+    ret z                               ; not borrowed -> CF=0
+    push bc
+    call _computer_cancel
+    pop bc
+    ; Golden invariant: point bank 0 Page B at Engine Page 0 (0x2892 = 0xDD33 != "S8")
+    ; whenever any P5..P10 page is un-borrowed so nnc_root exits immediately.
+    ld a, (spxn_eng_p0)
+    ld (spxn_net_pages + 1), a
+    ; Evicting P9 (4 KiB cache) keeps net weights intact; evicting a net page
+    ; invalidates only an active net phase (0..5), never slot 6 or fallback (0xFE).
+    ld a, b
+    cp ovl_atlas_cx12_cache_page - ovl_atlas_cx12_first
+    jr z, osmr_restore
+    ld a, (computer_net_phase)
+    cp 6
+    jr nc, osmr_restore
+    ld a, 0xff
+    ld (computer_net_phase), a
+osmr_restore:
+    jp spxn_cpu_io_base + spxn_ovl_restore_at
+
+; Restore all currently borrowed P5..P10 pages from 0:SHATRANJ.OVL.
+; Clears each bit only on full success so BREAK retries only remaining pages.
+; Preserves IX, IY (spxn_read_tt preserves IX).
+ovl_spxn_restore_all_borrowed:
+    ld b, 0
+    ld c, 1
+osrab_loop:
+    ld a, (computer_ovl_borrowed)
+    and c
+    jr z, osrab_next
+    push bc
+    call spxn_cpu_io_base + spxn_ovl_restore_at
+    pop bc
+    ret c
+osrab_next:
+    sla c
+    inc b
+    ld a, b
+    cp ovl_atlas_cx12_count
+    jr nz, osrab_loop
+    or a
+    ret
+ENDIF
 ENDIF
 
 ; A=handle, IX=destination, BC=length. Classic reads the whole length with one
@@ -1455,25 +1580,9 @@ ENDIF
 
 IFDEF NETCHESSZX_SPECTRANEXT
 SECTION spxn_boot
-ENDIF
-IFDEF NETCHESSZX_CLASSIC_BOOT
-ovl_filename:
-asset_filename:
-_asset_filename:
-    DEFM "SHATRANJ.TAP"
-    DEFB 0
-_asset_tap_known:
-    DEFB 0                     ; fallback name alone never authorizes an update
-ELSE
-ovl_filename:
-    DEFM "SHATRANJ.OVL"
-    DEFB 0
-
 asset_filename:
     DEFM "SHATRANJ.DAT"
     DEFB 0
-ENDIF
-IFDEF NETCHESSZX_SPECTRANEXT
 ; Bind retained SHATRANJ.DAT at 0x7DFC, verify its 4-byte atlas fingerprint,
 ; and leave the borrow open at 0x7E00 (borrowed pages 0..4). CF on error.
 ovl_spxn_dat_bind_verify:
@@ -1495,4 +1604,23 @@ spxn_dat_verify_fail:
     scf
     ret
 SECTION code_user
+ENDIF
+
+IFDEF NETCHESSZX_CLASSIC_BOOT
+ovl_filename:
+asset_filename:
+_asset_filename:
+    DEFM "SHATRANJ.TAP"
+    DEFB 0
+_asset_tap_known:
+    DEFB 0                     ; fallback name alone never authorizes an update
+ELSE
+ovl_filename:
+    DEFM "SHATRANJ.OVL"
+    DEFB 0
+IFNDEF NETCHESSZX_SPECTRANEXT
+asset_filename:
+    DEFM "SHATRANJ.DAT"
+    DEFB 0
+ENDIF
 ENDIF

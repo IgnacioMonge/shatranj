@@ -177,7 +177,7 @@ def test_option_rows_show_their_label_and_one_value() -> None:
         r'^mc_list_engine:\s*IFDEF NETCHESSZX_NEXT\s*'
         r'DEFB "CORE", 0, "CX\+2\.0", 0\s*ELSE\s*'
         r'IFDEF NETCHESSZX_SPECTRANEXT\s*'
-        r'DEFB "CORE", 0, "CX1\.0", 0\s*ELSE\s*'
+        r'DEFB "CORE", 0, "CX1\.0", 0, "CX1\.2", 0\s*ELSE\s*'
         r'DEFB "CORE", 0, "CX1\.2", 0\s*ENDIF\s*ENDIF',
         MENU,
         re.MULTILINE,
@@ -213,6 +213,9 @@ def test_option_values_fit_after_their_focus_markers() -> None:
         if row == "ROW_LINK1":
             # Spectranext's list (read here) adds MATCH; mc_load counts it.
             assert count == 2 and len(values) == 3, row
+        elif row == "ROW_ENGINE":
+            # Spectranext's list (read here) holds CX1.0 and CX1.2 (read-only).
+            assert count == 1 and len(values) == 2, row
         elif row == "ROW_SET":
             assert count == len(values) == 3, row
         else:
@@ -253,6 +256,9 @@ def test_option_values_fit_after_their_focus_markers() -> None:
     # Spectranext's third LINK value follows the firmware.
     load = MENU[MENU.index("mc_load:") : MENU.index("mc_values:")]
     assert "LINK_MATCH_OK" in load
+    # Spectranext's read-only CORE value follows SPXN_NET_AVAIL (0x5BFC).
+    values_block = MENU[MENU.index("mc_values:") : MENU.index("mc_values_audio:")]
+    assert "SPXN_NET_AVAIL" in values_block
 
 
 def test_shared_lines_repaint_together_and_clear_below() -> None:

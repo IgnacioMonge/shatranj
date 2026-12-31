@@ -11,7 +11,7 @@ def main():
     output = root / "build/spectranext-direct"
     package = json.loads((output / "package.json").read_text())
     entries = {item["name"]: item for item in package["files"]}
-    assert set(entries) == {"boot.zx", "SHATRANJ.tap", "SHATRANJ.DAT", "SHATRANJ.OVL"}
+    assert set(entries) == {"boot.zx", "SHATRANJ.tap", "SHATRANJ.DAT", "SHATRANJ.OVL", "SHATRANJ.NET"}
     for name, item in entries.items():
         data = (output / name).read_bytes()
         assert len(data) == item["size"], name

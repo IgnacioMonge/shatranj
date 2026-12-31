@@ -34,6 +34,16 @@ static char status_line_ovl[SPECTRUM_OVL_STATUS_LINE_SIZE];
 
 #define STATUS_LINE_END (status_line_ovl + SPECTRUM_OVL_STATUS_LINE_TEXT_SIZE)
 
+#ifdef NETCHESSZX_SPECTRANEXT
+#ifdef NETCHESSZX_HOST_TEST
+static uint8_t netchesszx_spxn_net_avail_host;
+#define STATUS_SPXN_NET_AVAIL() (netchesszx_spxn_net_avail_host)
+#else
+#define STATUS_SPXN_NET_AVAIL() \
+    (*(const volatile uint8_t *)NETCHESSZX_LOWRAM_SPXN_NET_AVAIL_ADDR)
+#endif
+#endif
+
 /* SpectraNext keeps the C below for its MATCH endpoint. */
 #if STATUS_ASM_KERNELS && !defined(NETCHESSZX_SPECTRANEXT)
 typedef char status_phase_asm_contract[
@@ -327,6 +337,9 @@ static void status_build_phase(uint8_t status)
         p = status_append(p, "SHATRANJ (CX+2.0 LEVEL ");
 #elif defined(NETCHESSZX_SPECTRANEXT)
         p = status_append(p, "SHATRANJ (CX1.0 LEVEL ");
+        if (STATUS_SPXN_NET_AVAIL()) {
+            status_line_ovl[14] = '2';
+        }
 #else
         p = status_append(p, "SHATRANJ (CX1.2 LEVEL ");
 #endif

@@ -236,7 +236,7 @@ class SpectraNextBuildTests(unittest.TestCase):
             "$(SPXN_DIR_ABS)/spxn_stream.c",
             "$(SPXN_DIR_ABS)/spxn_rom.asm",
             "$(SPXN_DIR_ABS)/spxudp.c",
-            "$(SPXN_DIR_ABS)/spxtime.c",
+            "$(SPXN_DIR_ABS)/lib/spxtime/spxtime_parse_sntp.c",
             "$(SPXN_DIR_ABS)/spxudp.h",
             "$(SPXN_DIR_ABS)/spxtime.h",
             "$(SPXN_DIR_ABS)/spxn_rom.h",

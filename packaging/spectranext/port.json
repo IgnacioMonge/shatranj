@@ -116,6 +116,10 @@
       "role": "DATA"
     },
     {
+      "path": "release/Spectranext/SHATRANJ.NET",
+      "role": "DATA"
+    },
+    {
       "path": "build/spectranext-resource/boot.zx",
       "role": "BOOT"
     },
