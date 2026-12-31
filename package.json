@@ -7,17 +7,17 @@
     },
     {
       "name": "SHATRANJ.tap",
-      "sha256": "b3dccca0d537abfba9ed66033c3cb5a76b1e71099d911f7687bb875226abe67b",
+      "sha256": "4519021f615e0085cc15b05018b0d0b06308fff0490428be2ace01c0beec4f07",
       "size": 36762
     },
     {
       "name": "SHATRANJ.OVL",
-      "sha256": "4fe6cc8b2f3e4a9c8426c31e071f4e72556e8d3a05c96958ff04832d64f9f410",
+      "sha256": "5eadc17587e5249fd6a637a288f1c51829b2c4699b4e693a77ab72017827d463",
       "size": 44128
     },
     {
       "name": "SHATRANJ.DAT",
-      "sha256": "a0d7cfa23233f9b83dab3dc26a1da3b63423e6d8e70122313e2209ff8c877040",
+      "sha256": "83f8e7969ef595dac7c5e40b46c4410026f84b13e5a3e173ff62f7485c6070a1",
       "size": 52736
     }
   ],
